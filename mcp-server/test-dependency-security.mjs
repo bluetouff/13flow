@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { IncomingMessage, ServerResponse } from 'node:http';
 import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
 import bodyParser from 'body-parser';
 import uri from 'fast-uri';
@@ -110,5 +112,135 @@ await check('Zod root and SDK schemas reject excess collections before element v
     assert.equal(visits, 2, 'valid elements retain their validation');
   }
 });
+
+const require = createRequire(import.meta.url);
+for (const [format, load] of [
+  ['ESM', (name) => import(name)],
+  ['CommonJS', async (name) => require(name)],
+]) {
+  const { Hono } = await load('hono');
+  const { csrf } = await load('hono/csrf');
+  const { validator } = await load('hono/validator');
+  const { RegExpRouter } = await load('hono/router/reg-exp-router');
+  const { createCssContext } = await load('hono/css');
+  const adapter = await load('@hono/node-server');
+
+  await check(`Hono ${format} CSRF coverage and same-origin controls`, async () => {
+    const app = new Hono();
+    app.use('*', csrf());
+    app.all('*', (c) => c.text('ordinary response'));
+    for (const contentType of ['text/ping', 'Text/Ping; charset=UTF-8', 'text/plain']) {
+      const request = { method: 'POST', headers: { 'content-type': contentType } };
+      assert.equal((await app.request('https://example.test/fixture', request)).status, 403);
+      request.headers.origin = 'https://example.test';
+      assert.equal((await app.request('https://example.test/fixture', request)).status, 200);
+    }
+    assert.equal((await app.request('https://example.test/fixture')).status, 200);
+  });
+
+  await check(`Hono ${format} mounted parameter paths preserve middleware and URLs`, async () => {
+    const app = new Hono();
+    let guarded = 0;
+    app.use('/tenant/:tenant/*', async (_c, next) => { guarded += 1; await next(); });
+    app.mount('/tenant/:tenant', (request) => new Response(new URL(request.url).pathname));
+    for (const tenant of ['a', 'long-fixture-tenant']) {
+      assert.equal(await (await app.request(`/tenant/${tenant}/item`)).text(), '/item');
+    }
+    assert.equal(guarded, 2);
+  });
+
+  await check(`Hono ${format} wildcard middleware coverage and bounded path characters`, () => {
+    const router = new RegExpRouter();
+    router.add('ALL', '/fixture/*', 'guard');
+    router.add('GET', '/fixture*', 'endpoint');
+    for (const item of ['ordinary', 'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b']) {
+      const [handlers] = router.match('GET', `/fixture/${item}`);
+      assert.deepEqual(handlers.map(([handler]) => handler), ['guard', 'endpoint']);
+    }
+    assert.deepEqual(router.match('GET', '/fixture-other')[0].map(([handler]) => handler), ['endpoint']);
+  });
+
+  await check(`Hono ${format} multipart parameters retain form validation`, async () => {
+    const app = new Hono();
+    app.post('/fixture', validator('form', (value) => value), (c) => c.json(c.req.valid('form')));
+    for (const suffix of ['', '; charset=UTF-8']) {
+      const form = new FormData();
+      form.set('fixture', 'ordinary value');
+      const request = new Request('http://example.test/fixture', { method: 'POST', body: form });
+      request.headers.set('content-type', request.headers.get('content-type') + suffix);
+      assert.deepEqual(await (await app.request(request)).json(), { fixture: 'ordinary value' });
+    }
+    const ordinary = await app.request('/fixture', { method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+      body: new URLSearchParams({ fixture: 'ordinary value' }) });
+    assert.deepEqual(await ordinary.json(), { fixture: 'ordinary value' });
+  });
+
+  await check(`Hono ${format} CSS template boundaries remain inside one style element`, async () => {
+    const { css, Style } = createCssContext({ id: 'fixture-style' });
+    // A closing style tag only, with no executable HTML or browser execution.
+    for (const [parts, value] of [
+      [['content: "<', '";'], '/style>'],
+      [['content: "', 'style>";'], '</'],
+    ]) {
+      const rendered = String(Style({ children: await css(parts, value) }));
+      assert.equal((rendered.match(/<\/style>/g) || []).length, 1);
+    }
+    assert.match(String(Style({ children: await css`color: ${'red'};` })), /color:red/);
+  });
+
+  await check(`Node adapter ${format} request path validation and ordinary URL controls`, async () => {
+    async function converted(target, host = 'example.test') {
+      const socket = new PassThrough();
+      const incoming = new IncomingMessage(socket);
+      incoming.method = 'GET';
+      incoming.url = target;
+      incoming.headers = { host };
+      incoming.rawHeaders = ['Host', host];
+      const outgoing = new ServerResponse(incoming);
+      outgoing.assignSocket(socket);
+      let url;
+      try {
+        await adapter.getRequestListener((request) => {
+          url = request.url;
+          return new Response(null, { status: 204 });
+        }, { overrideGlobalObjects: false })(incoming, outgoing);
+        return { status: outgoing.statusCode, url };
+      } finally { incoming.destroy(); socket.destroy(); }
+    }
+    for (const host of ['example.test', 'EXAMPLE.test:8080']) {
+      for (const target of ['/fixture\\item', 'http://example.test/fixture\\item']) {
+        assert.deepEqual(await converted(target, host), { status: 400, url: undefined });
+      }
+    }
+    for (const target of ['/fixture/item', '/fixture%5Citem', '/fixture/item?value=\\']) {
+      const result = await converted(target);
+      assert.equal(result.status, 204);
+      assert.equal(new URL(result.url).pathname, target.split('?')[0]);
+    }
+  });
+
+  await check(`Node adapter ${format} socket errors are handled before asynchronous upgrade`, async () => {
+    const wss = new EventEmitter();
+    wss.options = { noServer: true };
+    wss.close = () => {};
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const server = adapter.createAdaptorServer({
+      overrideGlobalObjects: false,
+      createServer: () => new EventEmitter(),
+      fetch: async () => { await gate; return new Response(null, { status: 204 }); },
+      websocket: { server: wss },
+    });
+    const socket = new PassThrough();
+    const request = { url: '/fixture', headers: { host: 'example.test', upgrade: 'websocket' }, socket };
+    const pending = server.listeners('upgrade')[0](request, socket, Buffer.alloc(0));
+    try {
+      // Observe listener installation only: never emit a crash-inducing error.
+      assert.ok(socket.listenerCount('error') > 0);
+      assert.ok(socket.listenerCount('close') > 0);
+    } finally { release(); await pending; socket.destroy(); server.emit('close'); }
+  });
+}
 
 assert.equal(failures.length, 0, `Dependency security checks failed: ${failures.join(', ')}`);
