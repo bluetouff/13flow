@@ -19,6 +19,11 @@
       <button type="button" class="search-trigger" aria-haspopup="dialog" aria-controls="finder" aria-label="{{ 'Rechercher' if fr else 'Search' }}" data-js>
         {{ icon('search') }}<span>{{ 'Fonds ou symbole…' if fr else 'Search funds or tickers' }}</span><kbd>/</kbd>
       </button>
+      {% set support_label = 'Soutenir' if fr else 'Support' %}
+      <a class="support-link" href="{{ 'https://l0g.fr/soutenir/' if fr else 'https://l0g.fr/en/support/' }}"
+         aria-label="{{ support_label }} l0g" rel="noreferrer">
+        {{ icon('heart') }}<span>{{ support_label }}</span>
+      </a>
       <button data-js class="tool theme" type="button" aria-label="{{ 'Mode sombre' if fr else 'Dark mode' }}" aria-pressed="false">{{ icon('moon') }}{{ icon('sun') }}</button>
       {% if paths.en != paths.fr %}
       <div class="langlinks" aria-label="Language switcher">

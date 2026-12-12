@@ -57,6 +57,20 @@ def test_research_ui_without_data_remains_navigable(tmp_path, monkeypatch):
     assert client.get("/assets/ui/dashboard.html").status_code == 404
 
 
+def test_navigation_links_to_support_in_the_page_language(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch, empty=True)
+    for path in ("/", "/fr", "/app", "/funds", "/developers", "/fr/developers"):
+        page = client.get(path).get_data(as_text=True)
+        nav = page.split("</nav>", 1)[0]
+        fr = path.startswith("/fr")
+        label = "Soutenir" if fr else "Support"
+        target = "https://l0g.fr/soutenir/" if fr else "https://l0g.fr/en/support/"
+        assert nav.count('class="support-link"') == 1, path
+        assert f'href="{target}"' in nav, path
+        assert f'aria-label="{label} l0g"' in nav, path
+        assert f"<span>{label}</span>" in nav, path
+
+
 def test_signal_directory_keeps_zero_distinct_from_missing(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     (tmp_path / "confluence-90.json").write_text(json.dumps({"signals": [
