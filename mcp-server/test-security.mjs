@@ -219,6 +219,7 @@ const confluenceFixture = {
   signals: [{ ticker: 'FIXTURE', score: 0 }],
 };
 
+let legacyResponses = true;
 const fixture = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'application/json');
   if (req.url === '/api/data-quality') {
@@ -231,6 +232,18 @@ const fixture = http.createServer((req, res) => {
   }
   if (req.url === '/api/live-status') {
     return res.end('{"public_state":"LIVE"}');
+  }
+  if (req.url === '/api/research-readiness') {
+    if (!legacyResponses) return res.end('{"status":"ready","public_checks":[]}');
+    return res.end('{"status":"ready","public_checks":[],"external_checks":[{"command":"operator-canary"}],"runbook":{"step":"operator-canary"}}');
+  }
+  if (req.url === '/api/product-status') {
+    if (!legacyResponses) return res.end('{"validation":{"current_artifact":{"row_count":125}}}');
+    return res.end('{"validation":{"current_artifact":{"row_count":125,"path":"operator-canary","price_source":"local_csv:operator-canary"}}}');
+  }
+  if (req.url.startsWith('/api/signals/confluence/history')) {
+    if (!legacyResponses) return res.end('{"metadata":{"source":"13FLOW Confluence"},"history":[{"ticker":"AAPL","source":"13FLOW Confluence"}]}');
+    return res.end('{"metadata":{"source":"operator-canary"},"history":[{"ticker":"AAPL","source":"operator-canary"}]}');
   }
   if (req.url.startsWith('/api/watchlist/preview?')) {
     const tickers = new URL(req.url, 'http://fixture.example').searchParams.get('tickers').split(',');
@@ -285,6 +298,26 @@ try {
   const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${mcpPort}/mcp`));
   client = new Client({ name: '13flow-security-test', version: '1.0.0' });
   await client.connect(transport);
+
+  const health = await fetch(`http://127.0.0.1:${mcpPort}/healthz`).then(res => res.json());
+  assert.equal(health.server.publicPath, '/api/mcp');
+  // The server resource and health endpoint share the exact same public object.
+  assert.deepEqual(Object.keys(health.server).sort(),
+    ['name', 'publicPath', 'publicUrl', 'security', 'sha', 'shaStatus', 'transport', 'version']);
+  assert.deepEqual(Object.keys(health.server.security).sort(),
+    ['externalContent', 'proCredentialHeader', 'proToolsEnabled', 'readOnly', 'stateless', 'x402Enabled']);
+  const publicTools = ['get_product_status', 'get_research_readiness', 'get_signal_history'];
+  for (const tool of publicTools) {
+    const result = await client.callTool({ name: tool, arguments: {} });
+    assert.equal(result.isError, true, 'reject incompatible upstream responses containing operational fields');
+    assert.ok(!JSON.stringify(result).includes('operator-canary'));
+  }
+  legacyResponses = false;
+  for (const tool of publicTools) {
+    const result = await client.callTool({ name: tool, arguments: {} });
+    assert.equal(result.isError, false, 'public response must still reach the client');
+    assert.ok(result.structuredContent);
+  }
 
   const { tools: declaredTools } = await client.listTools();
   for (const tool of declaredTools) {
@@ -349,6 +382,7 @@ try {
     arguments: { threshold: 100, limit: 50 },
   });
   if (oversized.isError !== true) throw new Error('oversized upstream response was not rejected');
+  assert.ok(!JSON.stringify(oversized).includes('65536'));
   if (JSON.stringify(oversized).length > 4096) throw new Error('oversized upstream body leaked into the MCP error');
   console.log('upstream response cap: enforced');
 

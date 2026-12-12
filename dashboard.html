@@ -107,32 +107,26 @@ const DEMO_MODE=new URLSearchParams(location.search).get("demo")==="1";
 async function api(path){
   try{
     const r=await fetch(path,{cache:"no-store",credentials:"same-origin"});
-    if(!r.ok){
-      let msg="HTTP "+r.status;
-      try{const j=await r.json(); if(j.message||j.error) msg=(j.message||j.error);}catch(e){}
-      throw new Error(msg);
-    }
+    if(!r.ok) throw new Error("Data unavailable");
     LIVE=true; return await r.json();
   }catch(e){
     if(DEMO_MODE){ LIVE=false; return sampleFor(path); }
-    throw new Error(`API unavailable for ${path}: ${e.message||e}`);
+    throw new Error("Data unavailable");
   }
 }
-function renderFatal(e){
-  const msg=e&&e.message?e.message:String(e||"Unknown API error");
+function renderFatal(){
   const srcText=document.getElementById("srcText");
   if(srcText) srcText.textContent="DATA ERROR";
   const srcBadge=document.getElementById("srcBadge");
   if(srcBadge) srcBadge.classList.remove("live");
   const srcDetail=document.getElementById("srcDetail");
-  if(srcDetail) srcDetail.textContent="The public API did not return live data. Demo samples are disabled unless ?demo=1 is explicit.";
+  if(srcDetail) srcDetail.textContent="Live data could not be verified.";
   const crawlerState=document.getElementById("crawlerState");
   if(crawlerState) crawlerState.textContent="Live data status: ERROR. No sample-data fallback was used.";
   V.innerHTML=`<div class="panel" style="padding:24px;max-width:760px">
     <div class="panel-h"><h3>Live data unavailable</h3><span class="hint">no silent sample fallback</span></div>
     <p style="color:var(--muted);line-height:1.65;margin:0 0 14px">13FLOW did not substitute demo data. This protects production users and crawlers from mistaking samples for live EDGAR-derived data.</p>
-    <pre style="white-space:pre-wrap;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:13px;color:var(--faint);font-family:var(--mono);font-size:12px">${esc(msg)}</pre>
-    <p style="color:var(--faint);font-size:12px;line-height:1.6;margin:14px 0 0">For local UI previews only, reopen with <span class="num">?demo=1</span>.</p>
+    <p><a href="/status">Check data status</a> or try again later.</p>
   </div>`;
 }
 function getCookie(name){

@@ -47,7 +47,7 @@ def _boundary(payload):
     assert boundary["routine_publication"]["mode"] == "automated_fail_closed"
     assert boundary["routine_publication"]["manual_13f_review_required"] is False
     assert "validated alpha, expected-return or probability claims" in boundary["keep_out"]
-    assert "Pro key lifecycle smoke" in boundary["required_gates"]
+    assert "required_gates" not in boundary
     return boundary
 
 
@@ -61,7 +61,7 @@ def test_pilot_release_candidate_surfaces_share_core_boundary():
         buyer = c.get("/api/buyer-pack").get_json()
 
     boundaries = [_boundary(payload) for payload in (readiness, security, offer, intake, buyer)]
-    assert {b["source"] for b in boundaries} == {"docs/CORE_V1_BOUNDARY.md"}
+    assert {b["source"] for b in boundaries} == {"/api/research-readiness"}
 
     assert readiness["self_serve_checkout"] is buyer["self_serve_checkout"] is \
         intake["self_serve_checkout"] is False

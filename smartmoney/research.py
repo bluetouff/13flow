@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -32,10 +34,14 @@ def stable_json_hash(obj: Any) -> str:
     return sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _revision(value: str) -> str:
+    return value if re.fullmatch(r"[a-fA-F0-9]{40}", value) else "unknown"
+
+
 def current_git_sha(app_root: str | None = None) -> str:
     env_sha = os.environ.get("SMARTMONEY_GIT_SHA", "").strip()
     if env_sha:
-        return env_sha
+        return _revision(env_sha)
     root = app_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     git_dir = os.path.join(root, ".git")
     try:
@@ -44,8 +50,8 @@ def current_git_sha(app_root: str | None = None) -> str:
         if head.startswith("ref:"):
             ref = head.split(":", 1)[1].strip()
             with open(os.path.join(git_dir, *ref.split("/")), "r", encoding="utf-8") as fh:
-                return fh.read().strip()
-        return head
+                return _revision(fh.read().strip())
+        return _revision(head)
     except OSError:
         return "unknown"
 
@@ -76,8 +82,8 @@ def confluence_v1_spec(code_commit: str = "unknown") -> dict[str, Any]:
         },
         "effective_universe": {
             "institutional": (
-                "Tracked 13F managers stored in the SQLite market database; latest_filings "
-                "selects the latest revision per manager and report date; explicit amendments are composed and incomplete chains are excluded from signals."
+                "The latest revision per tracked manager and report date is used; "
+                "explicit amendments are composed and incomplete chains are excluded from signals."
             ),
             "insider": (
                 "Form 4 open-market P/S issuer filings when live/precomputed Confluence is "
@@ -183,12 +189,26 @@ def append_signal_history(payloads: Iterable[tuple[int, str, dict[str, Any]]],
     }
 
 
+def _public_history_entry(row: dict) -> dict:
+    # Older append-only records contain the producer's absolute filename in source.
+    # Both the HTTP and MCP history readers must use the same public projection.
+    public = {key: row[key] for key in (
+        "history_version", "recorded_at", "generated_at", "window_days", "ticker",
+        "score_version", "feature_schema_version", "weight_version", "parameter_hash",
+        "score", "quadrant", "revision_hash", "signal",
+    ) if key in row}
+    if "code_commit" in row:
+        public["code_commit"] = _revision(str(row["code_commit"]))
+    public["source"] = "13FLOW Confluence"
+    return public
+
+
 def read_signal_history(history_path: str, *, limit: int = 100,
                         ticker: str | None = None,
                         window_days: int | None = None) -> list[dict[str, Any]]:
     limit = max(1, min(1000, int(limit)))
     want_ticker = ticker.upper() if ticker else None
-    out: list[dict[str, Any]] = []
+    out = deque(maxlen=limit)
     try:
         with open(history_path, "r", encoding="utf-8") as fh:
             for line in fh:
@@ -199,6 +219,8 @@ def read_signal_history(history_path: str, *, limit: int = 100,
                     row = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(row, dict):
+                    continue
                 if want_ticker and row.get("ticker") != want_ticker:
                     continue
                 if window_days is not None and int(row.get("window_days") or 0) != window_days:
@@ -206,4 +228,4 @@ def read_signal_history(history_path: str, *, limit: int = 100,
                 out.append(row)
     except OSError:
         return []
-    return out[-limit:]
+    return [_public_history_entry(row) for row in out]

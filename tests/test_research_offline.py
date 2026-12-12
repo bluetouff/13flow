@@ -59,6 +59,8 @@ def test_research_endpoints_are_read_only(monkeypatch):
             "score": 81.2,
             "window_days": 90,
             "score_version": "confluence_v1",
+            "source": str(hist),
+            "private_note": "private-canary",
         }) + "\n", encoding="utf-8")
         monkeypatch.setenv("SMARTMONEY_CACHE_DIR", d)
         c = create_app(db, secure_cookies=False, open_mode=True).test_client()
@@ -73,3 +75,11 @@ def test_research_endpoints_are_read_only(monkeypatch):
         assert body["metadata"]["append_only"] is True
         assert body["count"] == 1
         assert body["history"][0]["ticker"] == "AAPL"
+        assert body["history"][0]["source"] == "13FLOW Confluence"
+        rpc = c.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": "signals.history", "arguments": {}}})
+        assert "AAPL" in rpc.get_data(as_text=True)
+        for response in (hist_resp, rpc):
+            assert str(hist) not in response.get_data(as_text=True)
+            assert "private-canary" not in response.get_data(as_text=True)
+        assert json.loads(hist.read_text(encoding="utf-8"))["source"] == str(hist)

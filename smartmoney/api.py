@@ -137,23 +137,8 @@ def _trusted_active_ciks(store: Store) -> tuple[set[str], dict]:
 
 
 def _git_sha() -> str:
-    env_sha = os.environ.get("SMARTMONEY_GIT_SHA", "").strip()
-    if env_sha:
-        return env_sha
-
-    git_dir = os.path.join(APP_ROOT, ".git")
-    head_path = os.path.join(git_dir, "HEAD")
-    try:
-        with open(head_path, "r", encoding="utf-8") as fh:
-            head = fh.read().strip()
-        if head.startswith("ref:"):
-            ref = head.split(":", 1)[1].strip()
-            ref_path = os.path.join(git_dir, *ref.split("/"))
-            with open(ref_path, "r", encoding="utf-8") as fh:
-                return fh.read().strip()
-        return head
-    except OSError:
-        return "unknown"
+    from .research import current_git_sha
+    return current_git_sha(APP_ROOT)
 
 
 def _now_iso() -> str:
@@ -1301,124 +1286,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                       "404": {"description": "Not found"}},
                     },
                 },
-                "/api/pro/v1/admin/health": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only Pro control-plane health and usage summary",
-                        "responses": {"200": {"description": "Pro admin health"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/keys": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only Pro API key list without token material",
-                        "responses": {"200": {"description": "Pro key list"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                    "post": {
-                        "security": security,
-                        "summary": "Create a scoped non-admin Pro API key; token is returned once",
-                        "responses": {"201": {"description": "Created Pro key"},
-                                      "400": {"description": "Invalid key request"},
-                                      "403": {"description": "Requires admin:write"}},
-                    },
-                },
-                "/api/pro/v1/admin/keys/{key_id}/revoke": {
-                    "post": {
-                        "security": security,
-                        "summary": "Revoke a Pro API key while preserving audit history",
-                        "parameters": [{"name": "key_id", "in": "path", "required": True,
-                                        "schema": {"type": "string"}}],
-                        "responses": {"200": {"description": "Revoked Pro key"},
-                                      "400": {"description": "Invalid revoke request"},
-                                      "403": {"description": "Requires admin:write"},
-                                      "404": {"description": "Not found or already revoked"}},
-                    },
-                },
-                "/api/pro/v1/admin/ops": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only read-only commercial ops readiness monitor",
-                        "responses": {"200": {"description": "Pro ops readiness report"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/pilot-fulfillment": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only pilot key issuance checklist and CLI runbook",
-                        "responses": {"200": {"description": "Pilot fulfillment runbook"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/buyer-handoff": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only customer handoff pack without token material",
-                        "responses": {"200": {"description": "Buyer handoff pack"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/release-readiness": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only go/no-go pack for controlled pilot release",
-                        "parameters": [
-                            {"name": "key_id", "in": "query", "required": False,
-                             "schema": {"type": "string"}},
-                            {"name": "days", "in": "query", "required": False,
-                             "schema": {"type": "integer", "minimum": 1, "maximum": 30,
-                                        "default": 7}},
-                        ],
-                        "responses": {"200": {"description": "Release readiness decision pack"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/pilot-closeout": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only bounded pilot closeout report",
-                        "parameters": [
-                            {"name": "key_id", "in": "query", "required": False,
-                             "schema": {"type": "string"}},
-                            {"name": "days", "in": "query", "required": False,
-                             "schema": {"type": "integer", "minimum": 1, "maximum": 30,
-                                        "default": 7}},
-                        ],
-                        "responses": {"200": {"description": "Pilot closeout report"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/pilot-renewal": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only pilot renewal or expansion recommendation",
-                        "parameters": [
-                            {"name": "key_id", "in": "query", "required": False,
-                             "schema": {"type": "string"}},
-                            {"name": "days", "in": "query", "required": False,
-                             "schema": {"type": "integer", "minimum": 1, "maximum": 30,
-                                        "default": 7}},
-                        ],
-                        "responses": {"200": {"description": "Pilot renewal recommendation"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
-                "/api/pro/v1/admin/pilot-request-assist": {
-                    "get": {
-                        "security": security,
-                        "summary": "Admin-only stateless pilot request assistant template",
-                        "responses": {"200": {"description": "Pilot request assistant template"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                    "post": {
-                        "security": security,
-                        "summary": "Transform a pilot request note into an operator checklist without storing it",
-                        "responses": {"200": {"description": "Pilot request operator checklist"},
-                                      "403": {"description": "Insufficient scope"}},
-                    },
-                },
                 "/api/pro/v1/openapi.json": {
                     "get": {"summary": "OpenAPI document for the Pro API",
                             "responses": {"200": {"description": "OpenAPI JSON"}}}
@@ -1888,13 +1755,17 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or privacy.get("initializations_are_not_unique_users") is not True
             ):
                 raise ValueError("invalid MCP statistics privacy contract")
+            source = payload.get("source")
+            if isinstance(source, dict):
+                payload["source"] = {k: source[k] for k in ("endpoint", "grain") if k in source}
+            else:
+                payload.pop("source", None)
             response = jsonify(payload)
             response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
             return response
         except (OSError, TimeoutError, ValueError, json.JSONDecodeError, http.client.HTTPException):
             return jsonify({
                 "error": "agent statistics unavailable",
-                "source": "13flow-mcp-loopback",
             }), 503
         finally:
             connection.close()
@@ -4794,7 +4665,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "buyer_handoff": handoff,
                     "pilot_closeout": closeout,
                     "pilot_renewal": renewal,
-                    "pilot_request_assist": pilot_request_assist_payload(None),
+                    "pilot_request_assist": admin_pilot_request_assist_payload(None),
                 })
             return jsonify(payload)
 
@@ -4873,7 +4744,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         def pro_admin_pilot_request_assist_ep():
             key = request.pro_api_key
             note = request.get_json(silent=True) if request.method == "POST" else None
-            assist = pilot_request_assist_payload(note if isinstance(note, dict) else None)
+            assist = admin_pilot_request_assist_payload(note if isinstance(note, dict) else None)
             return jsonify({
                 "meta": {
                     "api": "13flow-pro",
@@ -4937,9 +4808,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return jsonify({
             "metadata": {
                 "append_only": True,
-                "source": "confluence-history.jsonl",
+                "source": "13FLOW Confluence",
                 "score_version": "confluence_v1",
-                "history_path_configured": bool(_cache_dir),
                 "public_state": "DEMO" if demo_mode else "LIVE",
             },
             "count": len(rows),
@@ -5103,27 +4973,22 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "research_readiness": {
                 "public_site": "live" if live["public_state"] == "LIVE" else "not_live",
                 "public_api": "live_read_only",
-                "pro_api": (
-                    "enabled_in_this_service"
-                    if pro_enabled
-                    else "separate_service_expected_on_/api/pro/v1_with_api_key"
-                ),
+                "pro_api": "scoped_api_key_required",
                 "mcp": "available_read_only",
                 "x402": "not_enabled",
-                "alerts": "implemented_operator_runbook_required",
+                "alerts": "operator_review_required",
             },
             "validation": {
                 "status": "mechanical_evidence_ready_for_review_metrics_unreviewed",
                 "score_claim": "ordinal_heuristic_not_probability_not_expected_return",
                 "current_artifact": {
                     "scope": "25-ticker mature 13F + Form 4 joined validation artifact",
-                    "path": "/var/lib/13flow/confluence_features_liquid25_v2_mature.csv",
                     "feature_scope": "13f_form4_joined",
                     "features_sha256": "3ab0cebaf893520580d5dc9ae338dbcb5c8344efdb6aeb990dc4af7936f456b9",
                     "dataset_sha256": "3ab0cebaf893520580d5dc9ae338dbcb5c8344efdb6aeb990dc4af7936f456b9",
                     "prices_sha256": "not_embedded_in_status_payload",
-                    "price_source": "local_csv:validation_prices_liquid25_massive.csv",
-                    "form4_source": "local_csv:validation_form4_liquid25_v2.csv",
+                    "price_source": "Massive Market Data (historical snapshot)",
+                    "form4_source": "SEC EDGAR Form 4 (historical snapshot)",
                     "schema_status": "valid_minimum_schema",
                     "metrics_status": "minimum_schema_valid_metrics_unreviewed",
                     "evidence_review_status": "mechanical_evidence_ready_for_review",
@@ -5187,13 +5052,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "x402 settlement in production",
                 ],
             },
-            "operator_policy": {
-                "external_api_safety": (
-                    "Small samples first, explicit sleeps/backoff, resumable exports, "
-                    "and no repeated failed provider loops from production."
-                ),
-                "deployment_gate": "deploy smoke must pass before claiming live state",
-            },
         }
 
     @app.get("/api/product-status")
@@ -5203,9 +5061,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     def core_v1_boundary_payload() -> dict:
         return {
             "status": "controlled_pilot_core_v1",
-            "source": "docs/CORE_V1_BOUNDARY.md",
+            "source": "/api/research-readiness",
             "sales_motion": "controlled_pilot_only",
-            "change_rule": "prefer extending existing contracts over adding new surfaces",
             "operator_review_required": True,
             "public_open_build": {
                 "read_only": True,
@@ -5235,13 +5092,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "production x402 settlement",
                 "validated alpha, expected-return or probability claims",
                 "new dashboards when existing admin, buyer, onboarding or workspace surfaces can carry the need",
-            ],
-            "required_gates": [
-                "pytest offline suite",
-                "public smoke",
-                "Pro workspace smoke",
-                "Pro key lifecycle smoke",
-                "encrypted Pro DB backup restore verification",
             ],
         }
 
@@ -5309,34 +5159,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "evidence": "/pro/workspace",
                 "summary": "watchlists, snapshots, alerts, reports and exports are implemented behind Pro key scopes",
             },
-            {
-                "id": "admin_health_surface",
-                "status": "pass",
-                "evidence": "/api/pro/v1/admin/health",
-                "summary": "admin health requires admin:read; the web panel is hidden unless server-side admin auth is configured",
-            },
-        ]
-        external_checks = [
-            {
-                "id": "public_smoke",
-                "status": "external_required",
-                "command": "sudo EXPECTED_SHA=$SHA /opt/13flow/deploy/smoke-public.sh",
-            },
-            {
-                "id": "pro_workspace_smoke",
-                "status": "external_required",
-                "command": "sudo EXPECTED_SHA=$SHA PRO_TOKEN=\"$PRO_TOKEN\" /opt/13flow/deploy/smoke-pro-workspace.sh",
-            },
-            {
-                "id": "encrypted_backup_restore",
-                "status": "external_required",
-                "command": "/opt/13flow/deploy/prepare-pro-backup-restore-check.sh and deploy/verify-pro-db-backup.sh on restore host",
-            },
-            {
-                "id": "snapshot_timer",
-                "status": "external_required",
-                "command": "systemctl list-timers | grep 13flow-pro-workspace-snapshot",
-            },
         ]
         return {
             "app": "13flow",
@@ -5358,7 +5180,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "hard_blocks": hard_blocks,
             "soft_blocks": soft_blocks,
             "public_checks": public_checks,
-            "external_checks": external_checks,
             "snapshot": {
                 "public_state": live.get("public_state"),
                 "data_as_of": live.get("data_as_of"),
@@ -5381,19 +5202,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             },
             "sell_now": product["offer_boundary"]["sell_now"],
             "do_not_claim_yet": product["offer_boundary"]["do_not_claim_yet"],
-            "runbook": {
-                "before_demo": [
-                    "Confirm /api/version SHA matches deployed commit.",
-                    "Run public smoke.",
-                    "Run Pro workspace smoke with a scoped QA key.",
-                    "Open /readiness and confirm admin health with protected admin credentials.",
-                    "Keep validation and quality disclosures visible in buyer material.",
-                ],
-                "operator_boundary": (
-                    "This endpoint does not execute systemctl, read backup files or certify smokes. "
-                    "External checks must be run by the operator."
-                ),
-            },
         }
 
     @app.get("/api/research-readiness")
@@ -5411,7 +5219,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         live = live_status_payload()
         readiness = commercial_readiness_payload()
         quality = (readiness.get("snapshot") or {}).get("quality_gate") or {}
-        workspace_limits = _pro_workspace_limits_payload()
         hard_blocks = list(readiness.get("hard_blocks") or [])
         status = "controlled_pilot_security_ready" if not hard_blocks else "security_review_required"
         return {
@@ -5421,9 +5228,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "status": status,
             "core_v1_boundary": core_v1_boundary_payload(),
             "scope": (
-                "Security posture for a controlled technical pilot. This is an operator "
-                "evidence pack, not a third-party penetration test, SOC 2 report, "
-                "investment-advice review or managed-service SLA."
+                    "Public controls for the research service. Not a third-party penetration test, "
+                    "SOC 2 report, investment-advice review or managed-service SLA."
             ),
             "public_surface": {
                 "mode": "read_only_open_build",
@@ -5446,7 +5252,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "cache_policy": "private no-store for authenticated Pro responses",
                 "audit": "accepted, denied and rate-limited Pro requests create audit rows without storing plaintext tokens",
                 "rate_limits": "persistent per-key minute/day quotas",
-                "workspace_limits": workspace_limits,
                 "evidence": ["/api/pro/v1/status", "/api/pro/v1/usage", "/api/pro/v1/onboarding", "/pro/onboarding"],
             },
             "mcp_surface": {
@@ -5466,15 +5271,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "quarantined_funds": quality.get("quarantined_funds"),
                 "review_items": quality.get("review_items"),
                 "evidence": ["/coverage", "/api/data-quality"],
-            },
-            "operations": {
-                "deploy_gate": "public smoke and private workspace checks must pass after each deploy",
-                "backup": "private DB backup is encrypted and restore verification is performed off-host with the private key",
-                "external_checks_required": readiness.get("external_checks") or [],
-                "operator_boundary": (
-                    "This endpoint does not read systemd, Apache configs, journal logs, "
-                    "backup files or secrets. Those remain operator-side checks."
-                ),
             },
             "privacy": {
                 "public_accounts": False,
@@ -5618,11 +5414,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "operator_decision: <decline | issue bounded pilot key | request more info>",
             ],
             "pre_issue_checks": [
-                "Run public smoke and Pro workspace smoke on the deployed SHA.",
-                "Confirm /api/security-posture status is controlled_pilot_security_ready.",
-                "Confirm requested scopes are least-privilege and exclude admin:read for customers.",
-                "Set expiry and rotation_due_at before token delivery.",
-                "Record key id after the first successful /api/pro/v1/status call.",
+                "Access requests are reviewed individually.",
+                "Approved access is limited to the agreed permissions and period.",
+                "Never send credentials with a request.",
             ],
             "evidence_links": [
                 {"label": "Sandbox", "href": "/sandbox"},
@@ -5786,6 +5580,18 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "risk_flags": risk_flags,
             "recommended_scopes": recommended_scopes,
             "operator_note": operator_note,
+            "privacy": {
+                "browser_storage": "none; public assistant renders a copyable note in the page only",
+                "server_side_pii_storage": False,
+                "tokens_echoed": False,
+                "token_hashes_exposed": False,
+                "payloads_logged": False,
+            },
+        }
+
+    def admin_pilot_request_assist_payload(request_note: Optional[dict]) -> dict:
+        return {
+            **pilot_request_assist_payload(request_note),
             "operator_checklist": [
                 "Confirm the requester is a business buyer and the contact channel is acceptable.",
                 "Confirm the requested workflow maps to a bounded private review scope.",
@@ -5799,13 +5605,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "method": "POST",
                 "stores_request": False,
                 "requires_scope": "admin:read",
-            },
-            "privacy": {
-                "browser_storage": "none; public assistant renders a copyable note in the page only",
-                "server_side_pii_storage": False,
-                "tokens_echoed": False,
-                "token_hashes_exposed": False,
-                "payloads_logged": False,
             },
         }
 
@@ -5858,7 +5657,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "Private keys are scoped, rate-limited, audited and no-store.",
                 "Workspace-style artifacts remain private/operator-scoped until they are mature enough to open.",
                 "MCP minimum is included as public discovery/status; private MCP tools remain gated and fail-closed.",
-                "Security posture separates implemented controls from external operator checks and non-claims.",
+                "The security overview describes public safeguards and their limits.",
                 "Validation page separates mechanical evidence from alpha claims.",
             ],
             "snapshot": {
@@ -5894,10 +5693,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "do_not_claim_yet": readiness.get("do_not_claim_yet") or [],
             "next_steps": [
                 "Review the evidence links and current validation boundary.",
-                "Complete the pilot intake operator note before issuing any key.",
+                "Describe the intended use and access requirements in the pilot request.",
                 "Answer the qualification questions and confirm expected request volume.",
-                "Run the public readiness and OpenAPI checks.",
-                "Use operator-side probes before wiring production code.",
+                "Check the published coverage and API contract against your requirements.",
                 "Start with the sandbox and trust-layer boundary before any private integration discussion.",
             ],
             "terms_boundary": {
@@ -6187,7 +5985,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             ("/api/live-status", "current SEC EDGAR data state and counts"),
             ("/api/agent-stats", "privacy-safe aggregate MCP usage"),
             ("/api/product-status", "research readiness and validation boundary"),
-            ("/api/data-quality", "operator-visible data-quality warnings"),
+            ("/api/data-quality", "data-quality warnings"),
             ("/api/openapi.json", "public API contract"),
             ("/api/methodology/confluence-v1", "frozen Confluence v1 method contract"),
         ]
@@ -6201,18 +5999,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         coverage = live.get("coverage") or {}
         cov = coverage.get("overall_value_share")
         cov_s = "-" if cov is None else f"{float(cov) * 100:.1f}%"
-        smoke = (
-            "curl -fsS https://13flow.eu/api/version\n"
-            "curl -fsS https://13flow.eu/api/live-status\n"
-            "curl -fsS https://13flow.eu/app >/dev/null\n"
-            "curl -fsS https://13flow.eu/pro >/dev/null"
-        )
         body = (
             "<section class=\"doc-hero\"><div class=\"doc-copy\"><div class=\"kicker\">Production trust console</div>"
             "<h1>Status</h1>"
-            "<p class=\"doc-lede\">Human-readable evidence page for the currently served 13FLOW build. "
-            "Use this page to distinguish deployed production state from stale local audits or screenshots, "
-            "then follow the smoke checks before claiming a release is live.</p>"
+            "<p class=\"doc-lede\">Check the latest filing period, portfolio coverage and limits of the validation data.</p>"
             "<div class=\"actions\"><a class=\"pill cta\" href=\"/api/live-status\">Live JSON</a>"
             "<a class=\"pill\" href=\"/api/product-status\">Product contract</a>"
             "<a class=\"pill\" href=\"/validation\">Validation</a></div></div>"
@@ -6227,25 +6017,15 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f"<div class=\"doc-metric\"><b>{html_escape(cov_s)}</b><span>value coverage</span></div>"
             f"<div class=\"doc-metric\"><b>{html_escape(live.get('latest_13f_quarter') or 'unknown')}</b><span>latest 13F quarter</span></div>"
             "</section>"
-            "<section class=\"runbook\">"
-            "<div class=\"runstep\"><b>01</b><span>Confirm SHA from /api/version after deploy.</span></div>"
-            "<div class=\"runstep\"><b>02</b><span>Check /api/live-status for LIVE and no synthetic data.</span></div>"
-            "<div class=\"runstep\"><b>03</b><span>Open app, Pro and docs pages through Apache.</span></div>"
-            "<div class=\"runstep\"><b>04</b><span>Only then call the release verified.</span></div>"
-            "</section>"
             "<section class=\"doc-section\"><h2>Runtime proof</h2>"
             f"<table><thead><tr><th>Field</th><th>Current value</th></tr></thead><tbody>{rows_html}</tbody></table>"
             "</section>"
-            "<section class=\"doc-section\"><h2>Operator smoke commands</h2>"
-            f"<pre><code>{html_escape(smoke)}</code></pre>"
-            f"<p class=\"meta\">{html_escape(product['operator_policy']['deployment_gate'])}</p></section>"
             "<section class=\"doc-section\"><h2>Verification endpoints</h2>"
             f"<table><thead><tr><th>Endpoint</th><th>Use</th></tr></thead><tbody>{endpoint_rows}</tbody></table>"
             "</section>"
             "<section class=\"doc-section\"><h2>Validation artifact</h2>"
             f"<p class=\"callout\"><strong>Boundary:</strong> {html_escape(validation['blocked_by'])}</p>"
             f"<p class=\"meta\">scope={html_escape(artifact['scope'])}</p>"
-            f"<p class=\"meta\">path={html_escape(str(artifact.get('path') or ''))}</p>"
             f"<p class=\"meta\">schema_status={html_escape(str(artifact.get('schema_status') or 'unknown'))}</p>"
             f"<p class=\"meta\">evidence_review_status={html_escape(str(artifact.get('evidence_review_status') or 'unknown'))}</p>"
             f"<p class=\"meta\">metrics_status={html_escape(str(artifact.get('metrics_status') or 'unknown'))}</p>"
@@ -6261,8 +6041,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "<div class=\"doc-section\"><h2>Ready evidence</h2><ul>" + sell_now + "</ul></div>"
             "<div class=\"doc-section\"><h2>Do not claim yet</h2><ul>" + do_not_claim + "</ul></div>"
             "</section>"
-            "<section class=\"doc-section\"><h2>Operational policy</h2>"
-            f"<p>{html_escape(product['operator_policy']['external_api_safety'])}</p>"
+            "<section class=\"doc-section\"><h2>Further reading</h2>"
             "<p><a class=\"pill\" href=\"/developers\">Developer docs</a> "
             "<a class=\"pill\" href=\"/methodology/app\">Application methodology</a> "
             "<a class=\"pill\" href=\"/methodology/mcp\">MCP methodology</a></p></section>"
@@ -6281,12 +6060,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f"<td><a href=\"{html_escape(item['evidence'])}\">{html_escape(item['evidence'])}</a></td></tr>"
             for item in payload["public_checks"]
         )
-        external_rows = "".join(
-            f"<tr><td>{html_escape(item['id'])}</td>"
-            f"<td><span class=\"pill\">{html_escape(item['status'])}</span></td>"
-            f"<td><code>{html_escape(item['command'])}</code></td></tr>"
-            for item in payload["external_checks"]
-        )
         sell_now = "".join(f"<li>{html_escape(item)}</li>" for item in payload["sell_now"])
         do_not = "".join(f"<li>{html_escape(item)}</li>" for item in payload["do_not_claim_yet"])
         hard = "".join(f"<li>{html_escape(item)}</li>" for item in payload["hard_blocks"]) or "<li>None for controlled pilot readiness.</li>"
@@ -6294,7 +6067,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         body = (
             "<section class=\"doc-hero\"><div class=\"doc-copy\"><div class=\"kicker\">Research readiness</div>"
             "<h1>Readiness Checklist</h1>"
-            "<p class=\"doc-lede\">Operator-facing summary for deciding whether 13FLOW is useful enough as an open research surface today.</p></div>"
+            "<p class=\"doc-lede\">Review the coverage and limitations of the published research data.</p></div>"
             f"<aside class=\"doc-panel\"><h3>Status</h3><p><span class=\"pill\">{html_escape(payload['status'])}</span></p>"
             f"<p class=\"meta\">read_only=true · public_validation_claim=false</p></aside></section>"
             "<section class=\"doc-metrics\">"
@@ -6307,8 +6080,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "<section class=\"panel\"><h2>Disclosures</h2><ul>" + soft + "</ul></section></div>"
             "<h2>Public Checks</h2>"
             f"<table><thead><tr><th>Check</th><th>Status</th><th>Summary</th><th>Evidence</th></tr></thead><tbody>{public_rows}</tbody></table>"
-            "<h2>External Operator Checks</h2>"
-            f"<table><thead><tr><th>Check</th><th>Status</th><th>Command</th></tr></thead><tbody>{external_rows}</tbody></table>"
             "<div class=\"split\"><section class=\"panel\"><h2>Ready Evidence</h2><ul>" + sell_now + "</ul></section>"
             "<section class=\"panel\"><h2>Do Not Claim Yet</h2><ul>" + do_not + "</ul></section></div>"
             "<p class=\"lede\"><a class=\"pill\" href=\"/api/research-readiness\">Machine-readable readiness</a> "
@@ -6325,7 +6096,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         pro = payload["pro_surface"]
         mcp = payload["mcp_surface"]
         quality = payload["data_quality"]
-        ops = payload["operations"]
         privacy = payload["privacy"]
         public_controls = "".join(f"<li>{html_escape(item)}</li>" for item in public.get("headers") or [])
         non_claims = "".join(f"<li>{html_escape(item)}</li>" for item in payload.get("non_claims") or [])
@@ -6334,25 +6104,18 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f"<li><a href=\"{html_escape(item['href'], quote=True)}\">{html_escape(item['label'])}</a></li>"
             for item in payload.get("evidence_links") or []
         )
-        external = "".join(
-            f"<tr><td>{html_escape(item.get('id') or '-')}</td>"
-            f"<td><span class=\"pill\">{html_escape(item.get('status') or '-')}</span></td>"
-            f"<td><code>{html_escape(item.get('command') or '-')}</code></td></tr>"
-            for item in ops.get("external_checks_required") or []
-        )
         body = (
             "<section class=\"doc-hero\"><div class=\"doc-copy\"><div class=\"kicker\">Security posture</div>"
             "<h1>Research Surface Security</h1>"
-            "<p class=\"doc-lede\">Evidence pack for the open research surface: implemented controls, operator-side checks and explicit non-claims. "
-            "It is designed for security review without exposing secrets, tokens, hashes, IPs, user agents or request bodies.</p></div>"
+            "<p class=\"doc-lede\">Public controls, data quality and privacy safeguards for the research service.</p></div>"
             f"<aside class=\"doc-panel\"><h3>Status</h3><p><span class=\"pill\">{html_escape(payload['status'])}</span></p>"
             f"<p class=\"meta\">generated={html_escape(payload['generated_at'])}</p>"
             f"<p class=\"meta\">sha={html_escape(payload['git_sha'])}</p></aside></section>"
             "<section class=\"doc-metrics\">"
             f"<div class=\"doc-metric\"><b>{str(public.get('synthetic_data')).lower()}</b><span>synthetic data</span></div>"
             f"<div class=\"doc-metric\"><b>{html_escape(str(quality.get('trusted_funds') or 0))}</b><span>trusted funds</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(pro['workspace_limits']['max_watchlists_per_key']))}</b><span>watchlists/key</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(pro['workspace_limits']['max_request_bytes']))}</b><span>max request bytes</span></div>"
+            f"<div class=\"doc-metric\"><b>{html_escape(str(quality['quarantined_funds']))}</b><span>quarantined funds</span></div>"
+            f"<div class=\"doc-metric\"><b>{str(privacy['tokens_echoed']).lower()}</b><span>tokens echoed</span></div>"
             "</section>"
             "<div class=\"split\"><section class=\"panel\"><h2>Public Surface</h2>"
             f"<p><span class=\"pill\">{html_escape(public['mode'])}</span><span class=\"pill\">auth:{html_escape(public['auth_billing_accounts'])}</span></p>"
@@ -6365,9 +6128,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "<section class=\"panel\"><h2>Data Quality Gate</h2>"
             f"<p><span class=\"pill\">mode:{html_escape(quality['mode'])}</span><span class=\"pill\">human_review:{str(quality['manual_13f_review_required_for_routine_publication']).lower()}</span></p>"
             f"<p>{html_escape(quality['signal_rule'])}</p></section></div>"
-            "<section class=\"doc-section\"><h2>Operator Checks</h2>"
-            f"<p>{html_escape(ops['operator_boundary'])}</p>"
-            f"<table><thead><tr><th>Check</th><th>Status</th><th>Command</th></tr></thead><tbody>{external}</tbody></table></section>"
             "<div class=\"split\"><section class=\"panel\"><h2>Privacy</h2>"
             f"<p><span class=\"pill\">tokens_echoed:{str(privacy['tokens_echoed']).lower()}</span>"
             f"<span class=\"pill\">secrets_in_payloads:{str(privacy['secrets_in_payloads']).lower()}</span></p>"
@@ -6942,7 +6702,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "production_access": False,
             "security_boundary": "This token is public, deterministic and cannot authenticate private operator/admin endpoints or create credentials.",
             "limits": limits,
-            "expires": "rotates when the deployed build or database path changes",
+            "expires": "may rotate between releases; request the current sandbox key before use",
             "headers": {
                 "authorization": f"Authorization: Bearer {token}",
                 "x_13flow_sandbox_key": token,
@@ -7797,12 +7557,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "audit": "accepted, denied and rate-limited private API requests create audit rows",
                 "x402": "implemented but disabled until production payment details are configured",
             },
-            "operator_checks": [
-                "Run public smoke after deployment.",
-                "Verify MCP tools/list public contract.",
-                "Verify private and payment MCP tools are absent from tools/list.",
-                "If a separate private profile is enabled, test its dedicated X-13FLOW-Key path.",
-                "Record key id, scopes, limits and rotation date in the operator note.",
+            "user_interpretation": [
+                "Use the public tool list to check available research functions.",
+                "Check the filing date and quality disclosures before using a result.",
+                "Never include credentials in a public tool request.",
             ],
             "references": [
                 {"name": "Product status", "url": "/api/product-status"},
@@ -7828,7 +7586,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         main_items = payload.get("pipeline") or payload.get("contract") or []
         bullets = "".join(f"<li>{html_escape(item)}</li>" for item in main_items)
         caveats = "".join(
-            f"<li>{html_escape(item)}</li>" for item in payload.get("user_interpretation", payload.get("operator_checks", []))
+            f"<li>{html_escape(item)}</li>" for item in payload.get("user_interpretation", [])
         )
         boundary = payload.get("truth_boundary") or {}
         artifact = boundary.get("current_artifact") or {}
@@ -8353,9 +8111,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
   async function onboardingApi() {
     if (!state.token) throw new Error("Pro API key required");
     const res = await fetch("/api/pro/v1/onboarding", {headers: {"Authorization": "Bearer " + state.token}});
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || data.detail || ("HTTP " + res.status));
-    return data;
+    if (!res.ok) throw new Error("Onboarding unavailable (HTTP " + res.status + ")");
+    return res.json().catch(() => { throw new Error("Invalid onboarding response"); });
   }
   function renderDiagnostic(payload={}) {
     const key = payload.key || {};
@@ -8554,9 +8311,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     const headers = Object.assign({"Authorization": "Bearer " + state.token}, options.headers || {});
     if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     const res = await fetch("/api/pro/v1" + path, Object.assign({}, options, {headers}));
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || data.detail || ("HTTP " + res.status));
-    return data;
+    if (!res.ok) throw new Error("Workspace request failed (HTTP " + res.status + ")");
+    return res.json().catch(() => { throw new Error("Invalid workspace response"); });
   }
   function renderKpis(summary={}) {
     const alerts = (summary.alerts || {}).by_status || {};
@@ -8805,10 +8561,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     const res = await fetch(`/api/pro/v1/workspace/export?format=${safeFormat}`, {
       headers: {"Authorization": "Bearer " + state.token},
     });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || data.detail || ("HTTP " + res.status));
-    }
+    if (!res.ok) throw new Error("Export unavailable (HTTP " + res.status + ")");
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -8987,7 +8740,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _admin_login_response(error: str = "") -> Response:
         csrf = _admin_csrf_token()
-        user = _admin_auth_user()
         totp = _admin_totp_required()
         error_html = (
             f'<div class="admin-login-error">{html_escape(error)}</div>'
@@ -9009,20 +8761,18 @@ form{{display:grid;gap:12px}}label{{display:grid;gap:5px;font-size:13px;color:#d
 input{{box-sizing:border-box;width:100%;border:1px solid rgba(180,191,210,.35);border-radius:8px;background:#11141a;color:#f5f7fb;padding:11px;font:inherit}}
 button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px 14px;font-weight:750;cursor:pointer}}
 .admin-login-error{{border:1px solid rgba(239,106,82,.55);border-radius:8px;background:rgba(239,106,82,.08);color:#ffd6cc;padding:10px;margin-bottom:12px;font-size:13px}}
-.meta{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#a8b2c3;font-size:11px;margin-top:12px}}
 </style></head><body>
 <main class="admin-login">
 <h1>13FLOW Admin</h1>
-<p>Sign in with the server-side admin account. API mutations still require a scoped admin API key inside the panel.</p>
+<p>Sign in to continue.</p>
 {error_html}
 <form method="post" action="/pro/admin/login" autocomplete="off">
 <input type="hidden" name="csrf" value="{html_escape(csrf, quote=True)}">
-<label>Email <input name="username" type="email" autocomplete="username" value="{html_escape(user, quote=True)}" required></label>
+<label>Username or email <input name="username" type="text" autocomplete="username" required></label>
 <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
 {totp_field}
 <button type="submit">Sign in</button>
 </form>
-<p class="meta">session={_admin_session_seconds()}s · totp_required={str(totp).lower()}</p>
 </main></body></html>"""
         resp = Response(html, mimetype="text/html; charset=utf-8")
         resp.headers["Cache-Control"] = "no-store"
@@ -9062,7 +8812,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             or not _admin_verify_totp(totp)
         ):
             _admin_record_login_failure(ip)
-            app.logger.warning("admin_login_failed user=%s ip=%s", username or "-", ip)
+            app.logger.warning("admin_login_failed reason=credentials ip=%s", ip)
             return _admin_login_response("Invalid admin credentials."), 401
         session.clear()
         session["admin_user"] = _admin_auth_user()
@@ -9070,14 +8820,13 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
         session["admin_last_seen"] = int(time.time())
         session["admin_csrf"] = secrets.token_urlsafe(32)
         _admin_clear_login_failures(ip)
-        app.logger.info("admin_login_ok user=%s ip=%s", _admin_auth_user(), ip)
+        app.logger.info("admin_login_ok ip=%s", ip)
         return redirect(url_for("static_pro_admin"))
 
     @app.post("/pro/admin/logout")
     def static_pro_admin_logout():
-        user = session.get("admin_user", "-")
         session.clear()
-        app.logger.info("admin_logout user=%s ip=%s", user, client_ip())
+        app.logger.info("admin_logout ip=%s", client_ip())
         return redirect(url_for("static_pro_admin_login"))
 
     @app.get("/pro/admin")
@@ -9583,7 +9332,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             "<div class=\"card\"><h3>Statut</h3><p><a href=\"/fr/status\">/fr/status</a></p><p class=\"meta\">SHA déployé, état live et frontière de validation.</p></div>"
             "<div class=\"card\"><h3>API publique</h3><p><a href=\"/api/openapi.json\">/api/openapi.json</a></p><p class=\"meta\">Pas de compte navigateur, pas de cookie, surface read-only.</p></div>"
             f"<div class=\"card\"><h3>Sandbox</h3><p><a href=\"/fr/sandbox\">/fr/sandbox</a></p><p class=\"meta\">Clé instantanée limitée: {limits['sandbox_rate_per_min']} / min, {limits['sandbox_rate_per_day']} / jour.</p></div>"
-            "<div class=\"card\"><h3>Contrat i18n</h3><p><a href=\"/api/i18n\">/api/i18n</a></p><p class=\"meta\">Manifeste EN/FR utilisé par les tests et le smoke public.</p></div>"
+            "<div class=\"card\"><h3>Contrat i18n</h3><p><a href=\"/api/i18n\">/api/i18n</a></p><p class=\"meta\">Correspondance entre les pages françaises et anglaises.</p></div>"
             "<div class=\"card\"><h3>Statistiques agents</h3><p><a href=\"/fr/agents\">/fr/agents</a></p><p class=\"meta\">Agrégats MCP quotidiens sans identifiant ni claim d'utilisateur unique.</p></div>"
             "</div><div class=\"panel\" style=\"margin-top:18px\"><h2>Quick checks</h2>"
             f"<pre><code>{html_escape(curl_status)}</code></pre></div>"
@@ -9663,11 +9412,6 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             f"<div class=\"doc-metric\"><b>{html_escape(cov_s)}</b><span>couverture valeur</span></div>"
             f"<div class=\"doc-metric\"><b>{html_escape(live.get('latest_13f_quarter') or 'unknown')}</b><span>dernier trimestre 13F</span></div>"
             "</section>"
-            "<section class=\"doc-section\"><h2>Lecture opérationnelle</h2>"
-            "<div class=\"runbook\"><div class=\"runstep\"><b>01</b><span>Vérifier le SHA après déploiement.</span></div>"
-            "<div class=\"runstep\"><b>02</b><span>Confirmer LIVE et absence de données synthétiques.</span></div>"
-            "<div class=\"runstep\"><b>03</b><span>Ouvrir l'app, les pages publiques et les docs via Apache.</span></div>"
-            "<div class=\"runstep\"><b>04</b><span>Seulement ensuite qualifier la release de vérifiée.</span></div></div></section>"
             "<section class=\"split\"><div class=\"panel\"><h2>Qualité</h2>"
             f"<p><span class=\"pill\">trimestre courant:{html_escape(str(quality.get('current_status') or '-'))}</span>"
             f"<span class=\"pill\">trusted:{html_escape(str(quality.get('trusted_funds') or 0))}</span>"
@@ -9769,9 +9513,9 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             f"<p class=\"meta\">généré={html_escape(payload['generated_at'])}</p><p class=\"meta\">sha={html_escape(payload['git_sha'])}</p></aside></section>"
             "<section class=\"doc-metrics\">"
             f"<div class=\"doc-metric\"><b>{str(public.get('synthetic_data')).lower()}</b><span>données synthétiques</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(quality.get('trusted_funds') or 0))}</b><span>fonds trusted</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(pro['workspace_limits']['max_watchlists_per_key']))}</b><span>watchlists/clé</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(pro['workspace_limits']['max_request_bytes']))}</b><span>taille max requête</span></div></section>"
+            f"<div class=\"doc-metric\"><b>{html_escape(str(quality.get('trusted_funds') or 0))}</b><span>fonds éligibles</span></div>"
+            f"<div class=\"doc-metric\"><b>{html_escape(str(quality['quarantined_funds']))}</b><span>fonds en quarantaine</span></div>"
+            f"<div class=\"doc-metric\"><b>{'oui' if privacy['tokens_echoed'] else 'non'}</b><span>jetons renvoyés</span></div></section>"
             "<div class=\"split\"><section class=\"panel\"><h2>Surface publique</h2>"
             f"<p><span class=\"pill\">{html_escape(public['mode'])}</span><span class=\"pill\">auth:{html_escape(public['auth_billing_accounts'])}</span></p>"
             f"<p>{html_escape(public['mutation_policy'])}</p><ul>{controls}</ul></section>"

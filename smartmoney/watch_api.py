@@ -7,7 +7,7 @@ from pathlib import Path
 
 from flask import Blueprint, Response, jsonify, request
 
-from .api_signals import confluence_cache_metadata
+from .api_signals import confluence_cache_metadata, public_confluence_metadata
 from .confluence_cache import cache_health, current_inputs, read_cache
 from .crosssignal import QUADRANTS
 from .db import Store
@@ -59,8 +59,9 @@ def compact(data):
                 "max_stake_increase_pct", "n_buyers", "n_c_suite_buyers", "net_value_usd",
                 "recency_weighted_buy_usd", "recent_cluster_n", "sell_value_usd", "window_days")},
         })
-    metadata = {k: meta[k] for k in ("validation_status", "score_interpretation", "calibration_status",
-                                      "known_limitations", "effective_universe") if k in meta}
+    public = public_confluence_metadata(meta)
+    metadata = {k: public[k] for k in ("validation_status", "score_interpretation", "calibration_status",
+                                        "known_limitations", "effective_universe")}
     metadata.update(receipt, generated_at=data["generated_at"],
                     report_date=meta["universe_coverage"]["report_date"],
                     oldest_source_checked_at=meta["edgar_refresh"]["oldest_source_checked_at"])

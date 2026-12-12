@@ -123,6 +123,7 @@ def test_agent_stats_loopback_proxy_enforces_privacy_contract(monkeypatch):
         "daily": [],
         "windows": {"7d": {}, "30d": {}},
         "server": {"version": "1.0.0", "git_sha": "a" * 40},
+        "source": {"endpoint": "/api/agent-stats", "persistence": "private-canary"},
         "privacy": {
             "aggregate_only": True,
             "stores_ip_addresses": False,
@@ -165,7 +166,7 @@ def test_agent_stats_loopback_proxy_enforces_privacy_contract(monkeypatch):
         response = create_app(db, secure_cookies=False, open_mode=True).test_client().get("/api/agent-stats")
 
     assert response.status_code == 200
-    assert response.get_json() == payload
+    assert response.get_json() == {**payload, "source": {"endpoint": "/api/agent-stats"}}
     assert response.headers["Cache-Control"] == "public, max-age=60, stale-while-revalidate=300"
     assert calls[0] == ("127.0.0.1", 8849, 2)
     assert calls[1] == ("GET", "/stats", {"Host": "localhost", "Accept": "application/json"})
@@ -355,8 +356,7 @@ def test_dashboard_initial_html_exposes_live_state_for_crawlers():
         assert product["public_state"] == "LIVE"
         assert product["data"]["uses_synthetic_data"] is False
         assert product["research_readiness"]["public_api"] == "live_read_only"
-        assert product["research_readiness"]["pro_api"] == \
-            "separate_service_expected_on_/api/pro/v1_with_api_key"
+        assert product["research_readiness"]["pro_api"] == "scoped_api_key_required"
         assert product["research_readiness"]["mcp"] == "available_read_only"
         assert product["research_readiness"]["x402"] == "not_enabled"
         assert "shorts" in product["data"]["coverage_boundary"]["form_13f"]
@@ -404,11 +404,8 @@ def test_dashboard_initial_html_exposes_live_state_for_crawlers():
             check["id"] == "public_live_data" and check["status"] == "pass"
             for check in readiness["public_checks"]
         )
-        assert any(
-            check["id"] == "pro_workspace_smoke"
-            and check["status"] == "external_required"
-            for check in readiness["external_checks"]
-        )
+        assert "external_checks" not in readiness
+        assert "runbook" not in readiness
         assert "validated alpha" in readiness["do_not_claim_yet"]
 
         buyer_pack = create_app(db, secure_cookies=False, open_mode=True).test_client() \
@@ -446,7 +443,7 @@ def test_dashboard_source_does_not_embed_legacy_retail_chrome():
         assert needle not in html
 
 
-def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
+def test_static_research_pages_public_openapi_and_mcp(monkeypatch, caplog):
     import json
     with tempfile.TemporaryDirectory() as d:
         db = str(Path(d) / "static.db")
@@ -775,13 +772,16 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
         login_page = protected.get("/pro/admin/login").get_data(as_text=True)
         assert "13FLOW Admin" in login_page
         assert "name=\"csrf\"" in login_page
-        assert "totp_required=false" in login_page
+        assert "totp_required" not in login_page
+        assert 'name="totp"' not in login_page
+        assert 'name="username" type="text" autocomplete="username" required' in login_page
         csrf = re.search(r'name="csrf" value="([^"]+)"', login_page).group(1)
         bad_login = protected.post(
             "/pro/admin/login",
-            data={"csrf": csrf, "username": "admin", "password": "bad"},
+            data={"csrf": csrf, "username": "private-login-canary", "password": "bad"},
         )
         assert bad_login.status_code == 401
+        assert "private-login-canary" not in caplog.text
         login_page = protected.get("/pro/admin/login").get_data(as_text=True)
         csrf = re.search(r'name="csrf" value="([^"]+)"', login_page).group(1)
         login = protected.post(
@@ -843,7 +843,7 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
         assert "/api/product-status" in validation_page
 
         status_page = c.get("/status").get_data(as_text=True)
-        assert "Use this page to distinguish deployed production state" in status_page
+        assert "Evidence status" in status_page
         assert "uses_synthetic_data=false" in status_page
         assert "Berkshire Hathaway" not in status_page
         assert "/api/live-status" in status_page
@@ -861,10 +861,10 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
         assert "Research readiness" in readiness_page
         assert "controlled_pilot" in readiness_page
         assert "Public Checks" in readiness_page
-        assert "External Operator Checks" in readiness_page
+        assert "External Operator Checks" not in readiness_page
         assert "/api/research-readiness" in readiness_page
         assert "/pro/admin" not in readiness_page
-        assert "/api/pro/v1/admin/health" in readiness_page
+        assert "/api/pro/v1/admin/" not in readiness_page
         assert "validated alpha" in readiness_page
 
         security = c.get("/api/security-posture").get_json()
@@ -881,7 +881,9 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
         security_page = c.get("/security").get_data(as_text=True)
         assert "Research Surface Security" in security_page
         assert "Machine-readable security posture" in security_page
-        assert "Operator Checks" in security_page
+        assert "Operator Checks" not in security_page
+        assert "operations" not in security
+        assert "workspace_limits" not in security["pro_surface"]
         assert "Non-Claims" in security_page
         assert "tokens_echoed:false" in security_page
         assert "secrets_in_payloads:false" in security_page
@@ -907,8 +909,8 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
         assert pilot_assist["web_worker_creates_tokens"] is False
         assert "organization" in pilot_assist["input_schema"]["required"]
         assert "admin:read" in pilot_assist["input_schema"]["forbidden_customer_scopes"]
-        assert pilot_assist["admin_transform"]["endpoint"] == "/api/pro/v1/admin/pilot-request-assist"
-        assert pilot_assist["admin_transform"]["stores_request"] is False
+        assert "admin_transform" not in pilot_assist
+        assert "operator_checklist" not in pilot_assist
         assert pilot_assist["privacy"]["payloads_logged"] is False
         assert "13flow_live_" not in str(pilot_assist)
 
@@ -1103,7 +1105,8 @@ def test_pro_admin_login_can_require_totp(monkeypatch):
         c = create_app(db, secure_cookies=False, open_mode=True).test_client()
 
         login_page = c.get("/pro/admin/login").get_data(as_text=True)
-        assert "totp_required=true" in login_page
+        assert "totp_required" not in login_page
+        assert 'name="totp"' in login_page
         csrf = re.search(r'name="csrf" value="([^"]+)"', login_page).group(1)
         missing_totp = c.post(
             "/pro/admin/login",
@@ -1419,13 +1422,18 @@ def test_confluence_cache_served_when_present(monkeypatch):
                          "insider_buy_usd": 1234.0, "window_days": 90},
                 "signals": [{"ticker": "CACHED", "issuer_name": "Cache Co",
                              "score": 88.8, "quadrant": "conviction"}]}
-        (cache_dir / "confluence-90.json").write_text(json.dumps(dated_cache(db, fake)))
+        cached = dated_cache(db, fake)
+        cached["metadata"].update(effective_universe="private-canary",
+                                  collection_policy={"sec_rate_per_sec": "private-canary"},
+                                  operator_policy="private-canary")
+        (cache_dir / "confluence-90.json").write_text(json.dumps(cached))
         monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(cache_dir))
         c = create_app(db, secure_cookies=False, open_mode=True).test_client()
         # cached window -> served straight from the file
         j = c.get("/api/signals/confluence?window=90").get_json()
         assert j["kpis"]["top_ticker"] == "CACHED"
         assert j["signals"][0]["ticker"] == "CACHED"
+        assert "private-canary" not in json.dumps(j)
         assert j["metadata"]["validation_status"] == "hypothesis_not_live_validated"
         assert "heuristic" in j["metadata"]["weight_policy"]
         assert j["metadata"]["validation_protocol"]["forward_horizons_days"] == [20, 60, 120]

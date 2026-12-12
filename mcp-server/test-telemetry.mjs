@@ -57,7 +57,8 @@ try {
   }
 
   const reloaded = new AgentTelemetry({ file, retentionDays: 30, now });
-  if (reloaded.snapshot().lifetime.tool_calls !== 4 || reloaded.snapshot().source.persistence !== 'loaded') {
+  if (reloaded.snapshot().lifetime.tool_calls !== 4 || reloaded.loadStatus !== 'loaded'
+      || 'persistence' in reloaded.snapshot().source) {
     throw new Error('persisted telemetry did not reload');
   }
 
@@ -71,7 +72,7 @@ try {
 
   chmodSync(file, 0o644);
   const unsafe = new AgentTelemetry({ file, retentionDays: 30, now });
-  if (unsafe.snapshot().source.persistence !== 'reset_after_invalid_file'
+  if (unsafe.loadStatus !== 'reset_after_invalid_file' || 'persistence' in unsafe.snapshot().source
       || unsafe.snapshot().lifetime.tool_calls !== 0) {
     throw new Error('unsafe telemetry file permissions did not fail closed');
   }

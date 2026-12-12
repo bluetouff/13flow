@@ -72,7 +72,7 @@ redirects_to() {
   if [[ "$code" =~ ^30 && "$location" == "$target" ]]; then
     ok "$label"
   else
-    bad "$label" "got code=${code:-none} location=${location:-none}, expected 30x -> $target"
+    bad "$label" "got code=${code:-none}, expected 30x -> $target"
   fi
 }
 
@@ -86,7 +86,7 @@ with open(path, "r", encoding="utf-8") as fh:
 env = {"data": data, "ok": True, "msg": ""}
 exec(code, env, env)
 if not env.get("ok"):
-    raise SystemExit(env.get("msg") or "json check failed")
+    raise SystemExit("json check failed")
 PY
   local rc=$?
   [[ $rc -eq 0 ]] && ok "$label" || bad "$label" "invalid JSON contract"
@@ -196,7 +196,7 @@ security_page="$tmpdir/security.html"
 if fetch "/security" "$security_page"; then
   grep -q "Research Surface Security" "$security_page" \
     && grep -q "Machine-readable security posture" "$security_page" \
-    && grep -q "Operator Checks" "$security_page" \
+    && ! grep -q "Operator Checks" "$security_page" \
     && grep -q "Non-Claims" "$security_page" \
     && grep -q "tokens_echoed:false" "$security_page" \
     && grep -q "secrets_in_payloads:false" "$security_page" \
@@ -244,9 +244,9 @@ fi
 readiness_page="$tmpdir/readiness.html"
 if fetch "/readiness" "$readiness_page"; then
   grep -q "Readiness Checklist" "$readiness_page" \
-    && grep -q "External Operator Checks" "$readiness_page" \
+    && grep -q "Public Checks" "$readiness_page" \
     && grep -q "/api/research-readiness" "$readiness_page" \
-    && grep -q "/api/pro/v1/admin/health" "$readiness_page" \
+    && ! grep -q "/api/pro/v1/admin/" "$readiness_page" \
     && ! grep -q "/pro/admin" "$readiness_page" \
     && grep -q "validated alpha" "$readiness_page" \
     && ok "/readiness evidence page" \
@@ -476,6 +476,7 @@ fi
 admin_login_code=$(curl -sS -o "$tmpdir/pro-admin-login.html" -w '%{http_code}' --max-time 20 "$SITE/pro/admin/login" || echo 000)
 if [[ "$admin_login_code" == "200" ]]; then
   grep -q "13FLOW Admin" "$tmpdir/pro-admin-login.html" \
+    && grep -Fq 'name="username" type="text" autocomplete="username" required' "$tmpdir/pro-admin-login.html" \
     && ! grep -q "data-pro-admin-app" "$tmpdir/pro-admin-login.html" \
     && ok "/pro/admin/login is login-only" \
     || bad "/pro/admin/login is login-only" "admin app leaked"
@@ -498,7 +499,7 @@ import json, sys
 data=json.load(open(sys.argv[1]))
 sha=sys.argv[2]
 got=data.get("commit") or data.get("git_sha")
-raise SystemExit(0 if got == sha else f"expected {sha}, got {got}")
+raise SystemExit(0 if got == sha else "unexpected revision")
 PY
     [[ $? -eq 0 ]] && ok "/api/version expected SHA" || bad "/api/version expected SHA" "mismatch"
   fi
@@ -526,6 +527,7 @@ def walk(value):
 walk(data)
 ok = (
     data.get('schema_version') == 'agent_stats_v1'
+    and 'persistence' not in (data.get('source') or {})
     and privacy.get('aggregate_only') is True
     and privacy.get('stores_ip_addresses') is False
     and privacy.get('stores_user_agents') is False
@@ -592,6 +594,7 @@ ok = (
     and readiness.get('public_api') == 'live_read_only'
     and readiness.get('mcp') == 'available_read_only'
     and readiness.get('x402') == 'not_enabled'
+    and 'path' not in artifact
     and artifact.get('evidence_review_status') == 'mechanical_evidence_ready_for_review'
     and artifact.get('row_error_count') == 0
     and artifact.get('public_validation_claim') is False
@@ -612,7 +615,6 @@ if fetch "/api/research-readiness" "$readiness"; then
 snapshot = data.get('snapshot') or {}
 quality = snapshot.get('quality_gate') or {}
 public_checks = {item.get('id'): item for item in (data.get('public_checks') or [])}
-external_checks = {item.get('id'): item for item in (data.get('external_checks') or [])}
 ok = (
     data.get('status') in {'controlled_pilot_ready', 'controlled_pilot_ready_with_disclosures'}
     and data.get('sales_motion') == 'open_research_first'
@@ -621,7 +623,7 @@ ok = (
     and int(quality.get('trusted_funds') or 0) > 0
     and quality.get('human_review_required_for_routine_publication') is False
     and (public_checks.get('public_live_data') or {}).get('status') == 'pass'
-    and (external_checks.get('pro_workspace_smoke') or {}).get('status') == 'external_required'
+    and 'external_checks' not in data and 'runbook' not in data
     and 'validated alpha' in (data.get('do_not_claim_yet') or [])
 )
 msg = str(data)[:1000]
@@ -640,6 +642,7 @@ quality = data.get('data_quality') or {}
 links = {item.get('href') for item in (data.get('evidence_links') or [])}
 ok = (
     data.get('status') == 'controlled_pilot_security_ready'
+    and 'operations' not in data and 'workspace_limits' not in pro
     and public.get('mode') == 'read_only_open_build'
     and public.get('synthetic_data') is False
     and pro.get('token_in_url_allowed') is False
@@ -688,7 +691,6 @@ if fetch "/api/pilot-request-assist" "$pilot_assist"; then
   json_check "/api/pilot-request-assist contract" "$pilot_assist" "
 schema = data.get('input_schema') or {}
 privacy = data.get('privacy') or {}
-admin = data.get('admin_transform') or {}
 sample = data.get('sample_request') or {}
 raw = str(data)
 ok = (
@@ -699,8 +701,7 @@ ok = (
     and data.get('tokens_collected') is False
     and 'organization' in (schema.get('required') or [])
     and 'admin:read' in (schema.get('forbidden_customer_scopes') or [])
-    and admin.get('endpoint') == '/api/pro/v1/admin/pilot-request-assist'
-    and admin.get('stores_request') is False
+    and 'admin_transform' not in data and 'operator_checklist' not in data
     and sample.get('organization')
     and privacy.get('payloads_logged') is False
     and '13flow_live_' not in raw
@@ -972,7 +973,9 @@ else
   bad "/api/watchlist/discover filtered fetch" "curl failed"
 fi
 
-for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/openapi.json; do
+for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/openapi.json \
+    /app /assets/ui/site.js /assets/ui/confluence.js /api/trust-artifact /api/commercial-readiness \
+    /api/pro/v1/openapi.json '/api/signals/confluence/history?limit=1'; do
   out="$tmpdir/${path//\//_}.json"
   if fetch "$path" "$out"; then
     ok "$path fetch"
@@ -1080,6 +1083,12 @@ msg = 'private tool unexpectedly returned a successful result'
   else
     bad "MCP private tool is not executable" "expected JSON-RPC HTTP 200 rejection, got HTTP $mcp_pro_status"
   fi
+fi
+
+if python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/check_public_output.py" "$tmpdir"; then
+  ok "Public responses exclude operator details"
+else
+  bad "Public responses exclude operator details" "output check failed"
 fi
 
 print_timing_summary

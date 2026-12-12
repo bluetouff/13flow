@@ -147,6 +147,7 @@ def test_compact_full_universe_preserves_legacy(tmp_path, monkeypatch):
     signals[9] = replace(signal, ticker="BRK/B")
     payload = confluence_payload(signals, 90, metadata={
         "generated_at": stamp.isoformat(), "edgar_refresh_verified": True, "provider": "live_store_confluence",
+        "effective_universe": "private-canary", "collection_policy": {"scan_min_funds": 2},
         "edgar_refresh": {"oldest_source_checked_at": stamp.isoformat(), "completed_at": stamp.isoformat(),
                           "issuers_checked": 2519, "issuers_requested": 2519, "issuer_failures": 0},
         "universe_coverage": {"report_date": PERIODS[0], "eligible_tickers": 2519,
@@ -157,6 +158,8 @@ def test_compact_full_universe_preserves_legacy(tmp_path, monkeypatch):
     response = api.get("/api/watch/v1/confluence")
     assert response.status_code == 200 and len(response.data) < 2_000_000
     compact = response.json
+    assert "private-canary" not in response.get_data(as_text=True)
+    assert "at least 2 tracked fund" in compact["metadata"]["effective_universe"]
     assert len(compact["signals"]) == 100
     assert compact["index"][9][0] == "BRK/B" and len(compact["index"][9]) == 7
     assert compact["index"][-1][0] == "X2518" and compact["kpis"] == payload["kpis"]

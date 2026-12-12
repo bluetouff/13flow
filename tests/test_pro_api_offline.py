@@ -227,16 +227,7 @@ def test_pro_openapi_document_is_available_when_pro_enabled(monkeypatch):
         assert "/api/pro/v1/workspace/watchlists/{watchlist_id}/signals" in doc["paths"]
         assert "/api/pro/v1/workspace/watchlists/{watchlist_id}/signals/snapshot" in doc["paths"]
         assert "/api/pro/v1/workspace/watchlists/{watchlist_id}/signals/history" in doc["paths"]
-        assert "/api/pro/v1/admin/health" in doc["paths"]
-        assert "/api/pro/v1/admin/keys" in doc["paths"]
-        assert "/api/pro/v1/admin/keys/{key_id}/revoke" in doc["paths"]
-        assert "/api/pro/v1/admin/ops" in doc["paths"]
-        assert "/api/pro/v1/admin/pilot-fulfillment" in doc["paths"]
-        assert "/api/pro/v1/admin/buyer-handoff" in doc["paths"]
-        assert "/api/pro/v1/admin/release-readiness" in doc["paths"]
-        assert "/api/pro/v1/admin/pilot-closeout" in doc["paths"]
-        assert "/api/pro/v1/admin/pilot-renewal" in doc["paths"]
-        assert "/api/pro/v1/admin/pilot-request-assist" in doc["paths"]
+        assert not any(path.startswith("/api/pro/v1/admin/") for path in doc["paths"])
 
 
 def test_pro_watchlist_feed_uses_ticker_flow(monkeypatch):

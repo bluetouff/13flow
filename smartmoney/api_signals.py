@@ -73,12 +73,12 @@ def default_methodology_metadata() -> dict:
         ),
         "effective_universe": {
             "institutional": (
-                "Tracked 13F managers stored in the market database; latest_filings selects "
-                "the latest revision per manager and report date; explicit amendments are composed and incomplete chains are excluded from signals."
+                "The latest revision per tracked manager and report date is used; "
+                "explicit amendments are composed and incomplete chains are excluded from signals."
             ),
             "insider": (
                 "Production Confluence scans Form 4 only for tickers with meaningful "
-                "tracked-fund accumulation, normally SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS=3. "
+                "tracked-fund accumulation. "
                 "This is an SEC-rate-limit control, not a complete insider-universe crawl."
             ),
         },
@@ -205,16 +205,48 @@ def confluence_cache_metadata(payload: dict, *, now: datetime | None = None) -> 
     }
 
 
-def merge_methodology_metadata(payload: dict, provider_metadata: dict | None = None) -> dict:
-    """Attach current methodology metadata to live or cached Confluence payloads."""
-    out = dict(payload)
+def public_confluence_metadata(recorded: dict) -> dict:
+    """Keep the original research receipts, not the producer's settings or old prose."""
     meta = default_methodology_metadata()
-    existing = out.get("metadata")
-    if isinstance(existing, dict):
-        meta.update(existing)
-    if provider_metadata:
-        meta.update(provider_metadata)
-    out["metadata"] = meta
+    for key in ("provider", "generated_at", "demo_mode", "sample_data", "edgar_refresh_verified"):
+        if key in recorded:
+            meta[key] = recorded[key]
+    fields = {
+        "edgar_refresh": ("started_at", "completed_at", "issuers_requested", "issuers_checked",
+                          "issuer_failures", "issuers_reused", "filings_downloaded", "filings_cached",
+                          "non_issuer_filings", "oldest_source_checked_at", "as_of_date"),
+        "universe_coverage": ("report_date", "input_sha256", "candidate_tickers", "eligible_tickers",
+                              "excluded_tickers", "ticker_aliases", "exclusion_boundary"),
+        "cache_institutional_enrichment": ("report_date", "signals_enriched"),
+        "institutional_enrichment": ("total_value_usd", "avg_weight_pct", "conviction_funds", "quarters_ago"),
+    }
+    for section, keys in fields.items():
+        values = recorded.get(section)
+        if isinstance(values, dict):
+            meta[section] = {k: values[k] for k in keys if k in values}
+    if "cache_institutional_enrichment" in meta:
+        meta["cache_institutional_enrichment"]["source"] = "reported_13f_holdings"
+    policy = recorded.get("collection_policy")
+    threshold = policy.get("scan_min_funds") if isinstance(policy, dict) else None
+    if meta.get("demo_mode") or meta.get("sample_data"):
+        meta["effective_universe"] = "Explicit demo dataset; not production data."
+    elif type(threshold) is int and threshold > 0:
+        meta["collection_policy"] = {"scan_min_funds": threshold}
+        meta["effective_universe"] = (
+            f"Form 4 coverage requires at least {threshold} tracked fund(s) opening or adding "
+            "in the latest 13F quarter and an SEC issuer match. Up to 60 recent Form 4/4A "
+            "filings are checked per issuer. Filings for another issuer where the company "
+            "is only a reporting owner are excluded. Insider-only and distribution signals "
+            "are not exhaustive. See the oldest source check for freshness."
+        )
+    return meta
+
+
+def _public_confluence(payload: dict, health: dict | None = None) -> dict:
+    out = {k: payload[k] for k in ("generated_at", "signals", "kpis") if k in payload}
+    out["metadata"] = public_confluence_metadata(payload.get("metadata") or {})
+    if health:
+        out["metadata"].update(health)
     return out
 
 
@@ -249,7 +281,7 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                         payload["kpis"]["n_signals"] = len(payload["signals"])
                     if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
                         payload = cache_enricher(payload)
-                    return jsonify(merge_methodology_metadata(payload, health))
+                    return jsonify(_public_confluence(payload, health))
             except FileNotFoundError:
                 health = None
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -270,11 +302,11 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
             return jsonify({
                 "error": "confluence_unavailable",
                 "message": "Confluence data is unavailable for the requested window.",
-                "metadata": merge_methodology_metadata({}, metadata)["metadata"],
+                "metadata": public_confluence_metadata(metadata),
                 "parameters": {"window_days": window, "min_score": min_score},
             }), 503
         metadata = getattr(provider, "confluence_metadata", lambda: {})()
-        return jsonify(confluence_payload(signals, window, min_score, metadata=metadata))
+        return jsonify(_public_confluence(confluence_payload(signals, window, min_score, metadata=metadata)))
 
     return bp
 

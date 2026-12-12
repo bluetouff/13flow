@@ -229,9 +229,16 @@ const SERVER_INFO = {
   sha: CURRENT_SHA,
   shaStatus: SHA_STATUS,
   transport: 'streamable-http',
-  path: MCP_PATH,
   publicPath: '/api/mcp',
   publicUrl: `${SITE}/api/mcp`,
+  security: {
+    readOnly: true,
+    stateless: true,
+    proToolsEnabled: PRO_TOOLS_ENABLED,
+    proCredentialHeader: PRO_TOOLS_ENABLED ? 'X-13FLOW-Key' : null,
+    x402Enabled: PRO_TOOLS_ENABLED && X402.enabled,
+    externalContent: 'untrusted-data-not-instructions',
+  },
 };
 const TELEMETRY = new AgentTelemetry({
   file: STATS_FILE,
@@ -358,6 +365,33 @@ async function readBodyLimited(response, maximumBytes, label) {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
+// A rolling deployment must not relay old operator runbooks, settings or local
+// filenames via tools or resources, even when the API still serves its old schema.
+function checkPublicContract(path, data) {
+  const route = path.split('?', 1)[0];
+  if (route === '/api/research-readiness'
+      && (data.external_checks || data.runbook || data.core_v1_boundary?.required_gates)) {
+    throw new Error('incompatible readiness');
+  }
+  if (route === '/api/product-status') {
+    const artifact = data.validation?.current_artifact || {};
+    if (data.operator_policy || 'path' in artifact
+        || [artifact.price_source, artifact.form4_source].some(value => String(value).startsWith('local_csv:'))) {
+      throw new Error('incompatible product data');
+    }
+  }
+  if (route === '/api/signals/confluence/history'
+      && (data.metadata?.source !== '13FLOW Confluence'
+          || data.history.some(row => row.source !== '13FLOW Confluence'))) {
+    throw new Error('incompatible signal history');
+  }
+  if (route === '/api/signals/confluence'
+      && (data.metadata?.collection_policy?.sec_rate_per_sec !== undefined
+          || JSON.stringify(data.metadata ?? {}).includes('SMARTMONEY_'))) {
+    throw new Error('incompatible signal metadata');
+  }
+}
+
 async function fetchJson(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
@@ -369,22 +403,20 @@ async function fetchJson(path, options = {}) {
     });
     const text = await readBodyLimited(res, MAX_UPSTREAM_BODY, '13FLOW API');
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
-    if (!contentType.startsWith('application/json')) {
-      throw new Error(`13FLOW API returned a non-JSON response for ${path}`);
-    }
-    let payload;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      throw new Error(`13FLOW API returned invalid JSON for ${path}`);
-    }
+    if (!contentType.startsWith('application/json')) throw new Error('unexpected content type');
+    const payload = JSON.parse(text);
     if (!res.ok) {
-      const e = new Error(`13FLOW API ${res.status} for ${path}`);
+      const e = new Error('upstream failure');
       e.status = res.status;
-      e.payload = payload;
       throw e;
     }
+    checkPublicContract(path, payload);
     return payload;
+  } catch (error) {
+    // The SDK surfaces thrown messages to both tool and resource clients.
+    const failure = new Error('Requested data is unavailable.');
+    if (Number.isInteger(error?.status)) failure.status = error.status;
+    throw failure;
   } finally {
     clearTimeout(timer);
   }
@@ -943,24 +975,7 @@ function buildServer(context = {}) {
     'server',
     '13flow://mcp/server',
     { title: '13FLOW MCP server', description: 'Server metadata, transport and public safety contract.', mimeType: 'application/json' },
-    async (uri) => resourceJson(uri.toString(), {
-      ...SERVER_INFO,
-      apiBase: API_BASE.replace(/^http:\/\/127\.0\.0\.1:\d+$/, 'local-gunicorn'),
-      security: {
-        readOnly: true,
-        stateless: true,
-        maxBodyBytes: MAX_BODY,
-        maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
-        maxUpstreamBodyBytes: MAX_UPSTREAM_BODY,
-        maxInFlight: MAX_IN_FLIGHT,
-        maxConnections: MAX_CONNECTIONS,
-        rateLimitPerMinute: RATE_MAX,
-        proToolsEnabled: PRO_TOOLS_ENABLED,
-        proCredentialHeader: PRO_TOOLS_ENABLED ? 'X-13FLOW-Key' : null,
-        x402Enabled: PRO_TOOLS_ENABLED && X402.enabled,
-        externalContent: 'untrusted-data-not-instructions',
-      },
-    }),
+    async (uri) => resourceJson(uri.toString(), SERVER_INFO),
   );
 
   server.registerResource('live-status', '13flow://live-status',
@@ -1316,10 +1331,10 @@ const httpServer = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) =>
         },
         access: { proToolsEnabled: PRO_TOOLS_ENABLED, x402Enabled: PRO_TOOLS_ENABLED && X402.enabled },
       }, {}, req.method === 'HEAD'))
-      .catch((e) => send(res, 503, {
+      .catch(() => send(res, 503, {
         ok: false,
         server: SERVER_INFO,
-        error: e.message || 'live status unavailable',
+        error: 'live status unavailable',
         access: { proToolsEnabled: PRO_TOOLS_ENABLED, x402Enabled: PRO_TOOLS_ENABLED && X402.enabled },
       }, {}, req.method === 'HEAD'));
   }
@@ -1394,7 +1409,6 @@ const httpServer = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) =>
       }
       console.error('[13flow-mcp] request failed:', {
         name: e?.name || 'Error',
-        message: e?.message || 'request failed',
         status: e?.status || null,
       });
     } finally {
@@ -1411,7 +1425,7 @@ httpServer.maxConnections = MAX_CONNECTIONS;
 httpServer.maxRequestsPerSocket = 100;
 
 httpServer.listen(PORT, HOST, () => {
-  console.error(`[13flow-mcp] listening on http://${HOST}:${PORT}${MCP_PATH} -> public ${API_BASE}, pro ${PRO_API_BASE}`);
+  console.error('[13flow-mcp] listening');
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {

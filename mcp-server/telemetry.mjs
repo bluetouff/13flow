@@ -344,7 +344,6 @@ export class AgentTelemetry {
       source: {
         endpoint: '/api/agent-stats',
         grain: 'UTC day, fixed client family and registered tool name',
-        persistence: this.file ? this.loadStatus : 'process-memory-only',
       },
     };
   }
