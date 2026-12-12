@@ -86,6 +86,31 @@ def _seed(path):
     s.close()
 
 
+def test_specialist_managers_are_addressable_by_label_and_public_cik(tmp_path):
+    from smartmoney.registry import SUPERINVESTORS, by_label
+
+    expected = {
+        "Goehring & Rozencwajg": "0001863154",
+        "Basswood Capital": "0001085393",
+        "Voss Capital": "0001730145",
+        "Land & Buildings": "0001536520",
+    }
+    db = str(tmp_path / "funds.db")
+    with Store(db) as store:
+        store.upsert_fund("0000000001", "Unlisted")
+        for label, cik in expected.items():
+            fund = by_label(label.lower())
+            assert fund and fund.cik.zfill(10) == cik
+            assert [f for f in SUPERINVESTORS if f.cik and f.cik.zfill(10) == cik] == [fund]
+            store.upsert_fund(cik, label, fund.manager)
+
+    client = create_app(db, open_mode=True).test_client()
+    rows = client.get("/api/funds").get_json()
+    assert {row["label"]: row["cik"] for row in rows} == expected
+    links = _hrefs(client.get("/funds").get_data(as_text=True))
+    assert all(f"/funds/{cik}" in links for cik in expected.values())
+
+
 def test_agent_stats_loopback_proxy_enforces_privacy_contract(monkeypatch):
     import json
 
