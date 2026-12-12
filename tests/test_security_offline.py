@@ -148,6 +148,7 @@ def test_dependency_security_floors_are_pinned():
     assert package_lock["packages"]["node_modules/zod"]["version"] == "4.6.7"
     assert package["overrides"]["@hono/node-server"] == "2.1.6"
     assert package["overrides"]["body-parser"] == "2.4.0"
+    assert package["overrides"]["cross-spawn"] == "7.1.2"
     assert package["overrides"]["fast-uri"] == "3.1.9"
     assert package["overrides"]["hono"] == "4.13.16"
     assert package["overrides"]["ip-address"] == "10.7.4"
@@ -157,6 +158,10 @@ def test_dependency_security_floors_are_pinned():
         package_lock["packages"]["node_modules/@hono/node-server"]["version"] == "2.1.6"
     )
     assert package_lock["packages"]["node_modules/body-parser"]["version"] == "2.4.0"
+    assert {
+        entry["version"] for path, entry in package_lock["packages"].items()
+        if path.endswith("node_modules/cross-spawn")
+    } == {"7.1.2"}
     assert package_lock["packages"]["node_modules/fast-uri"]["version"] == "3.1.9"
     assert package_lock["packages"]["node_modules/hono"]["version"] == "4.13.16"
     assert package_lock["packages"]["node_modules/ip-address"]["version"] == "10.7.4"
