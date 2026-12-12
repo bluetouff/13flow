@@ -68,6 +68,11 @@ SUPERINVESTORS: list[Fund] = [
     Fund("Altimeter",        "Brad Gerstner",       "1541617", "Altimeter Capital"),
     Fund("D1 Capital",       "Dan Sundheim",        "1747057", "D1 Capital Partners"),
     Fund("Light Street",     "Glen Kacher",         "1569049", "Light Street Capital"),
+    # --- sector specialists and special situations ---
+    Fund("Goehring & Rozencwajg", "Leigh Goehring & Adam Rozencwajg", "1863154", "Goehring & Rozencwajg Associates"),
+    Fund("Basswood Capital", "Bennett & Matthew Lindenbaum", "1085393", "Basswood Capital Management"),
+    Fund("Voss Capital", "Travis Cocke", "1730145", "Voss Capital"),
+    Fund("Land & Buildings", "Jonathan Litt", "1536520", "Land & Buildings Investment Management"),
     # --- quant / multistrat / market structure (coverage-critical for Pro) ---
     Fund("Renaissance Tech",  "Jim Simons (firm)",   "1037389", "Renaissance Technologies"),
     Fund("Citadel Advisors",  "Ken Griffin",         "1423053", "Citadel Advisors"),
