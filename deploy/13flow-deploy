@@ -1,0 +1,391 @@
+#!/usr/bin/python3 -I
+"""Déploiement du code 13FLOW sur Zen. Watch reste en lecture seule."""
+import argparse
+import fcntl
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager, nullcontext
+
+
+APP = Path("/opt/13flow")
+DATA = Path("/var/lib/13flow")
+WORKER = Path("/etc/13flow/13flow-confluence-worker.env")
+VERSION = Path("/etc/systemd/system/13flow.service.d/version.conf")
+OVERRIDE = Path("/etc/systemd/system/13flow-refresh.service.d/zzz-release-precompute.conf")
+WATCH_LOCK = Path("/run/lock/l0gwatch/activate-release.lock")
+WATCH_GATE = Path("/var/lib/l0gwatch-deployment.gate")
+ACTIVATOR = Path("/usr/local/sbin/l0gwatch-activate-release")
+WATCH_SERVICE = Path("/etc/systemd/system/l0gwatch.service")
+PROC = Path("/proc")
+REPO = "https://github.com/bluetouff/13flow.git"
+URL = "https://13flow.eu"
+SHA = re.compile(r"[0-9a-f]{40}")
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/",
+       "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+SERVICES = ("13flow.service", "13flow-pro.service", "13flow-mcp.service",
+            "13flow-refresh.timer", "13flow-confluence.timer", "l0gwatch.service")
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def run(*args, user=None, env=None, capture=False, **kwargs):
+    if user:
+        account = pwd.getpwnam(user)
+        kwargs.update(user=account.pw_uid, group=account.pw_gid, extra_groups=[])
+    if capture:
+        kwargs["stdout"] = subprocess.PIPE
+    return subprocess.run(args, check=True, env={**ENV, **(env or {})}, **kwargs).stdout
+
+
+def get(url):
+    response = run("curl", "-qfsS", "--max-time", "12", "--max-filesize", "500000",
+                   "--proto", "=https", "-w", "%{http_code}", url, capture=True, user="nobody")
+    require(response.endswith(b"200"), "Réponse HTTPS inattendue.")
+    return response[:-3]
+
+
+def unit(name, field):
+    return run("systemctl", "show", name, "-p", field, "--value", capture=True).decode().strip()
+
+
+def trusted(path, directory=False):
+    s = path.lstat()
+    kind = stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode) and s.st_nlink == 1
+    require(kind and s.st_uid == s.st_gid == 0 and not s.st_mode & 0o022,
+            "Propriétaire, type ou permissions inattendus " + str(path))
+    return s
+
+
+@contextmanager
+def lock(path, create=False):
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_RDWR | os.O_CREAT if create else os.O_RDONLY)
+    fd = os.open(path, flags, 0o600)
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), "Verrou non régulier " + str(path))
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if path.name == "edgar-ingest.lock":
+                raise RuntimeError("Verrou occupé edgar-ingest.lock. Aucun changement. "
+                                   "Relancer la même commande après la collecte.") from None
+            raise RuntimeError("Opération en cours, verrou occupé " + path.name) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def checkout(work, sha, previous):
+    """Use a private object database, never a checkout supplied by the caller."""
+    repo = work / "git"
+    source = work / "source"
+    source.mkdir()
+    run("git", "-c", "fetch.fsckObjects=true", "clone", "-q", "--bare", "--single-branch",
+        "--no-tags", "--branch", "main", REPO, repo, cwd=work, timeout=180)
+    git = ("git", "--no-replace-objects", "-C", repo)
+    require(run(*git, "rev-parse", "refs/heads/main", capture=True).strip() == sha.encode(),
+            "Le SHA demandé ne correspond pas au sommet de main.")
+    run(*git, "merge-base", "--is-ancestor", previous, sha)
+    tree = run(*git, "ls-tree", "-r", "-z", sha, capture=True)
+    require(all(line.startswith((b"100644 blob ", b"100755 blob ")) for line in tree.split(b"\0") if line),
+            "Lien ou sous-module interdit dans la source.")
+    run(*git, "--work-tree", source, "checkout", "-q", "--detach", sha)
+    run(*git, "--work-tree", source, "diff", "--exit-code", "--quiet", sha, "--")
+    require((source / "requirements.txt").read_bytes() == (APP / "requirements.txt").read_bytes(),
+            "Les dépendances Python ont changé. Vérifier le runtime avant activation.")
+    require((source / "deploy/13flow-deploy").is_file() and (source / "deploy/smoke-watch.mjs").is_file(),
+            "La version cible ne contient pas la commande de déploiement et son contrôle Watch.")
+    for name in ("deploy-code-safe.sh", "smoke-public.sh"):
+        run("bash", "-n", source / "deploy" / name)
+    return source
+
+
+def watch_release(home):
+    """Cross-check the on-disk release, systemd's running bind mount and HTTPS."""
+    require(not os.path.lexists(WATCH_GATE), "Activation Watch en cours ou incomplète.")
+    base = home / "l0gwatch"
+    current = base / "current"
+    trusted(base, True)
+    trusted(base / "releases", True)
+    require(current.is_symlink() and current.lstat().st_uid == 0, "Lien Watch non fiable.")
+    target = os.readlink(current)
+    require(re.fullmatch(r"releases/[a-f0-9]{40}", target), "Cible Watch invalide.")
+    release = base / target
+    trusted(release, True)
+    pid = unit("l0gwatch.service", "MainPID")
+    require(re.fullmatch(r"[1-9][0-9]*", pid), "Watch inactif.")
+    process = PROC / pid
+    require((process / "cwd").samefile(release) and (process / "exe").samefile(release / "runtime/node"),
+            "Watch ne sert pas la version désignée par current.")
+    marker = release / "source.env"
+    require(trusted(marker).st_size <= 256, "Marqueur Watch trop grand.")
+    body = marker.read_bytes()
+    require(re.fullmatch(rb"L0GWATCH_SOURCE_SHA=" + release.name.encode() +
+                         rb"\nL0GWATCH_BUILT_AT=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n", body)
+            and body == get("https://watch.l0g.fr/source.env"), "Version Watch publique incohérente.")
+    return release
+
+
+def verify_watch(release, operator):
+    """Rebuild the complete manifest without following paths supplied by the manifest."""
+    manifest = release / "MANIFEST.sha256"
+    require(trusted(manifest).st_size <= 1048576, "Manifeste Watch trop grand.")
+    expected = manifest.read_bytes()
+    files = []
+    for path in release.rglob("*"):
+        if path.is_symlink():
+            raise RuntimeError("Lien interdit dans Watch.")
+        if path.is_dir():
+            trusted(path, True)
+        elif path != manifest:
+            name = path.relative_to(release).as_posix()
+            require(re.fullmatch(r"[A-Za-z0-9._@+/-]{1,238}", name) and len(files) < 5000
+                    and trusted(path).st_size <= 134217728, "Arborescence Watch inattendue.")
+            with path.open("rb") as stream:
+                files.append((name, hashlib.file_digest(stream, "sha256").hexdigest()))
+    computed = "".join(f"{digest}  ./{name}\n" for name, digest in sorted(files)).encode()
+    require(computed == expected and files, "Manifeste ou fichiers Watch altérés.")
+    trusted(WATCH_SERVICE)
+    require(WATCH_SERVICE.read_bytes() == (release / "deploy/l0gwatch.service").read_bytes(),
+            "Unité systemd Watch différente de la version installée.")
+    trusted(ACTIVATOR)
+    active = ACTIVATOR.read_bytes()
+    require(active == (release / "deploy/activate-release.sh").read_bytes(),
+            "Activateur Watch différent de celui installé.")
+    if not verify_package(release, operator, expected):
+        print("Watch vérifié sur l’installation active, sans archive de transfert.", flush=True)
+    versions = re.findall(rb'^NODE_REQUIRED_VERSION="(v[0-9]+\.[0-9]+\.[0-9]+)"$', active, re.M)
+    require(len(versions) == 1 and run("./runtime/node", "--version", cwd=release,
+            user=operator, capture=True, timeout=10).strip() == versions[0], "Runtime Watch inattendu.")
+    return hashlib.sha256(expected).hexdigest()
+
+
+def producer(sha=None):
+    version = json.loads(get(URL + "/api/version"))["git_sha"]
+    journal = json.loads(get(URL + "/api/events/filings?limit=1"))
+    require(SHA.fullmatch(version) and (sha is None or version == sha)
+            and journal["producer_revision"] == version and journal["status"] == "ok"
+            and re.fullmatch(r"[0-9a-f]{32}", journal["stream_id"])
+            and type(journal["head"]) is int and journal["head"] > 0, "Version ou journal 13FLOW incohérent.")
+    require([line for line in VERSION.read_text().splitlines() if line.startswith("Environment=SMARTMONEY_GIT_SHA=")]
+            == ["Environment=SMARTMONEY_GIT_SHA=" + version],
+            "Révision systemd différente de la version publique.")
+    require(stat.S_IMODE(trusted(WORKER.parent, True).st_mode) == 0o755
+            and stat.S_IMODE(trusted(WORKER).st_mode) == 0o600
+            and [line for line in WORKER.read_text().splitlines() if line.startswith("SMARTMONEY_GIT_SHA=")]
+            == ["SMARTMONEY_GIT_SHA=" + version], "Configuration du worker Confluence inattendue.")
+    return version, journal["stream_id"], journal["head"]
+
+
+def verify_package(release, operator, expected):
+    """Cross-check a retained transfer. Watch does not require the upload to persist."""
+    incoming = release.parents[2] / "l0gwatch-incoming"
+    archive = f"l0gwatch-{release.name}.tar.gz"
+    verified = False
+    for directory in (incoming, incoming / release.name):
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            continue
+        require(stat.S_ISDIR(info.st_mode), "Répertoire de transfert Watch invalide.")
+        present = []
+        for name in (archive, archive + ".sha256"):
+            try:
+                file = (directory / name).lstat()
+            except FileNotFoundError:
+                continue
+            require(stat.S_ISREG(file.st_mode) and file.st_nlink == 1, "Fichier de transfert Watch invalide.")
+            present.append(name)
+        if not present:
+            continue
+        require(len(present) == 2, "Transfert Watch incomplet dans " + str(directory))
+        run("python3", "-I", "-c", ARCHIVE_CHECK, archive, cwd=directory, user=operator,
+            input=expected, timeout=40)
+        verified = True
+    return verified
+
+
+ARCHIVE_CHECK = r"""
+import hashlib, pathlib, sys, tarfile
+path = pathlib.Path(sys.argv[1])
+checksum = path.with_suffix(".gz.sha256")
+for file, size in ((path, 100663296), (checksum, 1024)):
+    if file.is_symlink() or not file.is_file() or file.stat().st_size > size:
+        sys.exit("Fichier de transfert Watch absent ou invalide " + file.name)
+with path.open("rb") as stream:
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if checksum.read_bytes() != f"{digest}  {path.name}\n".encode():
+        sys.exit("Empreinte de l'archive Watch invalide")
+    stream.seek(0)
+    with tarfile.open(fileobj=stream, mode="r|gz") as bundle:
+        total = count = 0
+        for i, member in enumerate(bundle):
+            total += member.size
+            if i >= 5000 or total > 268435456 or not (member.isfile() or member.isdir()):
+                sys.exit("Structure de l'archive Watch invalide")
+            if member.name == "./MANIFEST.sha256":
+                count += 1
+                if not member.isfile() or member.size > 1048576 or bundle.extractfile(member).read() != sys.stdin.buffer.read():
+                    sys.exit("Le manifeste Watch diffère du paquet conservé")
+        if count != 1:
+            sys.exit("Manifeste Watch absent ou dupliqué")
+"""
+
+
+def check_services():
+    for service in SERVICES:
+        require(unit(service, "ActiveState") == "active", "Service inactif " + service)
+
+
+def postflight(probe, operator, watch, sha, stream, head):
+    run("bash", "deploy/smoke-public.sh", cwd=APP, user="flowapp", env={"EXPECTED_SHA": sha})
+    run("./runtime/node", "--input-type=module", "-", sha, stream, str(head),
+        user=operator, cwd=watch, input=probe, timeout=180)
+    check_services()
+    panel = (DATA / "watch-v1.db").lstat()
+    require(stat.S_ISREG(panel.st_mode) and stat.S_IMODE(panel.st_mode) == 0o640
+            and panel.st_uid == pwd.getpwnam("flowingest").pw_uid
+            and panel.st_gid == pwd.getpwnam("flowapp").pw_gid, "Permissions du panel invalides.")
+
+
+def install_launcher():
+    """Bootstrap only the two tools. Never replace application files or earlier tools."""
+    directory = APP / "deploy"
+    gid = grp.getgrnam("flowapp").gr_gid
+    for path in (APP, directory):
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                "Répertoire d'installation non fiable.")
+    created = []
+    try:
+        for name, mode in (("smoke-watch.mjs", 0o640), ("13flow-deploy", 0o750)):
+            path = directory / name
+            data = Path(__file__).with_name(name).read_bytes()
+            if os.path.lexists(path):
+                info = path.lstat()
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
+                        and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode
+                        and path.read_bytes() == data, "Fichier existant différent, arrêt " + name)
+                continue
+            with path.open("xb") as dest:
+                created.append(path)
+                dest.write(data)
+                dest.flush()
+                os.fchown(dest.fileno(), 0, gid)
+                os.fchmod(dest.fileno(), mode)
+                os.fsync(dest.fileno())
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise
+    print("Lanceur installé et vérifié dans", directory)
+
+
+def activate(sha, check, operator, *, install=False):
+    require(not install or (check and sha is None), "Installation seule, sans déploiement.")
+    home = Path(pwd.getpwnam(operator).pw_dir)
+    with tempfile.TemporaryDirectory(prefix="13flow-", dir="/var/tmp") as tmp:
+        previous, stream, head = producer()
+        print(f"13FLOW {previous}  Journal {head}", flush=True)
+        if check and sha is None:
+            sha = previous
+        changed = previous != sha
+        source = checkout(Path(tmp), sha, previous) if changed else APP
+        # The first verified 13F revision needs a staged market DB and new
+        # Confluence fingerprints. A code-only rsync would invalidate all caches.
+        migration = "smartmoney/quality_release.py"
+        if changed and (source / migration).is_file() and not (APP / migration).is_file():
+            raise RuntimeError("Migration 13F nécessaire. Utiliser activate-confluence.py --quality-release. "
+                               "Aucun service modifié.")
+        # A dry run only executes the already trusted reader probe.
+        probe_path = Path(__file__).with_name("smoke-watch.mjs") if check else source / "deploy/smoke-watch.mjs"
+        probe = probe_path.read_bytes()
+        WATCH_LOCK.parent.mkdir(mode=0o700, exist_ok=True)
+        trusted(WATCH_LOCK.parent, True)
+        # A check of the live API must neither block nor interrupt SEC ingestion.
+        # Keep both release locks and check the journal again after the last read.
+        deploy = changed and not check
+        read_only = not (deploy or install)
+        with lock(WATCH_LOCK, create=True), lock(DATA / "confluence-release.lock", create=True), \
+                (nullcontext() if read_only else lock(DATA / "edgar-ingest.lock")):
+            require(not os.path.lexists(OVERRIDE), "Activation Confluence en cours.")
+            for unit_name in ("13flow-refresh.service", "13flow-confluence.service"):
+                state = unit(unit_name, "ActiveState")
+                require(state == "inactive" or (read_only and state in ("activating", "active")),
+                        f"Collecte {unit_name} en état {state}. Aucune modification.")
+            check_services()
+            watch = watch_release(home)
+            digest = verify_watch(watch, operator)
+            print(f"Watch {watch.name} vérifié", flush=True)
+            require(producer() == (previous, stream, head), "13FLOW a changé pendant la préparation.")
+            if deploy:
+                print(f"Sauvegarde et déploiement de {sha}", flush=True)
+                run("bash", source / "deploy/deploy-code-safe.sh", "--zen", cwd=source,
+                    env={"SHA": sha, "SRC": str(source), "HOME": "/root"})
+                print("Code activé, vérifications publiques en cours.", flush=True)
+            else:
+                print("Contrôle seul. Aucun redémarrage.", flush=True)
+            expected = previous if check else sha
+            try:
+                postflight(probe, operator, watch, expected, stream, head)
+                require(watch_release(home) == watch and verify_watch(watch, operator) == digest,
+                        "Watch a changé pendant les contrôles.")
+                current = producer()
+                require(current[0] == expected and current[1] == stream and current[2] >= head,
+                        "Version ou journal 13FLOW incohérent après les contrôles.")
+                require(not read_only or current[2] == head,
+                        "Le journal a avancé pendant la vérification. Relancer --check après la collecte.")
+            except Exception:
+                if deploy:
+                    print("Code activé, contrôle final en échec. Relancer le même SHA pour revérifier.",
+                          file=sys.stderr)
+                raise
+            print(f"13FLOW vérifié {expected}, Watch conservé {watch.name}")
+            if install:
+                install_launcher()
+            if check and changed:
+                print(f"Candidat vérifié hors ligne {sha}, non activé.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sha", nargs="?", help="SHA complet du commit 13FLOW à déployer")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="vérifier sans déployer, par défaut la version servie")
+    modes.add_argument("--install", action="store_true", help="vérifier la production et installer le lanceur seul")
+    args = parser.parse_args()
+    if args.install and args.sha is not None:
+        parser.error("--install ne prend pas de SHA et ne déploie pas l'application.")
+    check = args.check or args.install
+    if not check and args.sha is None and sys.stdin.isatty():
+        args.sha = input("SHA complet du commit 13FLOW validé sur main ? ").strip()
+    if not (check and args.sha is None) and not SHA.fullmatch(args.sha or ""):
+        parser.error("Indiquer les 40 caractères hexadécimaux du commit 13FLOW.")
+    operator = os.environ.get("SUDO_USER", "")
+    require(os.geteuid() == 0 and operator and pwd.getpwnam(operator).pw_uid != 0
+            and os.uname().nodename.split(".")[0] == "zen", "Exécuter personnellement avec sudo sur Zen.")
+    os.chdir("/")
+    os.umask(0o027)
+    activate(args.sha, check, operator, install=args.install)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"Échec de {error.cmd[0]} (code {error.returncode}). Déploiement non validé.")
+    except subprocess.TimeoutExpired as error:
+        sys.exit(f"Délai dépassé pour {error.cmd[0]}. Déploiement non validé.")
+    except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
+        sys.exit(f"Déploiement non validé. {error}")

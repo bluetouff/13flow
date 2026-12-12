@@ -387,17 +387,52 @@ sudo /opt/13flow/deploy/backfill.sh 8      # seulement les 8 derniers trimestres
 ```
 Met l'`OPENFIGI_APIKEY` dans `/etc/13flow/13flow.env` pour un enrichissement ~250× plus rapide.
 
-**Mettre à jour l'app**
+### Mettre à jour le code sur Zen
+
+**Première installation uniquement.** Depuis une copie du commit vérifié et
+contrôlée par root, installez les deux fichiers avec le compte de déploiement
+de Watch. Utilisez Python 3.11 ou ultérieur. Les services existants restent actifs.
+
 ```bash
-cd /opt/13flow && sudo git pull            # ou rsync de la nouvelle version
-sudo .venv/bin/pip install -r requirements.txt
-sudo systemctl restart 13flow
-/opt/13flow/deploy/preflight.sh
+sudo ./deploy/13flow-deploy --install
 ```
 
-**Sauvegarde** : seule `/var/lib/13flow/13flow.db` est un état — et elle est **régénérable**
-depuis EDGAR. Une copie périodique suffit ; rien de sensible dedans (données publiques).
-`sudo cp /var/lib/13flow/13flow.db /var/backups/13flow-$(date +%F).db`
+**Déploiements suivants.** Saisissez le SHA complet du commit 13FLOW validé
+en tête de `main` à l'invite. La commande fonctionne depuis tout répertoire.
+
+```bash
+sudo /opt/13flow/deploy/13flow-deploy
+```
+
+Le SHA peut aussi être passé directement en argument. Pour tester uniquement
+la version en service, sans téléchargement Git ni redémarrage, utilisez
+`sudo /opt/13flow/deploy/13flow-deploy --check`.
+
+- La commande vérifie la version servie et la filiation Git. Elle refuse un changement
+  de dépendances Python. Une collecte en cours bloque l'installation et le déploiement.
+  Les contrôles seuls (`--check` ou SHA déjà servi) laissent la collecte se poursuivre.
+  Si le journal avance pendant la lecture, relancez `--check` après la collecte.
+  Les verrous de déploiement de Watch et de 13FLOW restent obligatoires dans tous les cas.
+- Elle identifie Watch via `current`, le processus systemd et le marqueur HTTPS.
+  Elle recalcule le manifeste complet des fichiers installés, vérifie les droits,
+  l'unité systemd, l'activateur et le runtime Node avant et après l'opération.
+  Les fichiers de transfert peuvent être absents. Si une archive ou son empreinte
+  subsiste dans `~/l0gwatch-incoming` ou son sous-dossier au nom du commit, la paire
+  doit être complète, valide et contenir le même manifeste.
+- Avant tout arrêt, la commande sauvegarde l'application et ses configurations dans
+  `/var/backups/13flow-deploy`. Elle affiche le chemin de sauvegarde. Une erreur pendant
+  l'activation locale déclenche la restauration du code et des configurations.
+- Elle actualise le panel hors ligne et contrôle la version publique, Confluence sur
+  30, 90 et 180 jours, le journal et les pages avec le lecteur Watch installé.
+  Une erreur de contrôle public laisse le code activé et renvoie un échec.
+  Relancer la commande avec la version déjà servie répète les contrôles sans
+  sauvegarde, recalcul ni redémarrage.
+
+Avec un SHA et `--check`, la commande contrôle la source cible et teste la version
+**actuellement servie** sans activer la cible. La sauvegarde du code ne couvre pas les bases de
+données. Conservez les sauvegardes de données séparées. Pour une migration ou une
+reconstruction des caches SEC, suivez la procédure dédiée de
+[`activate-confluence.py`](activate-confluence.py).
 
 ---
 

@@ -31,6 +31,8 @@ def test_restrictive_install_permissions_and_service_import_gate(tmp_path, impor
     (app / "deploy").mkdir()
     deploy = app / "deploy/test.sh"
     deploy.write_text("#!/bin/sh", encoding="utf-8")
+    launcher = app / "deploy/13flow-deploy"
+    launcher.touch()
     for path in [app, *app.rglob("*")]:
         path.chmod(0o700 if path.is_dir() else 0o600)
     executable.chmod(0o700)
@@ -71,6 +73,7 @@ runuser() {
     assert stat.S_IMODE(executable.stat().st_mode) == 0o750
     assert stat.S_IMODE(source.stat().st_mode) == 0o640
     assert stat.S_IMODE(deploy.stat().st_mode) == 0o750
+    assert stat.S_IMODE(launcher.stat().st_mode) == 0o750
     assert stat.S_IMODE(venv.stat().st_mode) == 0o700
     assert stat.S_IMODE(runtime.stat().st_mode) == 0o711
     assert stat.S_IMODE(outside.stat().st_mode) == 0o700

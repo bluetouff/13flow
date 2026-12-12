@@ -160,8 +160,8 @@ wait_url() {
   local label=$1 url=$2 attempts=${3:-20} sleep_s=${4:-1}
   local i
   for ((i=1; i<=attempts; i++)); do
-    if curl -fsS --max-time 5 "$url"; then
-      echo
+    if curl -fsS --max-time 5 -o /dev/null "$url"; then
+      echo "$label ready."
       return 0
     fi
     if (( i < attempts )); then
@@ -185,6 +185,14 @@ rollback() {
   if [[ -d "${backup:-}" ]]; then
     rsync -a --delete "$backup"/ "$APP_DIR"/
   fi
+  # Restore the revision reported by each process before restarting it.
+  for file in "${revision_files[@]}"; do
+    if [[ -f "$config_backup$file" ]]; then
+      cp -a -- "$config_backup$file" "$file"
+    elif [[ -f "$config_backup$file.absent" ]]; then
+      rm -f -- "$file"
+    fi
+  done
   if [[ -f "${config_backup:-}/13flow-mcp.service" ]]; then
     cp -a "$config_backup/13flow-mcp.service" "$MCP_UNIT"
   fi
@@ -268,12 +276,31 @@ prepare_default_backup_dir() {
 
 backup="$BACKUP_DIR/13flow-backup-before-safe-deploy-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"
 config_backup="${backup}-etc"
-# Fail before installing the rollback trap or changing any application service.
+# A partial backup must never be rsynced back over the live application.
 prepare_default_backup_dir
-trap rollback ERR
+[[ ! -e "$backup" && ! -L "$backup" && ! -e "$config_backup" && ! -L "$config_backup" ]] ||
+  { echo "Backup path already exists." >&2; exit 1; }
 echo "==> [1/8] Backup current tree and active service configs"
-cp -a "$APP_DIR" "$backup"
-install -d -m 700 "$config_backup"
+mkdir -m 700 -- "$config_backup"
+cp -aT "$APP_DIR" "$backup"
+revision_files=(/etc/systemd/system/13flow.service.d/version.conf /etc/13flow/13flow-mcp.env)
+worker=/etc/13flow/13flow-confluence-worker.env
+if [[ ${1:-} == --zen ]]; then
+  revision_files+=("$worker")
+fi
+if service_exists 13flow-pro.service; then
+  revision_files+=(/etc/systemd/system/13flow-pro.service.d/version.conf)
+fi
+for file in "${revision_files[@]}"; do
+  [[ ! -L "$file" && ! -L "${file%/*}" && ( ! -e "$file" || -f "$file" ) ]] ||
+    { echo "Unsafe revision configuration." >&2; exit 1; }
+  mkdir -p -- "$config_backup${file%/*}"
+  if [[ -f "$file" ]]; then
+    cp -a -- "$file" "$config_backup$file"
+  else
+    touch "$config_backup$file.absent"
+  fi
+done
 cp -a "$MCP_UNIT" "$config_backup/13flow-mcp.service"
 cp -a "$APACHE_VHOST" "$config_backup/13flow.conf"
 touch "$config_backup/zen-default-state-recorded"
@@ -295,6 +322,8 @@ if (( stats_runtime_enabled )); then
   cp -a "$STATS_TIMER" "$config_backup/13flow-stats.timer"
 fi
 
+echo "Backup: $backup"
+trap rollback ERR
 echo "==> [2/8] Stop services"
 systemctl stop 13flow-mcp || true
 if service_exists 13flow-pro.service; then
@@ -333,6 +362,9 @@ find "$APP_DIR" \
   -path "$APP_DIR/mcp-server/node_modules" -prune -o \
   -type f -exec chmod 640 {} +
 find "$APP_DIR/deploy" -maxdepth 1 -name '*.sh' -type f -exec chmod 750 {} +
+if [[ -f "$APP_DIR/deploy/13flow-deploy" ]]; then
+  chmod 750 "$APP_DIR/deploy/13flow-deploy"
+fi
 # flowmcp can traverse the application root but can only read its own subtree.
 chmod o+x "$APP_DIR"
 chown -R root:"$MCP_GROUP" "$APP_DIR/mcp-server"
@@ -388,6 +420,10 @@ fi
 
 echo "==> [7/8] Stamp deployed SHA through systemd"
 stamp_sha 13flow.service
+if [[ ${1:-} == --zen ]]; then
+  sed -i "s/^SMARTMONEY_GIT_SHA=[0-9a-f]\{40\}$/SMARTMONEY_GIT_SHA=$SHA/" "$worker"
+  grep -Fxq "SMARTMONEY_GIT_SHA=$SHA" "$worker"
+fi
 if service_exists 13flow-pro.service; then
   stamp_sha 13flow-pro.service
 fi
@@ -421,6 +457,17 @@ fi
 wait_url "13flow MCP" "http://127.0.0.1:8849/healthz" 20 1
 wait_url "13flow agent statistics" "http://127.0.0.1:8849/stats" 20 1
 systemctl reload apache2
+if [[ ${1:-} == --zen ]]; then
+  # 13flow-deploy holds edgar-ingest.lock. The CLI --watch-panel would relock it.
+  cd "$APP_DIR"
+  echo "Calcul du panel Watch hors ligne"
+  runuser -u flowingest -g "$WEB_GROUP" -- env SMARTMONEY_CACHE_DIR=/var/lib/13flow \
+    .venv/bin/python -B -c 'from smartmoney.watch_store import refresh
+print(refresh("/var/lib/13flow/13flow.db", "/var/lib/13flow"))'
+  # 13flow-deploy runs the public smoke and Watch reader under its locks.
+  trap - ERR
+  exit 0
+fi
 trap - ERR
 echo "ZEN default vhost map: verified for HTTP and HTTPS."
 echo "Safe deploy complete. Run:"

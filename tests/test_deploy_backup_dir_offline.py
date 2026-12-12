@@ -10,14 +10,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "deploy/deploy-code-safe.sh"
-pytestmark = pytest.mark.skipif(
-    platform.system() != "Linux" or os.geteuid() != 0,
-    reason="Linux ownership tests run as root inside an isolated container",
-)
 
 
 @pytest.fixture
 def anchors(tmp_path):
+    if platform.system() != "Linux" or os.geteuid() != 0:
+        pytest.skip("Linux ownership tests run as root inside an isolated container")
     var = tmp_path / "var"
     backups = var / "backups"
     backups.mkdir(parents=True)
@@ -138,7 +136,59 @@ def test_explicit_override_retains_existing_behavior(anchors, tmp_path, kind):
 
 def test_setup_fails_before_rollback_trap_and_backup_copy():
     script = SCRIPT.read_text(encoding="utf-8")
-    assert script.index("\nprepare_default_backup_dir\n") < script.index("\ntrap rollback ERR\n")
-    assert script.index("\ntrap rollback ERR\n") < script.index('cp -a "$APP_DIR" "$backup"')
+    trap = script.index("\ntrap rollback ERR\n")
+    assert script.index("\nprepare_default_backup_dir\n") < script.index('cp -aT "$APP_DIR" "$backup"') < trap
+    assert script.index('cp -a -- "$file" "$config_backup$file"') < trap
+    assert script.index('cp -a "$STATS_TIMER"') < trap < script.index("systemctl stop 13flow-mcp")
     result = subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_incomplete_copy_does_not_restore_partial_backup(tmp_path):
+    source = SCRIPT.read_text()
+    backup = source[source.index('backup="$BACKUP_DIR/'):source.index('echo "==> [2/8]')]
+    result = subprocess.run(["bash", "-c", """
+set -Eeuo pipefail
+BACKUP_DIR=$PWD APP_DIR=$PWD/app SHA=test
+prepare_default_backup_dir() { :; }
+rollback() { echo ROLLBACK; exit 93; }
+cp() { mkdir "$backup"; return 21; }
+""" + backup], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 21, result.stderr
+    assert "ROLLBACK" not in result.stdout
+
+
+def test_zen_rollback_restores_revisions_and_absent_files(tmp_path):
+    source = SCRIPT.read_text()
+    backup = source[source.index('backup="$BACKUP_DIR/'):source.index('echo "==> [2/8]')]
+    restore = source[source.index('  for file in "${revision_files[@]}"'):source.index('  if [[ -f "${config_backup:-}/13flow-mcp.service"')]
+    app = tmp_path / "app"
+    app.mkdir()
+    files = [tmp_path / "etc" / path for path in (
+        "systemd/system/13flow.service.d/version.conf", "13flow/13flow-confluence-worker.env",
+        "13flow/13flow-mcp.env", "systemd/system/13flow-pro.service.d/version.conf")]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    for path in files[:-1]:
+        path.write_text("before")
+    # Remap the configuration paths and the GNU-only -T flag for macOS.
+    backup = backup.replace("/etc/", '"$PWD"/etc/').replace("cp -aT ", "cp -a ")
+    result = subprocess.run(["bash", "-c", """
+set -Eeuo pipefail
+set -- --zen
+BACKUP_DIR=$PWD APP_DIR=$PWD/app SHA=test
+MCP_UNIT=$PWD/unit APACHE_VHOST=$PWD/vhost
+touch "$MCP_UNIT" "$APACHE_VHOST"
+zen_default_vhost_existed=0 zen_default_root_existed=0 zen_default_site_enabled=0 stats_runtime_enabled=0
+prepare_default_backup_dir() { :; }
+service_exists() { return 0; }
+rollback() { exit 93; }
+""" + backup + """
+for file in "${revision_files[@]}"; do
+  [[ $file == "$PWD"/etc/* ]]
+  echo after > "$file"
+done
+""" + restore], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert all(path.read_text() == "before" for path in files[:-1])
+    assert not files[-1].exists()
