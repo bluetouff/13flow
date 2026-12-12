@@ -1202,6 +1202,82 @@ def test_ticker_flow_payload_explains_quarter_moves_and_confidence():
         assert all("NEW" in item["movement_codes"] for item in filtered["items"])
 
 
+def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, monkeypatch):
+    from smartmoney import api
+
+    path = str(tmp_path / "watchlist.db")
+    one, two, excluded = "0000000001", "0000000002", "0000000003"
+    with Store(path) as s:
+        # One skipped Q4, then supplemented its Q1 filing. Its AAPL exit
+        # must cite the complete current filing, not the last AAPL holding.
+        _save(s, one, "One", "PM", "A1", "13F-HR", "2025-11-14", "2025-09-30",
+              [("Apple", AAPL, 500, 50, ""), ("Microsoft", MSFT, 200, 20, "PUT")])
+        _save(s, one, "One", "PM", "A2", "13F-HR", "2026-05-14", "2026-03-31",
+              [("Microsoft", MSFT, 600, 60, "")])
+        _save(s, one, "One", "PM", "A3", "13F-HR/A", "2026-05-15", "2026-03-31",
+              [("Microsoft", MSFT, 100, 10, "")], "NEW HOLDINGS", 1)
+        for cik, label, value in ((two, "Two", 550), (excluded, "Excluded", 1000000)):
+            _save(s, cik, label, "PM", cik + "-1", "13F-HR", "2026-02-14", "2025-12-31",
+                  [("Apple", AAPL, 500, 50, "")])
+            _save(s, cik, label, "PM", cik + "-2", "13F-HR", "2026-05-15", "2026-03-31",
+                  [("Apple", AAPL, value, 55, "")])
+        s.conn.execute("UPDATE holdings SET ticker='aapl' WHERE cusip=?", (AAPL,))
+        s.conn.execute("UPDATE holdings SET ticker='MSFT' WHERE cusip=?", (MSFT,))
+
+    queries = []
+
+    class TracedStore(Store):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.conn.set_trace_callback(queries.append)
+
+    monkeypatch.setattr(api, "Store", TracedStore)
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "1")
+    client = create_app(path).test_client()
+    single = client.get("/api/stocks/aapl").get_json()
+    assert single["holder_count"] == 1 and single["total_value_usd"] == 550
+    assert single["quality_flags"][0]["type"] == "excluded_holder"
+    assert single["quality_flags"][0]["fund"]["cik"] == excluded
+    moves = {m["cik"]: m for m in single["movements"]}
+    assert moves[two]["previous_quarter"] == "2025-12-31"
+    assert moves[one]["move"] == "EXIT"
+    assert moves[one]["previous_quarter"] == "2025-09-30"
+    assert moves[one]["filing"]["source_accessions"] == ["A2", "A3"]
+    assert moves[one]["filing"]["total_value"] == 700
+    count = len(queries)
+    queries.clear()
+    batch = client.get("/api/watchlist/preview?tickers=AAPL,MSFT,MISSING,aapl").get_json()
+    assert len(queries) == count
+    assert sum("portfolio_holdings" in sql for sql in queries) == 2  # trusted and excluded
+    items = {item["ticker"]: item for item in batch["items"]}
+    assert len(batch["items"]) == 3
+    assert items["AAPL"]["top_movements"] == single["movements"]
+    assert items["AAPL"]["confidence"] == single["confidence"]
+    assert items["MSFT"]["top_movements"][0]["move"] == "NEW"
+    assert items["MSFT"]["top_movements"][0]["curr_shares"] == 70
+    assert items["MSFT"]["confidence"]["status"] == "ok"
+    assert items["MISSING"]["confidence"]["status"] == "thin"
+
+
+def test_ticker_flow_stable_order_for_equal_values_and_multiple_cusips(tmp_path, monkeypatch):
+    path = str(tmp_path / "multiple.db")
+    one, two = "0000000001", "0000000002"
+    with Store(path) as s:
+        # Reverse accession and insertion order relative to CIK and CUSIP.
+        _save(s, one, "One", "PM", "Z1", "13F-HR", "2026-05-14", "2026-03-31",
+              [("Class B", MSFT, 100, 25, ""), ("Class A", AAPL, 100, 10, "")])
+        _save(s, two, "Two", "PM", "A1", "13F-HR", "2026-05-14", "2026-03-31",
+              [("Class A", AAPL, 100, 15, "")])
+        s.conn.execute("UPDATE holdings SET ticker='FIX'")
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "1")
+    stock = create_app(path).test_client().get("/api/stocks/FIX").get_json()
+    assert [(h["cik"], h["cusip"]) for h in stock["holders"]] == [
+        (one, AAPL), (one, MSFT), (two, AAPL),
+    ]
+    assert stock["total_value_usd"] == 300
+    assert [(m["cik"], m["curr_shares"]) for m in stock["movements"]] == [(one, 10), (two, 15)]
+
+
 def test_ticker_flow_uses_trusted_universe_and_exposes_automatic_exclusions():
     with tempfile.TemporaryDirectory() as d:
         db = str(Path(d) / "trusted-ticker-flow.db")

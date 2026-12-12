@@ -12,6 +12,9 @@ from typing import Any
 
 PARTIAL_SIGNAL_QUARTER_MIN_FUNDS = 5
 PARTIAL_SIGNAL_QUARTER_MIN_SHARE = 0.10
+_UNIT_SCALE_LOW = 800.0
+_UNIT_SCALE_HIGH = 1200.0
+_MAX_NEIGHBOR_RATIO = 5.0
 STATUS_RANK = {
     "trusted": 0,
     "degraded": 1,
@@ -71,17 +74,16 @@ def _fund_rows(store, active_ciks: set[str] | None = None) -> list[dict[str, Any
     return [dict(r) for r in rows]
 
 
-def _current_rows_by_fund(store, active_ciks: set[str] | None = None) -> dict[str, dict[str, Any]]:
-    current: dict[str, dict[str, Any]] = {}
-    for cik, seq in _latest_rows_by_fund(store, active_ciks).items():
-        if seq:
-            current[cik] = seq[-1]
-    return current
+def _current_rows_by_fund(by_fund) -> dict[str, dict[str, Any]]:
+    return {cik: seq[-1] for cik, seq in by_fund.items() if seq}
 
 
 def signal_quarter(store, active_ciks: set[str] | None = None) -> str | None:
     """Latest report date with enough current filings to be usable for public signals."""
-    current = _current_rows_by_fund(store, active_ciks)
+    return _signal_quarter(_current_rows_by_fund(_latest_rows_by_fund(store, active_ciks)))
+
+
+def _signal_quarter(current) -> str | None:
     if not current:
         return None
     counts: dict[str, int] = {}
@@ -131,13 +133,11 @@ def _temporal_scope(event_quarter: str | None, current_quarter: str | None) -> s
 
 
 def _annotate_temporal_scope(
-    store,
+    current_quarter: str | None,
     warnings: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
-    active_ciks: set[str] | None = None,
-) -> str | None:
+) -> None:
     """Mark findings by whether they can affect the current signal quarter."""
-    current_quarter = signal_quarter(store, active_ciks)
     for warning in warnings:
         event_quarter = (warning.get("to") or {}).get("report_date")
         scope = _temporal_scope(event_quarter, current_quarter)
@@ -158,7 +158,6 @@ def _annotate_temporal_scope(
         candidate["current_quarter"] = current_quarter
         candidate["temporal_scope"] = scope
         candidate["affects_current_quarter"] = scope == "current_quarter"
-    return current_quarter
 
 
 def aum_jump_warnings(
@@ -172,9 +171,13 @@ def aum_jump_warnings(
     historical series, a confidential treatment artifact, a real mandate change,
     or a unit issue that needs corroboration.
     """
+    return _aum_jump_warnings(_latest_rows_by_fund(store, active_ciks), threshold)
+
+
+def _aum_jump_warnings(by_fund, threshold: float) -> list[dict[str, Any]]:
     threshold = max(float(threshold), 1.0)
     warnings: list[dict[str, Any]] = []
-    for cik, seq in _latest_rows_by_fund(store, active_ciks).items():
+    for cik, seq in by_fund.items():
         if len(seq) < 2:
             continue
         for prev, curr in zip(seq, seq[1:]):
@@ -201,6 +204,11 @@ def aum_jump_warnings(
 
 def stale_fund_warnings(store, active_ciks: set[str] | None = None) -> list[dict[str, Any]]:
     """Funds whose latest selected filing lags the dataset's latest 13F quarter."""
+    current = _current_rows_by_fund(_latest_rows_by_fund(store, active_ciks))
+    return _stale_fund_warnings(store, current, _fund_rows(store, active_ciks), _signal_quarter(current))
+
+
+def _stale_fund_warnings(store, current, funds, current_quarter: str | None) -> list[dict[str, Any]]:
     dates = [
         r["report_date"] for r in store.conn.execute(
             "SELECT DISTINCT report_date FROM latest_filings ORDER BY report_date"
@@ -208,11 +216,10 @@ def stale_fund_warnings(store, active_ciks: set[str] | None = None) -> list[dict
     ]
     if not dates:
         return []
-    latest_date = signal_quarter(store, active_ciks) or dates[-1]
+    latest_date = current_quarter or dates[-1]
     date_rank = {d: i for i, d in enumerate(dates)}
-    current = _current_rows_by_fund(store, active_ciks)
     warnings: list[dict[str, Any]] = []
-    for fund in _fund_rows(store, active_ciks):
+    for fund in funds:
         row = current.get(fund["cik"])
         if row is None:
             warnings.append({
@@ -251,9 +258,13 @@ def stale_fund_warnings(store, active_ciks: set[str] | None = None) -> list[dict
 
 def duplicate_label_warnings(store, active_ciks: set[str] | None = None) -> list[dict[str, Any]]:
     """Labels that map to several CIKs on the public surface."""
-    current = _current_rows_by_fund(store, active_ciks)
+    current = _current_rows_by_fund(_latest_rows_by_fund(store, active_ciks))
+    return _duplicate_label_warnings(current, _fund_rows(store, active_ciks))
+
+
+def _duplicate_label_warnings(current, funds) -> list[dict[str, Any]]:
     groups: dict[str, list[dict[str, Any]]] = {}
-    for fund in _fund_rows(store, active_ciks):
+    for fund in funds:
         key = " ".join(str(fund["label"] or "").lower().split())
         if not key:
             continue
@@ -292,9 +303,9 @@ def duplicate_label_warnings(store, active_ciks: set[str] | None = None) -> list
 
 def unit_scale_candidates(
     store,
-    low: float = 800.0,
-    high: float = 1200.0,
-    max_neighbor_ratio: float = 5.0,
+    low: float = _UNIT_SCALE_LOW,
+    high: float = _UNIT_SCALE_HIGH,
+    max_neighbor_ratio: float = _MAX_NEIGHBOR_RATIO,
     active_ciks: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Strict +/-1000 unit candidates with comparable neighbors.
@@ -303,8 +314,12 @@ def unit_scale_candidates(
     quarters exist, the neighbors are broadly comparable, and the middle point is
     about 1000x away from their geometric mean.
     """
+    return _unit_scale_candidates(_latest_rows_by_fund(store, active_ciks), low, high, max_neighbor_ratio)
+
+
+def _unit_scale_candidates(by_fund, low: float, high: float, max_neighbor_ratio: float) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
-    for cik, seq in _latest_rows_by_fund(store, active_ciks).items():
+    for cik, seq in by_fund.items():
         if len(seq) < 3:
             continue
         for i in range(1, len(seq) - 1):
@@ -340,20 +355,37 @@ def unit_scale_candidates(
     return candidates
 
 
+class _QualityReview:
+    """Share one read of the composed filing history across all checks in a report."""
+
+    def __init__(self, store, active_ciks: set[str] | None, threshold: float):
+        self.by_fund = _latest_rows_by_fund(store, active_ciks)
+        self.current = _current_rows_by_fund(self.by_fund)
+        self.funds = _fund_rows(store, active_ciks)
+        self.current_quarter = _signal_quarter(self.current)
+        self.warnings = _aum_jump_warnings(self.by_fund, threshold)
+        self.stale = _stale_fund_warnings(store, self.current, self.funds, self.current_quarter)
+        self.duplicates = _duplicate_label_warnings(self.current, self.funds)
+        self.candidates = _unit_scale_candidates(
+            self.by_fund, _UNIT_SCALE_LOW, _UNIT_SCALE_HIGH, _MAX_NEIGHBOR_RATIO,
+        )
+        _annotate_temporal_scope(self.current_quarter, self.warnings, self.candidates)
+
+
 def data_quality_report(
     store,
     aum_jump_threshold: float = 100.0,
     limit: int = 100,
     active_ciks: set[str] | None = None,
+    *,
+    include_gate: bool = False,
 ) -> dict[str, Any]:
-    by_fund = _latest_rows_by_fund(store, active_ciks)
-    warnings = aum_jump_warnings(store, threshold=aum_jump_threshold, active_ciks=active_ciks)
-    stale = stale_fund_warnings(store, active_ciks=active_ciks)
-    duplicates = duplicate_label_warnings(store, active_ciks=active_ciks)
-    candidates = unit_scale_candidates(store, active_ciks=active_ciks)
-    current_quarter = _annotate_temporal_scope(
-        store, warnings, candidates, active_ciks=active_ciks,
-    )
+    review = _QualityReview(store, active_ciks, aum_jump_threshold)
+    # Eligibility uses every finding, before the public sort and display limit.
+    gate = _quality_gate(review) if include_gate else None
+    by_fund, current_quarter = review.by_fund, review.current_quarter
+    warnings, candidates = review.warnings, review.candidates
+    stale, duplicates = review.stale, review.duplicates
     amendment_warnings = []
     for cik, sequence in by_fund.items():
         for index, filing in enumerate(sequence):
@@ -397,6 +429,7 @@ def data_quality_report(
         w["temporal_scope"] == "historical" for w in amendment_warnings)
     review_items = len(warnings) + len(stale) + len(duplicates) + len(candidates) + len(amendment_warnings)
     return {
+        **({"quality_gate": gate} if include_gate else {}),
         "summary": {
             "status": "review" if review_items else "ok",
             "current_status": "review" if current_review_items else "ok",
@@ -450,21 +483,18 @@ def quality_gate_report(
     SEC-derived rows; it decides which funds are eligible for paid/product
     signals without requiring routine human validation.
     """
-    by_fund = _latest_rows_by_fund(store, active_ciks)
-    current = _current_rows_by_fund(store, active_ciks)
-    funds = _fund_rows(store, active_ciks)
-    warnings = aum_jump_warnings(store, threshold=aum_jump_threshold, active_ciks=active_ciks)
-    stale = stale_fund_warnings(store, active_ciks=active_ciks)
-    duplicates = duplicate_label_warnings(store, active_ciks=active_ciks)
-    candidates = unit_scale_candidates(store, active_ciks=active_ciks)
-    current_quarter = _annotate_temporal_scope(
-        store, warnings, candidates, active_ciks=active_ciks,
-    )
+    return _quality_gate(_QualityReview(store, active_ciks, aum_jump_threshold))
+
+
+def _quality_gate(review: _QualityReview) -> dict[str, Any]:
+    by_fund, current_quarter = review.by_fund, review.current_quarter
+    warnings, candidates = review.warnings, review.candidates
+    stale, duplicates = review.stale, review.duplicates
 
     decisions: dict[str, dict[str, Any]] = {}
-    for fund in funds:
+    for fund in review.funds:
         cik = fund["cik"]
-        row = current.get(cik)
+        row = review.current.get(cik)
         decisions[cik] = {
             "cik": cik,
             "label": fund["label"],

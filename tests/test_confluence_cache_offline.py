@@ -219,14 +219,18 @@ def test_no_eligible_universe_cannot_be_attested_as_an_empty_screen(monkeypatch,
     assert provider.confluence_metadata()["edgar_refresh_verified"] is False
 
 
-@pytest.mark.parametrize("precompute", [True, False])
-def test_only_cli_batches_reuse_filings_and_filter_by_filing_date(monkeypatch, precompute):
+@pytest.fixture
+def fixed_filing_date(monkeypatch):
     class FixedDate(date):
         @classmethod
         def today(cls):
             return NOW.date()
 
     monkeypatch.setattr(api, "date", FixedDate)
+
+
+@pytest.mark.parametrize("precompute", [True, False])
+def test_only_cli_batches_reuse_filings_and_filter_by_filing_date(monkeypatch, precompute, fixed_filing_date):
     provider = _StoreConfluence("unused-fixture.db", "13flow-tests test@example.com", precompute=precompute)
     institutional_calls = []
 
@@ -336,7 +340,7 @@ def test_upstream_failure_stops_before_requesting_other_issuers(monkeypatch):
     assert provider.confluence_metadata()["edgar_refresh_verified"] is False
 
 
-def test_share_classes_reuse_one_issuer_lookup_and_preserve_windowed_exclusions(monkeypatch):
+def test_share_classes_reuse_one_issuer_lookup_and_preserve_windowed_exclusions(monkeypatch, fixed_filing_date):
     provider = _StoreConfluence("unused-fixture.db", "fixture test@example.com", precompute=True)
     monkeypatch.setattr(provider, "_institutional", lambda **kwargs: {
         ticker: InstitutionalSignal(ticker=ticker, funds_accumulating=3) for ticker in ("GOOG", "GOOGL")})

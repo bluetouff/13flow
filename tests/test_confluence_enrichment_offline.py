@@ -1,12 +1,49 @@
 """Cached cockpit enrichment must stay read-only and fit the HTTP work budget."""
 import copy
 import hashlib
+import json
 
 from smartmoney import api
 from smartmoney.db import Store
 from smartmoney.analytics import ConsensusMove
 from smartmoney.diff import Move
 from tests.test_db_offline import _save, AAPL, MSFT
+
+
+def test_html_signals_only_enrich_the_requested_ticker(tmp_path, monkeypatch):
+    path = tmp_path / "market.db"
+    with Store(str(path)) as store:
+        _save(store, "0000000001", "One", "Fixture", "A1", "13F-HR",
+              "2026-05-14", "2026-03-31",
+              [("Apple", AAPL, 333, 10, ""), ("Microsoft", MSFT, 777, 20, "")])
+        store.conn.execute("UPDATE holdings SET ticker='aapl' WHERE cusip=?", (AAPL,))
+        store.conn.execute("UPDATE holdings SET ticker='MSFT' WHERE cusip=?", (MSFT,))
+    cache = tmp_path / "confluence-90.json"
+    cache.write_text(json.dumps({"signals": [
+        {"ticker": t, "institutional": {"fund_labels": ["One"]}}
+        for t in ("MSFT", "AAPL")
+    ]}))
+    calls = []
+    enrich = api._enrich_confluence_cache_payload
+
+    def traced_enrich(db, payload):
+        calls.append([row["ticker"] for row in payload["signals"]])
+        return enrich(db, payload)
+
+    monkeypatch.setattr(api, "_enrich_confluence_cache_payload", traced_enrich)
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    client = api.create_app(str(path)).test_client()
+    listing = client.get("/signals").get_data(as_text=True)
+    assert "/signals/AAPL" in listing and "/signals/MSFT" in listing
+    assert client.get("/signals/UNKNOWN").status_code == 404
+    assert calls == []
+    assert "$333" in client.get("/signals/aapl").get_data(as_text=True)
+    assert calls == [["AAPL"]]
+    full = client.get("/api/signals/confluence").get_json()
+    assert [s["institutional"]["total_value_usd"] for s in full["signals"]] == [777, 333]
+    assert calls[-1] == ["MSFT", "AAPL"]
+    cache.write_text('{"signals": []}')
+    assert client.get("/signals/AAPL").status_code == 404
 
 
 def test_bulk_enrichment_preserves_amendments_prior_holdings_and_signal_fields(tmp_path):

@@ -137,6 +137,53 @@ def test_consensus_and_analytics():
         assert store.previous_quarter(f1, "2024-03-31") is None
 
 
+def test_fund_lists_read_histories_once_and_keep_empty_funds(tmp_path, monkeypatch):
+    from smartmoney import api
+
+    path = str(tmp_path / "funds.db")
+    f1, f2, f3 = "0000000001", "0000000002", "0000000003"
+    with Store(path) as store:
+        _save(store, f1, "First", "PM1", "A2", "13F-HR", "2024-08-01", "2024-06-30",
+              [("APPLE INC", AAPL, 1100, 100, "")])
+        _save(store, f1, "First", "PM1", "A2A", "13F-HR/A", "2024-08-05", "2024-06-30",
+              [("COCA COLA", KO, 500, 50, "")], "NEW HOLDINGS", 1)
+        _save(store, f1, "First", "PM1", "A1", "13F-HR", "2024-05-01", "2024-03-31",
+              [("APPLE INC", AAPL, 1000, 100, "")])
+        _save(store, f2, "Second", "PM2", "B1", "13F-HR", "2024-05-01", "2024-03-31",
+              [("MICROSOFT", MSFT, 700, 70, "")])
+        store.upsert_fund(f3, "Empty")
+        store.upsert_fund("4", "Inactive")
+
+    statements = []
+
+    class TracedStore(Store):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.conn.set_trace_callback(statements.append)
+
+    monkeypatch.setattr(api, "active_ciks", lambda: {f1, f2, f3})
+    monkeypatch.setattr(api, "Store", TracedStore)
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "1")
+    client = api.create_app(path).test_client()
+    funds = client.get("/api/funds").get_json()
+    assert [row["cik"] for row in funds] == [f3, f1, f2]
+    assert funds[0] == {
+        "cik": f3, "label": "Empty", "manager": None, "latest_quarter": None,
+        "n_quarters": 0, "aum": None, "n_positions": None, "aum_series": [],
+    }
+    assert funds[1]["aum_series"] == [
+        {"q": "2024-03-31", "aum": 1000}, {"q": "2024-06-30", "aum": 1600},
+    ]
+    assert funds[1]["n_positions"] == 2
+    assert funds[2]["aum_series"] == [{"q": "2024-03-31", "aum": 700}]
+    assert sum("portfolio_filings" in sql for sql in statements) == 1
+
+    statements.clear()
+    html = client.get("/funds").get_data(as_text=True)
+    assert "Empty" in html and "Inactive" not in html and "2 positions" in html
+    assert sum("portfolio_filings" in sql for sql in statements) == 1
+
+
 def test_force_sync_replaces_existing_filing():
     class FakeClient:
         def __init__(self):

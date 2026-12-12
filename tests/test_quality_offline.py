@@ -32,6 +32,33 @@ def _seed_quality_db(path):
     return store
 
 
+def test_quality_reports_read_filing_history_once_per_call(tmp_path):
+    with _seed_quality_db(str(tmp_path / "quality.db")) as store:
+        report = data_quality_report(store, limit=1, include_gate=True)
+        assert report.pop("quality_gate") == quality_gate_report(store)
+        assert report == data_quality_report(store, limit=1)
+        active = {"0000000002"}
+        for report_fn in (data_quality_report, quality_gate_report):
+            statements = []
+            store.conn.set_trace_callback(statements.append)
+            try:
+                report = report_fn(store, active_ciks=active)
+            finally:
+                store.conn.set_trace_callback(None)
+            reads = [sql.lower() for sql in statements if sql.lstrip().lower().startswith("select")]
+            assert sum("join portfolio_filings" in sql for sql in reads) == 1
+            assert len(reads) <= 3  # history, active funds and global reporting dates
+            assert report["summary"]["stale_funds"] == 0
+
+        # A subsequent call must see new filings without waiting for a cache expiry.
+        assert quality_gate_report(store, active_ciks=active)["current_quarter"] == "2024-06-30"
+        _save(store, "0000000002", "Stable Fund", "PM2", "B3", "13F-HR",
+              "2024-11-14", "2024-09-30",
+              [("MICROSOFT", MSFT, 1_200, 50, "")])
+        assert data_quality_report(store, active_ciks=active)["summary"]["current_quarter"] == "2024-09-30"
+        assert quality_gate_report(store, active_ciks=active)["current_quarter"] == "2024-09-30"
+
+
 def test_data_quality_report_flags_aum_jumps_and_strict_unit_candidates():
     with tempfile.TemporaryDirectory() as d:
         store = _seed_quality_db(str(Path(d) / "quality.db"))

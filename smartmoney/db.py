@@ -353,15 +353,19 @@ class Store:
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         cur = self.conn.execute(
             f"""
+            WITH selected AS (
+                SELECT lf.cik, lf.report_date, lf.accession FROM latest_filings lf
+                {where}
+            )
             SELECT fn.label AS fund, lf.report_date AS report_date,
                    COUNT(*) AS n,
                    SUM(CASE WHEN h.ticker IS NOT NULL AND h.ticker<>'' THEN 1 ELSE 0 END) AS n_res,
                    SUM(h.value_usd) AS val,
                    SUM(CASE WHEN h.ticker IS NOT NULL AND h.ticker<>'' THEN h.value_usd ELSE 0 END) AS val_res
-            FROM latest_filings lf
+            FROM selected lf
             JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
             JOIN funds fn   ON fn.cik = lf.cik
-            {where}
+            WHERE h.accession IN (SELECT accession FROM selected)
             GROUP BY lf.cik
             ORDER BY (val - val_res) DESC
             """,
@@ -421,15 +425,28 @@ class Store:
             )
             return cur.rowcount
 
-    def fund_value_timeline(self, cik: str) -> list[dict]:
+    def fund_value_timelines(self, ciks: set[str]) -> dict[str, list[dict]]:
+        """Read all requested 13F histories in one pass over the amendment views."""
+        if not ciks:
+            return {}
+        cik_sql, cik_args = _cik_filter(ciks)
         cur = self.conn.execute(
-            """SELECT lf.report_date AS report_date, f.total_value AS total_value,
-                      f.n_positions AS n_positions
-               FROM latest_filings lf JOIN portfolio_filings f ON f.accession = lf.accession
-               WHERE lf.cik = ? ORDER BY lf.report_date""",
-            (cik.zfill(10),),
+            f"""SELECT lf.cik, lf.report_date, f.total_value, f.n_positions
+                FROM latest_filings lf JOIN portfolio_filings f ON f.accession = lf.accession
+                WHERE 1=1 {cik_sql} ORDER BY lf.cik, lf.report_date""",
+            cik_args,
         )
-        return [dict(r) for r in cur.fetchall()]
+        histories = {cik: [] for cik in cik_args}
+        for row in cur:
+            histories[row["cik"]].append({
+                "report_date": row["report_date"],
+                "total_value": row["total_value"],
+                "n_positions": row["n_positions"],
+            })
+        return {cik: histories[cik.zfill(10)] for cik in ciks}
+
+    def fund_value_timeline(self, cik: str) -> list[dict]:
+        return self.fund_value_timelines({cik})[cik]
 
     # --- filing lookups (for alerting) ------------------------------------
     def get_filing(self, accession: str) -> Optional[dict]:
