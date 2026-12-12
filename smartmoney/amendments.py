@@ -4,7 +4,12 @@ SEC Form 13F FAQ 58b/58c: RESTATEMENT replaces; NEW HOLDINGS supplements.
 The component map is rebuilt for one fund/quarter inside the ingestion transaction.
 """
 
-SCHEMA = """
+# Shared by portfolio_filings and reads that only need the revision status,
+# without computing historical portfolio totals. Aliases: filings f, revisions r.
+COMPOSITION_STATUS_SQL = """COALESCE(r.status, CASE WHEN f.form='13F-HR/A'
+    THEN 'unknown_amendment' ELSE 'complete' END)"""
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS filing_revisions (
     accession TEXT PRIMARY KEY REFERENCES filings(accession) ON DELETE CASCADE,
     amendment_type TEXT,
@@ -54,8 +59,7 @@ SELECT f.accession, f.cik, f.form, f.filing_date, f.report_date,
        COALESCE(p.total_value, f.total_value) AS total_value,
        COALESCE(p.n_positions, f.n_positions) AS n_positions, f.fetched_at,
        r.amendment_type, r.amendment_number,
-       COALESCE(r.status, CASE WHEN f.form='13F-HR/A' THEN 'unknown_amendment'
-                             ELSE 'complete' END) AS composition_status,
+       {COMPOSITION_STATUS_SQL} AS composition_status,
        COALESCE((SELECT GROUP_CONCAT(source_accession) FROM (
            SELECT source_accession FROM filing_components WHERE accession=f.accession
            ORDER BY source_accession)), f.accession) AS source_accessions
@@ -114,7 +118,7 @@ def rebuild_quarter(conn, cik: str, report_date: str) -> None:
 
 def install_legacy_read_views(conn) -> None:
     """Serve an older read-only snapshot without migrating or writing its file."""
-    conn.executescript("""
+    conn.executescript(f"""
         CREATE TEMP VIEW latest_filings AS
         SELECT cik, report_date, accession FROM (
             SELECT cik, report_date, accession, ROW_NUMBER() OVER (
@@ -122,10 +126,12 @@ def install_legacy_read_views(conn) -> None:
             ) AS rn FROM main.filings
         ) WHERE rn=1;
         CREATE TEMP VIEW portfolio_holdings AS SELECT * FROM main.holdings;
+        CREATE TEMP VIEW filing_revisions AS
+        SELECT NULL AS accession, NULL AS amendment_type, NULL AS amendment_number,
+               NULL AS status WHERE 0;
         CREATE TEMP VIEW portfolio_filings AS
-        SELECT f.*, NULL AS amendment_type, NULL AS amendment_number,
-               CASE WHEN f.form='13F-HR/A' THEN 'unknown_amendment'
-                    ELSE 'complete' END AS composition_status,
+        SELECT f.*, r.amendment_type, r.amendment_number,
+               {COMPOSITION_STATUS_SQL} AS composition_status,
                f.accession AS source_accessions
-        FROM main.filings f;
+        FROM main.filings f LEFT JOIN filing_revisions r ON r.accession=f.accession;
     """)

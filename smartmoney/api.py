@@ -6945,38 +6945,30 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def trust_artifact_payload() -> dict:
         def factory():
-            live = live_status_payload()
             rows = []
-            s = store()
-            try:
-                active = _public_active_ciks(s)
-                if active:
-                    placeholders = ",".join("?" for _ in active)
-                    sql = f"""
-                        WITH latest AS (
-                            SELECT cik, MAX(report_date) AS report_date
-                            FROM filings
-                            WHERE cik IN ({placeholders})
-                            GROUP BY cik
-                        )
-                        SELECT COALESCE(NULLIF(h.ticker, ''), h.cusip) AS symbol,
-                               COUNT(DISTINCT f.cik) AS fund_count,
-                               SUM(COALESCE(h.value_usd, 0)) AS value_usd,
+            with store() as s:
+                # Read dates and holdings from the same snapshot. Select each fund's
+                # latest revision before excluding incomplete amendment chains.
+                s.conn.execute("BEGIN")
+                latest = s.latest_filing_metadata(_public_active_ciks(s))
+                accessions = [r["accession"] for r in latest if r["composition_status"] == "complete"]
+                if accessions:
+                    # Bound parameters let SQLite seek into both branches of
+                    # portfolio_holdings. Each selected accession represents one fund.
+                    cur = s.conn.execute(
+                        f"""SELECT COALESCE(NULLIF(ticker, ''), cusip) AS symbol,
+                               COUNT(DISTINCT accession) AS fund_count,
+                               SUM(COALESCE(value_usd, 0)) AS value_usd,
                                COUNT(*) AS position_count
-                        FROM latest_filings lf
-                        JOIN portfolio_holdings h ON h.accession = lf.accession
-                        JOIN portfolio_filings f ON f.accession = lf.accession
-                        JOIN latest l ON l.cik = f.cik AND l.report_date = f.report_date
-                        WHERE f.composition_status = 'complete'
-                          AND COALESCE(NULLIF(h.ticker, ''), h.cusip) IS NOT NULL
+                        FROM portfolio_holdings
+                        WHERE accession IN ({_placeholders(accessions)})
+                          AND COALESCE(NULLIF(ticker, ''), cusip) IS NOT NULL
                         GROUP BY symbol
                         ORDER BY value_usd DESC, fund_count DESC, symbol ASC
-                        LIMIT 250
-                    """
-                    cur = s.conn.execute(sql, tuple(active))
-                    rows = [dict(r) for r in cur.fetchall()]
-            finally:
-                s.close()
+                        LIMIT 250""",
+                        accessions,
+                    )
+                    rows = [dict(r) for r in cur]
             return {
                 "app": "13flow",
                 "generated_at": _now_iso(),
@@ -6990,8 +6982,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "public_validation_claim": False,
                 "alpha_claim": False,
                 "value_claim": "trust layer: source-linked coverage, quality boundary and machine-readable evidence; not signal alpha",
-                "data_as_of": live.get("data_as_of"),
-                "latest_13f_quarter": live.get("latest_13f_quarter"),
+                "data_as_of": max((r["data_as_of"] for r in latest if r["data_as_of"] is not None), default=None),
+                "latest_13f_quarter": max((r["report_date"] for r in latest), default=None),
                 "rows": rows,
             }
         return _cached_public_payload("trust_artifact", factory)

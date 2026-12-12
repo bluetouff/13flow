@@ -105,6 +105,8 @@ def test_read_only_legacy_database_is_not_written(tmp_path):
     path = str(tmp_path / "legacy.db")
     with Store(path) as s:
         save(s, "F1", [("Apple", AAPL, 100, 10, "")])
+        _save(s, "2", "Second", "Manager", "F2", "13F-HR/A", "2026-05-13",
+              "2026-03-31", [("Microsoft", MSFT, 200, 20, "")])
     conn = sqlite3.connect(path)
     for name in ("portfolio_holdings", "portfolio_filings", "composed_holdings"):
         conn.execute(f"DROP VIEW {name}")
@@ -115,6 +117,10 @@ def test_read_only_legacy_database_is_not_written(tmp_path):
     before = (tmp_path / "legacy.db").read_bytes()
     with Store(path, read_only=True) as s:
         assert s.load_portfolio("1").total_value == 100
+        latest = s.latest_filing_metadata({"0000000001", "0000000002"})
+        assert {r["accession"]: r["composition_status"] for r in latest} == {
+            "F1": "complete", "F2": "unknown_amendment",
+        }
     assert (tmp_path / "legacy.db").read_bytes() == before
 
 

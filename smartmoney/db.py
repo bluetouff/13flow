@@ -425,6 +425,26 @@ class Store:
             )
             return cur.rowcount
 
+    def latest_filing_metadata(self, ciks: set[str]) -> list[sqlite3.Row]:
+        """One latest revision per fund, including incomplete ones and late filing dates."""
+        if not ciks:
+            return []
+        # These are exact keys from the snapshot, including legacy fund IDs.
+        placeholders = ",".join("?" for _ in ciks)
+        return self.conn.execute(
+            f"""WITH periods AS (
+                    SELECT cik, MAX(report_date) AS report_date, MAX(filing_date) AS data_as_of
+                    FROM filings WHERE cik IN ({placeholders}) GROUP BY cik
+                )
+                SELECT lf.accession, lf.report_date, p.data_as_of,
+                       {amendments.COMPOSITION_STATUS_SQL} AS composition_status
+                FROM periods p JOIN latest_filings lf
+                    ON lf.cik=p.cik AND lf.report_date=p.report_date
+                JOIN filings f ON f.accession=lf.accession
+                LEFT JOIN filing_revisions r ON r.accession=f.accession""",
+            tuple(sorted(ciks)),
+        ).fetchall()
+
     def fund_value_timelines(self, ciks: set[str]) -> dict[str, list[dict]]:
         """Read all requested 13F histories in one pass over the amendment views."""
         if not ciks:
