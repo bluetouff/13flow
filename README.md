@@ -521,7 +521,7 @@ digest of its decoded JSON bytes before using the set. A changed page, a partial
 a filing journal mismatch or a snapshot older than 36 hours requires a fresh manifest.
 The pages are public and identical for all consumers. Match personal lists locally.
 
-After a full 13F sync or a completed 90-day precompute, the ingest process updates
+After a single-fund or full 13F sync, or a completed 90-day precompute, the ingest process updates
 `watch-v1.db` in the cache directory. The source database opens read-only. Changed filings
 and newly resolved symbols update the portfolio cache. History, pages and the journal cursor
 commit together. Each symbol carries up to ten changes since its baseline. Dates refer to
@@ -591,7 +591,8 @@ sudo -E /opt/13flow/.venv/bin/python /opt/13flow/run.py --preflight --preflight-
 public site or staging, but never calls EDGAR. It fails if the root page regresses to
 `SAMPLE DATA`, auth/checkout copy appears in the open build, FAQ/Legal show legacy text,
 legacy page aliases stop redirecting to canonical URLs, public JSON contracts break, MCP
-disappears, or a private MCP tool is exposed on the default public surface.
+disappears, or a private MCP tool is exposed on the default public surface. It also checks
+that the Watch panel is available and matches the stream and cursor of the filing journal.
 
 ```bash
 EXPECTED_SHA=<deployed-git-sha> /opt/13flow/deploy/smoke-public.sh

@@ -895,6 +895,33 @@ else
   bad "/api/watch/v1/confluence" "unavailable or over the Watch relay limit"
 fi
 
+# Reading Confluence alone does not establish that the Watch panel follows the filing journal.
+panel="$tmpdir/watch-panel.json"
+journal="$tmpdir/watch-journal.json"
+if curl -fsS --max-time 8 --max-filesize 500000 "$SITE/api/watch/v1/panel" -o "$panel" \
+   && curl -fsS --max-time 8 --max-filesize 500000 "$SITE/api/events/filings?limit=1" -o "$journal"; then
+  json_check "Watch panel and filing journal" "$panel" "
+import json, pathlib, re, sys
+journal = json.loads(pathlib.Path(sys.argv[1]).with_name('watch-journal.json').read_text())
+pages = data.get('pages')
+ok = (
+    data.get('schema') == '13flow/watch-panel/v1'
+    and journal.get('status') == 'ok'
+    and re.fullmatch('[a-f0-9]{32}', data.get('stream', ''))
+    and data['stream'] == journal.get('stream_id')
+    and type(data.get('head')) is int and data['head'] > 0
+    and data['head'] == journal.get('head')
+    and 0 < data['funds'] <= data['active']
+    and isinstance(pages, list) and 1 <= len(pages) <= 16
+    and all(re.fullmatch('[a-f0-9]{64}', digest) for digest in pages)
+    and len(set(pages)) == len(pages)
+)
+msg = 'Invalid Watch manifest or filing journal mismatch.'
+"
+else
+  bad "Watch panel and filing journal" "unavailable or over the response size limit"
+fi
+
 watchlist_discover="$tmpdir/watchlist-discover.json"
 if fetch "/api/watchlist/discover?limit=10" "$watchlist_discover"; then
   json_check "/api/watchlist/discover contract" "$watchlist_discover" "

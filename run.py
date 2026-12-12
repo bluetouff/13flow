@@ -1244,7 +1244,8 @@ def main() -> None:
         print("Syncing into", args.db)
         cmd_sync(client, labels, args.db, args.enrich, args.max_quarters, args.force,
                  args.report_date, args.sleep_between_funds)
-        if args.sync_all:
+        # A single fund can advance the same journal as a full sync.
+        if args.sync_all or by_label(args.sync) is not None:
             cmd_watch(args.db)
     elif args.alerts_run:
         cmd_alerts(client, args.db, dispatch_only=False)

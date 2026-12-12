@@ -89,6 +89,42 @@ def test_read_only_incremental_and_independent(tmp_path, monkeypatch):
     assert page(api)["AAPL"] == revised
 
 
+@pytest.mark.parametrize("single", [True, False], ids=["one-fund", "all-funds"])
+def test_sync_publishes_panel_at_the_new_journal_head(tmp_path, monkeypatch, single):
+    import run
+    from smartmoney.registry import Fund
+
+    path = tmp_path / "market.db"
+    seed(path)
+    api = client(tmp_path, monkeypatch)
+    before = refresh(path, tmp_path)
+    fund = Fund("Fund One", "One", CIK, "Fund One")
+    monkeypatch.setattr(run, "SUPERINVESTORS", [fund])
+    monkeypatch.setattr(run, "by_label", lambda label: fund if label == fund.label else None)
+    monkeypatch.setenv("SEC_UA", "fixture test@example.com")
+    monkeypatch.setattr("requests.sessions.Session.request", lambda *a, **k: pytest.fail("unexpected request"))
+
+    def sync(tracker, store, target, **kwargs):
+        assert target == fund
+        _save(store, CIK, fund.label, fund.manager, CIK + "-26-000005", "13F-HR/A",
+              "2026-05-01", PERIODS[0], [("Apple", AAPL, 990, 98, ""), ("Microsoft", MSFT, 2000, 100, "")],
+              amendment_type="RESTATEMENT", amendment_number=1)
+        store.apply_resolution(AAPL, "AAPL", None, "test", 1)
+        store.apply_resolution(MSFT, "MSFT", None, "test", 1)
+        return 1
+
+    monkeypatch.setattr(run.Tracker, "sync_fund", sync)
+    args = ["--sync", fund.label] if single else ["--sync-all"]
+    monkeypatch.setattr(run.sys, "argv", ["run.py", "--db", str(path), *args])
+    run.main()
+    journal = api.get("/api/events/filings?limit=1").json
+    manifest = api.get("/api/watch/v1/panel")
+    assert journal["head"] > before["head"]
+    assert manifest.status_code == 200
+    assert (manifest.json["stream"], manifest.json["head"]) == (journal["stream_id"], journal["head"])
+    assert page(api)["AAPL"]["trims"] == 1
+
+
 def test_expired_and_demo(tmp_path, monkeypatch):
     path = tmp_path / "market.db"
     seed(path)
