@@ -190,6 +190,24 @@ def activate(args):
             run(["systemctl", "stop", "13flow-confluence.timer"])
         if active("13flow-refresh.service") or active("13flow-confluence.service"):
             raise RuntimeError("Ingestion started during preparation; refusing to overlap it.")
+        # Only the ingest user writes the optional Watch database. Copy its
+        # closed snapshot after both writers have stopped, preserving history.
+        watch_db = DATA / "watch-v1.db"
+        watch_target = candidate / watch_db.name
+        for item in (watch_db, DATA / "watch-reference.json"):
+            if item.is_symlink() or (item.exists() and not item.is_file()):
+                raise RuntimeError("Unexpected Watch cache target")
+            if item.exists():
+                if item == watch_db:
+                    if any(Path(str(item) + suffix).exists() for suffix in ("-journal", "-wal")):
+                        raise RuntimeError("Watch writer has not closed its snapshot")
+                    existing[item] = saved / item.name
+                    shutil.copy2(item, existing[item])
+                with item.open("rb") as src, (candidate / item.name).open("xb") as dest:
+                    shutil.copyfileobj(src, dest)
+                    os.fchown(dest.fileno(), uid, gid)
+                    os.fchmod(dest.fileno(), 0o640)
+        existing.setdefault(watch_db, None)
         TEMP_UNIT.write_text(
             "[Service]\nTimeoutStartSec=2h\nSuccessExitStatus=75\nExecStart=\n"
             f"ExecStart=/bin/bash {driver}\n"
@@ -236,6 +254,8 @@ def activate(args):
         changed = True
         for name in CACHES:
             os.replace(candidate / name, DATA / name)
+        if watch_target.is_file() and not watch_target.is_symlink():
+            os.replace(watch_target, watch_db)
         deploy_dir = work / "deployment"
         deploy_dir.mkdir(mode=0o700)
         log = saved / "deploy.log"

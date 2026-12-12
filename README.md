@@ -506,6 +506,43 @@ Each priced line shows a **reconcile ratio** (reported ÷ shares×quarter-end-cl
 means the CUSIP→ticker map is right; far from 1 flags a bad mapping. P&L is *paper* — it
 assumes holdings are unchanged since the filing, which the 45-day lag guarantees they're not.
 
+## Watch feeds
+
+`GET /api/watch/v1/confluence` reads the existing 90-day cache. It returns the original totals,
+the classification and insider activity of **every** signal in order, and up to 100 detailed
+records. Each index row contains the ticker, category, label, purchases and sales in USD,
+buyer count and C-suite buyer count. Incomplete checks, sources older than 26 hours and
+responses above 2,000,000 bytes are unavailable. The original Confluence and filing journal
+routes remain independent.
+
+`GET /api/watch/v1/panel` returns the observation time in UTC, five quarter ends, comparable
+fund counts, breadth and a list of SHA-256 digests. Read each `?page=<digest>` and verify the
+digest of its decoded JSON bytes before using the set. A changed page, a partial download,
+a filing journal mismatch or a snapshot older than 36 hours requires a fresh manifest.
+The pages are public and identical for all consumers. Match personal lists locally.
+
+After a full 13F sync or a completed 90-day precompute, the ingest process updates
+`watch-v1.db` in the cache directory. The source database opens read-only. Changed filings
+and newly resolved symbols update the portfolio cache. History, pages and the journal cursor
+commit together. Each symbol carries up to ten changes since its baseline. Dates refer to
+observations, filings and quarter ends. No trade date is inferred from a 13F.
+
+To build the panel offline, run `python run.py --db <database> --watch-panel` as the ingest
+user with the normal cache configuration and a populated filing journal. This does not
+contact EDGAR or advance Form 4 timestamps. The next complete Confluence refresh reuses
+its checked Form 4 documents for issuer purchases. An error in this extra calculation is
+logged separately and does not invalidate the original caches.
+
+The optional `--watch-reference N` command uses `MASSIVE_API_KEY` to enrich up to 100
+pending public symbols per run. It spaces requests by 13 seconds, saves completed symbols
+in `watch-reference.json` and stops on provider errors. Re-run `--watch-panel` afterwards.
+[Massive Ticker Overview](https://massive.com/docs/rest/stocks/tickers/ticker-overview)
+provides the dated SIC description and USD market cap when available.
+[A complete split history](https://massive.com/docs/rest/stocks/corporate-actions/splits)
+blocks comparisons across split dates. Without it, shares remain unadjusted and flagged.
+A share ratio at least 1.45 or at most 0.69 with reported value within 20% of the previous
+quarter also blocks the comparison. This heuristic cannot detect every corporate action.
+
 ## Persistence & cross-fund screens
 Snapshots are stored in SQLite so diffs and multi-fund questions become queries.
 ```bash

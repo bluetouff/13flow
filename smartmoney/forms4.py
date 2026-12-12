@@ -103,6 +103,7 @@ class Form4Transaction:
     price_per_share: float
     direct: bool             # D = direct, I = indirect ownership
     shares_owned_after: float
+    explicit_acquisition: bool = False
 
     @property
     def is_open_market_buy(self) -> bool:
@@ -134,6 +135,8 @@ class Form4:
     officer_title: str
     transactions: tuple[Form4Transaction, ...] = ()
     reporting_owner_ciks: tuple[str, ...] = ()
+    original_single_owner: bool = False
+    amended: bool = False
 
     # --- role helpers used by the confluence scorer -----------------------------
     @property
@@ -248,6 +251,7 @@ def parse_form4(xml_text: str, *, accession: str = "", filing_date: str = "") ->
             txn_date=txn_date,
             code=(code or "").upper(),
             acquired_disposed=ad or "A",
+            explicit_acquisition=ad == "A",
             shares=shares,
             price_per_share=price,
             direct=direct,
@@ -263,6 +267,9 @@ def parse_form4(xml_text: str, *, accession: str = "", filing_date: str = "") ->
         issuer_ticker=issuer_ticker,
         owner_cik=owner_cik,
         owner_name=owner_name,
+        amended=_txt(root, "documentType") == "4/A",
+        original_single_owner=(bool(filing_date) and _txt(root, "documentType") == "4" and
+                               sum(el.tag.rsplit("}", 1)[-1] == "reportingOwner" for el in root) == 1),
         is_director=is_director,
         is_officer=is_officer,
         is_ten_percent_owner=is_ten_pct,

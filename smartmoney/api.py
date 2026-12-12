@@ -897,6 +897,15 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                   "responses": {"200": {"description": "Trust artifact"}}}},
                 "/api/funds": {"get": {"summary": "List tracked funds with AUM series",
                                         "responses": {"200": {"description": "Fund list"}}}},
+                "/api/watch/v1/confluence": {"get": {
+                    "summary": "Verified 90-day totals, full quadrant index and selected details",
+                    "responses": {"200": {"description": "Compact Confluence feed"},
+                                  "503": {"description": "Unavailable or expired"}}}},
+                "/api/watch/v1/panel": {"get": {
+                    "summary": "Public 13F panel manifest and versioned pages",
+                    "parameters": [{"name": "page", "in": "query", "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Manifest or immutable page"},
+                                  "503": {"description": "Missing or obsolete projection"}}}},
                 "/api/events/filings": {"get": {
                     "summary": "Observed 13F revisions with immutable before/after evidence",
                     "description": "Read-only journal. Existing holdings start as baselines, never backdated observations. Publication dates are not trade dates.",
@@ -2715,6 +2724,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             },
             "items": items,
         }
+
+    from .watch_api import blueprint as watch_blueprint
+    app.register_blueprint(watch_blueprint(
+        _cache_dir, db_path, demo_mode or _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO"))))
 
     @app.get("/api/stocks/<ticker>")
     def stock_ep(ticker):

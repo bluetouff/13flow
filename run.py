@@ -169,6 +169,12 @@ def cmd_sync(client, labels, db_path, enrich, max_quarters, force, report_date,
                 time.sleep(sleep_between_funds)
 
 
+def cmd_watch(db_path, **kwargs):
+    from smartmoney.watch_store import refresh_optional
+    directory = os.environ.get("SMARTMONEY_CACHE_DIR") or os.path.dirname(os.path.abspath(db_path))
+    refresh_optional(db_path, directory, **kwargs)
+
+
 def cmd_coverage(db_path, basis) -> None:
     with Store(db_path) as store:
         cov = store.coverage(basis)
@@ -600,6 +606,9 @@ def _precompute_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=N
         code_commit=current_git_sha(),
     )
     print(f"  signal history: +{report['signals_appended']} revisions -> {report['history_path']}")
+    for window, _, payload in history_payloads:
+        if window == 90:
+            cmd_watch(db_path, provider=prov, confluence=payload)
 
 
 def cmd_freeze_confluence_v1(path: str) -> None:
@@ -1008,6 +1017,9 @@ def main() -> None:
                     help="pause between funds during sync/backfill (seconds)")
     ap.add_argument("--enrich", action="store_true",
                     help="resolve CUSIP->ticker via OpenFIGI (set OPENFIGI_APIKEY for higher limits)")
+    ap.add_argument("--watch-reference", type=int, metavar="N",
+                    help="import dated Massive reference data for up to N pending symbols (1 to 100)")
+    ap.add_argument("--watch-panel", action="store_true", help="rebuild the public Watch projection offline")
     ap.add_argument("--confluence", action="store_true",
                     help="precompute the Confluence screen (13F x live Form 4) into cache JSON")
     ap.add_argument("--confluence-windows", default="30,90,180",
@@ -1097,7 +1109,30 @@ def main() -> None:
                     help="include non-priceable/common-equity suspect tickers with flags")
     args = ap.parse_args()
 
+    if args.watch_reference is not None:
+        from pathlib import Path
+        from smartmoney.watch_reference import collect
+        if not 1 <= args.watch_reference <= 100:
+            ap.error("--watch-reference accepts 1 to 100 symbols")
+        if not os.environ.get("MASSIVE_API_KEY"):
+            ap.error("MASSIVE_API_KEY is required for the optional import")
+        try:
+            print(collect(Path(os.environ.get("SMARTMONEY_CACHE_DIR") or Path(args.db).resolve().parent),
+                          args.watch_reference))
+        except Exception as exc:
+            # Suppress HTTP details and credentials from provider errors.
+            raise SystemExit(f"Reference import stopped ({type(exc).__name__}). Completed symbols retained.") from None
+        return
+
     # DB-only commands: no EDGAR, no SEC_UA required.
+    if args.watch_panel:
+        from pathlib import Path
+        from smartmoney.watch_store import refresh
+        from smartmoney.confluence_checkpoint import ConfluenceCheckpoint
+        root = Path(args.db).resolve().parent
+        with ConfluenceCheckpoint(root / "confluence-progress").locked():
+            print(refresh(args.db, os.environ.get("SMARTMONEY_CACHE_DIR") or root))
+        return
     if args.list:
         return cmd_list()
     if args.buys:
@@ -1209,6 +1244,8 @@ def main() -> None:
         print("Syncing into", args.db)
         cmd_sync(client, labels, args.db, args.enrich, args.max_quarters, args.force,
                  args.report_date, args.sleep_between_funds)
+        if args.sync_all:
+            cmd_watch(args.db)
     elif args.alerts_run:
         cmd_alerts(client, args.db, dispatch_only=False)
     elif args.resolve_sweep:

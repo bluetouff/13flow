@@ -92,12 +92,13 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
                         "WORKER_ENV": tmp_path / "worker.env",
                         "STAMPED_FILES": stamps}.items():
         monkeypatch.setattr(release, name, value)
-    previous_files = [*(data / name for name in release.CACHES), *targets, *stamps,
+    previous_files = [*(data / name for name in release.CACHES), data / "watch-v1.db", *targets, *stamps,
                       *release.CONFLUENCE_UNITS, release.WORKER_ENV]
     for path in previous_files:
         path.write_text("previous content")
     monkeypatch.setattr(release.os, "geteuid", lambda: 0)
     monkeypatch.setattr(release.os, "chown", lambda *args: None)
+    monkeypatch.setattr(release.os, "fchown", lambda *args: None)
     monkeypatch.setattr(release.grp, "getgrnam", lambda name: SimpleNamespace(gr_gid=os.getgid()))
     monkeypatch.setattr(release.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=os.getuid()))
     monkeypatch.setattr(release, "public", lambda path: {"git_sha": PREVIOUS})
@@ -137,6 +138,8 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         if failure_phase == "precompute":
             raise subprocess.CalledProcessError(1, ["systemctl", "start"])
         candidate = next(data.glob("13flow-cache-*/candidate"))
+        assert (candidate / "watch-v1.db").read_text() == "previous content"
+        (candidate / "watch-v1.db").write_text("candidate Watch history")
         generated = datetime.now(timezone.utc).isoformat()
         for window in (30, 90, 180):
             payload = {"generated_at": generated, "signals": [{"score": 10}], "kpis": {"n_signals": 1},
@@ -156,6 +159,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     else:
         release.activate(args)
         assert json.loads((data / "confluence-90.json").read_text())["kpis"]["n_signals"] == 1
+        assert (data / "watch-v1.db").read_text() == "candidate Watch history"
         assert "SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS=1" in release.WORKER_ENV.read_text()
         assert "SMARTMONEY_EDGAR_RATE_PER_SEC=1.0" in release.WORKER_ENV.read_text()
         assert f"SMARTMONEY_GIT_SHA={SHA}" in release.WORKER_ENV.read_text()

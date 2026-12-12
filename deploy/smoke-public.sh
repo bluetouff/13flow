@@ -872,6 +872,29 @@ msg = 'Confluence needs a dated, complete EDGAR refresh within the daily cache b
   fi
 done
 
+compact="$tmpdir/watch-compact.json"
+if curl -fsS --max-time 8 --max-filesize 2000000 "$SITE/api/watch/v1/confluence" -o "$compact"; then
+  json_check "Watch 90d classification and totals" "$compact" "
+import json, pathlib, sys
+legacy = json.loads(pathlib.Path(sys.argv[1]).with_name('confluence-90.json').read_text())
+index = data.get('index') or []
+ok = (
+    data.get('schema') == '13flow/watch-confluence/v1'
+    and data.get('metadata', {}).get('edgar_refresh_verified') is True
+    and data['metadata']['generated_at'] == legacy['generated_at']
+    and data.get('kpis') == legacy['kpis']
+    and 0 < len(data['signals']) <= 100
+    and index == [[s['ticker'], s['quadrant'], s['quadrant_label'],
+                   s['insider']['buy_value_usd'], s['insider']['sell_value_usd'],
+                   s['insider']['n_buyers'], s['insider']['n_c_suite_buyers']]
+                  for s in legacy['signals']]
+)
+msg = 'Watch and the public 90-day feed disagree.'
+"
+else
+  bad "/api/watch/v1/confluence" "unavailable or over the Watch relay limit"
+fi
+
 watchlist_discover="$tmpdir/watchlist-discover.json"
 if fetch "/api/watchlist/discover?limit=10" "$watchlist_discover"; then
   json_check "/api/watchlist/discover contract" "$watchlist_discover" "

@@ -48,5 +48,7 @@ secrets*
 .DS_Store
 
 node_modules/
+watch-reference.json
+watch-reference.lock
 
 .DS_Store
