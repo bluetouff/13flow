@@ -1,0 +1,101 @@
+{% from "icons.html" import icon %}
+{% from "fund-name.html" import fund_name, history, gradient %}
+{% set base = '/fr' if fr else '' %}
+{% set counts = live.counts %}
+{% set latest = live.latest_13f_quarter %}
+{% set cov = live.coverage.overall_value_share %}
+{% set coverage = '%.1f'|format(100 * cov) ~ '%' if cov is not none else '—' %}
+{% set quality = live.quality_summary %}
+<section class="overview" aria-labelledby="headline">
+  <div class="lead">
+    <div class="stamp">
+      <span id="srcText" class="pill">{{ status|replace('LIVE EDGAR','LIVE · EDGAR') }}</span>
+      <span>13F &nbsp;+&nbsp; FORM 4</span>
+    </div>
+    <h2 id="headline">{{ 'Suivez les fonds' if fr else 'Follow the filings' }}<span>.</span></h2>
+    <p>{{ 'Explorez les portefeuilles des fonds et les transactions des initiés.' if fr else 'Track institutional portfolios and insider activity in SEC disclosures.' }}</p>
+    <div class="lead-actions">
+      <a class="button hot" href="/app">{{ 'Ouvrir le cockpit' if fr else 'Open research app' }} {{ icon('arrow') }}</a>
+      <a class="button glass" href="/signals">{{ icon('signals') }} {{ 'Voir les signaux' if fr else 'Open Signals' }}</a>
+    </div>
+  </div>
+  <div class="metrics">
+    {% for kind, label, value, href in [
+      ('funds', 'Fonds suivis' if fr else 'Tracked funds', counts.funds, '/funds'),
+      ('files', 'Déclarations SEC' if fr else 'SEC filings', '{:,}'.format(counts.filings)|replace(',', ' ' if fr else ','), base ~ '/status'),
+      ('coverage', 'Couverture en valeur' if fr else 'Value coverage', coverage|replace('.', ',' if fr else '.'), base ~ '/coverage'),
+      ('calendar', 'Trimestre 13F' if fr else 'Latest 13F quarter', quarter, base ~ '/status')
+    ] %}
+      <a href="{{ href }}"><span class="metric-icon">{{ icon(kind) }}</span><div><span>{{ label }}</span><strong>{{ value }}</strong></div></a>
+    {% endfor %}
+  </div>
+</section>
+
+<div class="data-grid">
+  <section class="sheet leaders">
+    <div class="sheet-h">
+      <h2>{{ icon('bars') }} {{ 'Principaux fonds' if fr else 'Top funds' }}</h2>
+      <a href="/funds">{{ 'Tous les fonds' if fr else 'View all funds' }} {{ icon('arrow') }}</a>
+    </div>
+    {% if funds %}
+    {{ gradient() }}
+    <table>
+      <thead><tr>
+        <th>{{ 'Fonds' if fr else 'Fund' }}</th>
+        <th aria-sort="descending">{{ 'Valeur 13F' if fr else '13F value' }} ↓</th>
+        <th class="n-pos">Positions</th>
+        <th class="series">{{ 'Historique' if fr else 'Value trend' }}</th>
+        <th aria-label="{{ 'Détail' if fr else 'Details' }}"></th>
+      </tr></thead>
+      <tbody>
+      {% for fund in funds %}
+        <tr>
+          <td><a class="entity" href="/funds/{{ fund.cik }}">{{ fund_name(fund) }}</a></td>
+          <td class="amount">{{ usd(fund.aum, 'fr' if fr else 'en') }}</td>
+          <td class="n-pos">{{ '{:,}'.format(fund.n_positions)|replace(',', ' ' if fr else ',') if fund.n_positions is not none else '—' }}</td>
+          <td class="series">{{ history(fund, sparkline) }}</td>
+          <td>{{ icon('chevron') }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="sheet-note">{{ quarter }} · {{ 'Historique des valeurs déclarées en USD, pas des rendements.' if fr else 'Reported in USD. Changes in value are not returns.' }}</p>
+    {% else %}
+    <p class="no-data">{{ 'Aucun portefeuille à afficher pour cette période.' if fr else 'No portfolios available for this period.' }}</p>
+    {% endif %}
+  </section>
+  <section class="sheet recent">
+    <div class="sheet-h">
+      <h2>{{ icon('clock') }} {{ 'Derniers dépôts' if fr else 'Latest filings' }}</h2>
+      <button type="button" class="more" data-js aria-expanded="false" aria-controls="filing-list" data-open="{{ 'Réduire' if fr else 'Show less' }}">{{ 'Voir tout' if fr else 'View all' }}</button>
+    </div>
+    <div id="filing-list">
+      {% for row in live.accessions.sample %}
+      <div class="filing">
+        <a class="entity" href="/funds/{{ row.cik }}">
+          <span class="file-icon">{{ icon('file') }}</span>
+          <span class="fund-name"><strong>{{ row.label }}</strong>
+          <small>{{ row.form }} <span>·</span> {{ row.filing_date or '—' }}</small></span>
+        </a>
+        <a class="out" href="{{ sec_url(row.cik,row.accession) }}" target="_blank" rel="noopener" title="SEC EDGAR · {{ row.accession }}" aria-label="SEC EDGAR · {{ row.label }} · {{ row.accession }}">{{ icon('outside') }}</a>
+      </div>
+      {% else %}
+      <p class="no-data">{{ 'Aucun dépôt disponible.' if fr else 'Filing data unavailable.' }}</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+<details class="about-data">
+  <summary>{{ 'Sources, couverture et limites' if fr else 'Sources, coverage and limitations' }}</summary>
+  {% if fr %}
+  <p>Les fonds déclarent leurs positions avec retard. Les rapports 13F ne couvrent pas les positions courtes, tous les dérivés ni les opérations en cours de trimestre. Les transactions d’initiés suivies ne sont pas exhaustives. Le score classe les titres sans prédire les rendements.</p>
+  <p>Dernier dépôt : {{ live.data_as_of or '—' }}. Points à vérifier pour le trimestre : {{ quality.current_review_items }}.</p>
+  <a href="/fr/developers">Construit pour les builders : API et MCP</a> · <a href="/fr/methodology">Méthodologie</a> · <a href="/fr/validation">Validation</a>
+  {% else %}
+  <p>13F holdings are reported with a delay. No complete view of shorts, derivatives or intra-quarter trades. No exhaustive insider-only screen. Scores rank signals and do not predict returns.</p>
+  <p>Live data status: {{ status }}. Latest filing: {{ live.data_as_of or '—' }}. Current review items: {{ quality.current_review_items }}.</p>
+  <p class="meta">uses_synthetic_data={{ live.uses_synthetic_data|string|lower }} · /api/funds serves {{ counts.funds }} funds · latest 13F quarter {{ latest or '—' }} · SHA {{ live.git_sha[:12] }}</p>
+  <a href="/methodology">Methodology</a> · <a href="/validation">Validation evidence</a> · <a href="/developers">API and MCP</a>
+  {% endif %}
+</details>

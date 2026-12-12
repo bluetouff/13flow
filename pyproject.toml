@@ -21,3 +21,6 @@ dev = ["pytest>=7"]
 
 [tool.setuptools]
 packages = ["smartmoney"]
+
+[tool.setuptools.package-data]
+smartmoney = ["templates/*.html"]

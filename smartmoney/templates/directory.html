@@ -1,0 +1,83 @@
+{% from "icons.html" import icon %}
+{% from "fund-name.html" import fund_name, history, gradient %}
+{% set funds = kind == 'funds' %}
+{% set stocks = kind == 'stocks' %}
+{% set placeholder = 'Fund, manager or CIK' if funds else 'Ticker or issuer' if stocks else 'Ticker, issuer or signal' %}
+<header class="directory-heading">
+  <h1>{{ title }}</h1>
+  <a class="pill" href="/app#{{ 'compare' if funds else 'consensus' if stocks else 'confluence' }}">{{ 'Compare funds' if funds else 'Explore flows' if stocks else 'Activity map' }} {{ icon('arrow') }}</a>
+</header>
+<p class="lede">{{ description }}</p>
+<section class="sheet directory {{ kind }}-list" aria-label="{{ title }}">
+  {% if rows %}
+  <div class="filters" data-js>
+    <label class="filter-field">
+      {{ icon('search') }}
+      <input type="search" aria-label="Filter by {{ placeholder|lower }}" placeholder="{{ placeholder }}" autocomplete="off">
+    </label>
+    <output aria-live="polite"></output>
+    <select aria-label="Sort {{ kind }}">
+      {% if funds %}
+      <option value="name">Name · A to Z</option>
+      <option value="value">Highest 13F value</option>
+      <option value="positions">Most positions</option>
+      {% elif stocks %}
+      <option value="value">Highest 13F value</option>
+      <option value="holders">Most funds</option>
+      <option value="name">Ticker · A to Z</option>
+      {% else %}
+      <option value="score">Highest score</option>
+      <option value="name">Ticker · A to Z</option>
+      {% endif %}
+    </select>
+  </div>
+  {% if funds %}{{ gradient() }}{% endif %}
+  <table>
+    <thead>
+      {% if funds %}
+      <tr><th>Fund</th><th>Report date</th><th>13F value</th><th class="series">Value trend</th></tr>
+      {% elif stocks %}
+      <tr><th>Ticker</th><th>Funds</th><th>Value</th><th>SEC</th></tr>
+      {% else %}
+      <tr><th>Ticker</th><th>Score</th><th>Quadrant</th><th>Rationale</th></tr>
+      {% endif %}
+    </thead>
+    <tbody>
+    {% if funds %}
+      {% for fund in rows|sort(attribute='label') %}
+        <tr data-search="{{ fund.label }} {{ fund.manager or '' }} {{ fund.cik }}"
+            data-value="{{ fund.aum if fund.aum is not none else -1 }}"
+            data-positions="{{ fund.n_positions if fund.n_positions is not none else -1 }}">
+          <td><a class="entity" href="/funds/{{ fund.cik }}">{{ fund_name(fund) }}</a></td>
+          <td>{{ fund.latest_quarter or '—' }}</td>
+          <td class="amount">{{ usd(fund.aum) }}<small>{{ fund.n_positions if fund.n_positions is not none else '—' }} positions</small></td>
+          <td class="series">{{ history(fund, sparkline) }}</td>
+        </tr>
+      {% endfor %}
+    {% else %}
+      {% for row in rows %}
+        {% set issuer = (row.issuer if stocks else row.issuer_name) or '' %}
+        <tr data-search="{{ row.ticker }} {{ issuer }}{% if not stocks %} {{ row.quadrant or '' }}{% endif %}"
+            {% if stocks %}data-value="{{ row.value_usd }}" data-holders="{{ row.holders }}"
+            {% else %}data-score="{{ row.score if row.score is number else -1 }}"{% endif %}>
+          <td><a href="/{{ kind }}/{{ row.ticker|urlencode }}">{{ row.ticker }}</a><small>{{ issuer }}</small></td>
+          {% if stocks %}
+          <td>{{ row.holders }}</td>
+          <td class="amount">{{ usd(row.value_usd) }}</td>
+          <td><a class="sec" href="https://www.sec.gov/edgar/search/#/q={{ row.ticker|urlencode }}" rel="noopener" target="_blank">SEC search {{ icon('outside') }}</a></td>
+          {% else %}
+          <td class="amount">{{ row.score if row.score is number else '—' }}</td>
+          <td><span class="pill" data-signal="{{ row.quadrant }}">{{ row.quadrant_label or row.quadrant or '—' }}</span></td>
+          <td class="rationale">{{ row.rationale or '—' }}</td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+    {% endif %}
+    </tbody>
+  </table>
+  <button type="button" class="more-rows" data-js hidden>Show more</button>
+  <p class="no-data" hidden>No results. Try another name or clear the search.</p>
+  {% else %}
+  <p class="no-data">{{ title }} unavailable. <a href="/status">Check data status</a></p>
+  {% endif %}
+</section>

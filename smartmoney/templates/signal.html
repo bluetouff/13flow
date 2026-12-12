@@ -1,0 +1,51 @@
+{% from "icons.html" import icon %}
+{% set inst = signal.institutional or {} %}
+{% set insiders = signal.insider or {} %}
+{% set parts = signal.breakdown or {} %}
+{% macro metric(label, number, note) %}
+  <div class="doc-metric">
+    <span>{{ label }}</span><b>{{ number }}</b><span>{{ note }}</span>
+  </div>
+{% endmacro %}
+<a class="trail" href="/signals">← All signals</a>
+<header class="directory-heading">
+  <h1>{{ ticker }}</h1>
+  <a class="pill" href="/stocks/{{ ticker }}">Latest 13F holders {{ icon("arrow") }}</a>
+</header>
+{% if signal.issuer_name %}<p class="lede">{{ signal.issuer_name }}</p>{% endif %}
+<div class="doc-metrics data-metrics">
+  {{ metric("Confluence score", signal.score if signal.score is number else "—", signal.quadrant_label or signal.quadrant or "—") }}
+  {{ metric("Funds adding", inst.get("funds_accumulating", "—"), (inst.get("funds_trimming", "—")|string) ~ " trimming") }}
+  {{ metric("13F value", usd(inst.total_value_usd|default(none)), "Reported in USD") }}
+  {{ metric("Insider purchases", usd(insiders.buy_value_usd|default(none)), "Form 4 · 90 days") }}
+</div>
+<p class="lede">{{ signal.rationale or "Rationale unavailable." }}</p>
+<div class="split">
+  <section class="panel">
+    <h2>Institutional activity</h2>
+    <div class="fund-chips">
+      {% for fund in inst.fund_labels %}
+      <span class="pill">{{ fund }}</span>
+      {% else %}<p>No reported fund names.</p>{% endfor %}
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Insider activity</h2>
+    <p>{{ insiders.get("n_buyers", "—") }} buyers · {{ insiders.get("n_c_suite_buyers", "—") }} C-suite</p>
+    {% for buyer in insiders.buyers %}
+    <div class="paired"><span>{{ buyer.role or "Insider" }}</span><b>{{ usd(buyer.value_usd|default(none)) }}</b></div>
+    {% endfor %}
+  </section>
+</div>
+{% if parts %}
+<section class="panel">
+  <h2>Score components</h2>
+  {% for key, label in [('institutional','Institutions'), ('insider','Insiders'), ('dollars','Purchase size'), ('agreement','Agreement'), ('penalty','Penalty')] %}
+    {% if parts[key] is number %}
+    <div class="paired"><span>{{ label }}</span><b>{{ parts[key] }}</b></div>
+    {% endif %}
+  {% endfor %}
+  <p>Scores are rankings, not probabilities. <a href="/methodology">How to read the score</a></p>
+</section>
+{% endif %}
+<p><a href="https://www.sec.gov/edgar/search/#/q={{ ticker }}" target="_blank" rel="noopener">SEC search ↗</a></p>

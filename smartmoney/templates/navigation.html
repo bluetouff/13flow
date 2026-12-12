@@ -1,0 +1,43 @@
+{% from "icons.html" import icon %}
+{% set fr = lang == 'fr' %}
+<header class="site-header">
+  <a class="skip" href="#main">{{ 'Aller au contenu' if fr else 'Skip to content' }}</a>
+  <nav class="topnav wrap" aria-label="{{ 'Navigation principale' if fr else 'Main navigation' }}">
+    <a class="brand" href="{{ local_path('/') }}">
+      <img src="/assets/ui/mark.svg" width="32" height="32" alt="">
+      {% if page == '/' %}<h1>13FLOW</h1>{% else %}<span>13FLOW</span>{% endif %}
+    </a>
+    <div id="primary-links" class="navlinks">
+      {% for href, en, label in [
+        ('/', 'Overview', 'Accueil'), ('/app', 'Cockpit', 'Cockpit'),
+        ('/funds', 'Funds', 'Fonds'), ('/stocks', 'Stocks', 'Titres'),
+        ('/signals', 'Signals', 'Signaux'), ('/developers', 'API', 'API')] %}
+        <a href="{{ local_path(href) }}"{% if page == href or page.startswith(href + '/') %} aria-current="page"{% endif %}>{{ label if fr else en }}</a>
+      {% endfor %}
+    </div>
+    <div class="tools">
+      <button type="button" class="search-trigger" aria-haspopup="dialog" aria-controls="finder" aria-label="{{ 'Rechercher' if fr else 'Search' }}" data-js>
+        {{ icon('search') }}<span>{{ 'Fonds ou symbole…' if fr else 'Search funds or tickers' }}</span><kbd>/</kbd>
+      </button>
+      <button data-js class="tool theme" type="button" aria-label="{{ 'Mode sombre' if fr else 'Dark mode' }}" aria-pressed="false">{{ icon('moon') }}{{ icon('sun') }}</button>
+      {% if paths.en != paths.fr %}
+      <div class="langlinks" aria-label="Language switcher">
+        {% for iso in ('en', 'fr') %}
+        <a href="{{ paths[iso] }}" hreflang="{{ iso }}" lang="{{ iso }}"{% if lang == iso %} aria-current="true"{% endif %}>{{ iso|upper }}</a>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <button data-js class="tool menu" type="button" aria-controls="primary-links" aria-expanded="false" aria-label="Menu">{{ icon('menu') }}{{ icon('close') }}</button>
+    </div>
+  </nav>
+</header>
+<dialog id="finder" aria-labelledby="finder-title">
+  <div class="find-box">
+    {{ icon('search') }}
+    <label class="sr" id="finder-title" for="find">{{ 'Chercher un fonds, un gérant ou un symbole' if fr else 'Search for a fund, manager or ticker' }}</label>
+    <input id="find" type="search" autofocus autocomplete="off" placeholder="{{ 'Fonds, gérant ou symbole…' if fr else 'Fund, manager or ticker…' }}" maxlength="100">
+    <button type="button" class="tool" aria-label="{{ 'Fermer' if fr else 'Close search' }}">{{ icon('close') }}</button>
+  </div>
+  <p class="find-status" role="status"></p>
+  <div class="find-matches"></div>
+</dialog>

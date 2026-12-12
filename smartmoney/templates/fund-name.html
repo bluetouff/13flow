@@ -1,0 +1,24 @@
+{% macro fund_name(fund) -%}
+  {% set words = fund.label.split() %}
+  <span aria-hidden="true" class="monogram hue-{{ (fund.cik|int) % 8 }}">{{ (words[0][:1] ~ (words[1][:1] if words|length > 1 else ''))|upper if words else '?' }}</span>
+  <span class="fund-name"><strong>{{ fund.label }}</strong>{% if fund.manager %}<small>{{ fund.manager }}</small>{% endif %}</span>
+{%- endmacro %}
+
+{% macro history(fund, sparkline) -%}
+  {% set points = sparkline(fund.aum_series) %}
+  {% if points %}
+    <svg class="trace" viewBox="0 0 100 32" role="img">
+      <title>{% for point in fund.aum_series[-8:] %}{{ point.q }}: {{ point.aum }} USD{% if not loop.last %}; {% endif %}{% endfor %}</title>
+      <polygon points="2,31 {{ points }} 98,31" fill="url(#trace-area)"/>
+      <polyline points="{{ points }}" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  {% else %}—{% endif %}
+{%- endmacro %}
+
+{% macro gradient() -%}
+<svg class="defs" aria-hidden="true" width="0" height="0"><defs>
+  <linearGradient id="trace-area" x1="0" y1="0" x2="0" y2="1">
+    <stop stop-color="currentColor" stop-opacity=".2"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/>
+  </linearGradient>
+</defs></svg>
+{%- endmacro %}

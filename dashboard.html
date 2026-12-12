@@ -4,429 +4,101 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>13FLOW · Confluence — 13F × Form 4</title>
+<link rel="icon" href="assets/ui/mark.svg" type="image/svg+xml">
 <link href="/assets/fonts/13flow-fonts.css" rel="stylesheet">
-<style>
-  :root{
-    --bg:#0c1611; --bg-2:#0f1c16; --panel:#13241c; --panel-2:#16291f; --panel-3:#101f18; --line:#1f3329; --line-soft:#182a20;
-    --text:#eaf5ef; --muted:#a9c4b7; --faint:#6f897d; --ink:#081310;
-    --accent:#19c187; --accent-2:#36d39b; --accent-soft:rgba(25,193,135,.12);
-    --amber:#e0a534; --amber-2:#c2891b; --amber-soft:rgba(224,165,52,.13);
-    --up:#19c187; --down:#ef6a52; --gold:var(--amber);
-    --sans:'Hanken Grotesk',system-ui,sans-serif;
-    --display:'Bricolage Grotesque',var(--sans);
-    --mono:'Geist Mono',ui-monospace,monospace;
-    --shadow:0 1px 2px rgba(0,0,0,.35), 0 20px 46px -22px rgba(0,0,0,.72);
-    --shadow-sm:0 1px 2px rgba(0,0,0,.35);
-    --r:8px;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;height:100%}
-  body{
-    background:var(--bg); color:var(--text); font-family:var(--sans); font-size:14px;
-    -webkit-font-smoothing:antialiased; letter-spacing:0;
-    background-image:linear-gradient(180deg, rgba(255,255,255,.025), transparent 420px);
-    background-attachment:fixed;
-  }
-  a{color:inherit;text-decoration:none}
-  .num{font-family:var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-  .up{color:var(--up)} .down{color:var(--down)} .gold{color:var(--accent)}
-
-  /* shell */
-  .app{display:grid;grid-template-columns:264px 1fr;min-height:100vh}
-  .rail{padding:24px 18px;position:sticky;top:0;height:100vh;
-    border-right:1px solid var(--line);background:rgba(15,28,22,.55);backdrop-filter:blur(12px)}
-  .brand{font-family:var(--display);font-weight:800;font-size:22px;line-height:1;letter-spacing:-.03em}
-  .brand .dot{color:var(--accent)}
-  .logo{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text)}
-  .logo .wm{font-family:var(--display);font-weight:800;font-size:21px;letter-spacing:-.02em}
-  .logo .wm .fl{color:var(--accent)} .logo .wm .ow{color:var(--amber)}
-  .logo svg{filter:drop-shadow(0 2px 9px rgba(25,193,135,.28))}
-  .brand-sub{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--faint);
-    text-transform:uppercase;margin-top:9px}
-  nav{margin-top:24px;display:flex;flex-direction:column;gap:4px}
-  .nav-section{margin:18px 0 3px;font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
-  .nav-item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;
-    color:var(--muted);font-weight:500;cursor:pointer;transition:all .15s ease}
-  .nav-item:hover{color:var(--text);background:var(--panel-2)}
-  .nav-item.active{color:var(--accent-2);background:var(--accent-soft);font-weight:600}
-  .nav-item.active .ico{color:var(--accent)}
-  .ico{width:18px;height:18px;display:grid;place-items:center;font-family:var(--mono);font-size:13px;color:var(--faint)}
-  .rail-foot{position:absolute;bottom:22px;left:20px;right:20px;font-size:11px;color:var(--faint)}
-  .rail-links{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:13px}
-  .footlink{display:inline-flex;align-items:center;justify-content:center;min-height:30px;color:var(--muted);font-weight:650;font-size:12px;text-decoration:none;border:1px solid var(--line);border-radius:8px;background:rgba(19,36,28,.54)}
-  .footlink:hover{color:var(--accent-2)}
-  .badge{display:inline-flex;align-items:center;gap:7px;font-family:var(--mono);font-size:10px;
-    letter-spacing:.08em;padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2)}
-  .badge .led{width:6px;height:6px;border-radius:50%;background:var(--faint)}
-  .badge.live .led{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-
-  /* main */
-  .mobilebar{display:none}
-  main{padding:24px 36px 0;max-width:1320px;width:100%}
-  .masthead{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
-  .masthead h1{font-family:var(--display);font-weight:800;font-size:34px;margin:0;letter-spacing:0}
-  .masthead .kicker{font-family:var(--mono);font-size:10px;letter-spacing:.18em;text-transform:uppercase;
-    color:var(--accent);margin-bottom:9px;font-weight:500}
-  .masthead .meta{text-align:right;font-family:var(--mono);font-size:11px;color:var(--muted);line-height:1.7}
-  .rule-thin{height:1px;background:var(--line);margin:20px 0 22px}
-  .view-title{font-size:14px;color:var(--muted);margin:2px 0 22px;max-width:760px;line-height:1.55}
-  .top-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
-  .top-link{font-family:var(--mono);font-size:11px;color:var(--muted);border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:7px 11px}
-  .top-link:hover{color:var(--accent-2);border-color:var(--accent)}
-
-  /* metric strip */
-  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:30px}
-  .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;box-shadow:var(--shadow-sm)}
-  .stat .l{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);font-weight:600}
-  .stat .v{font-family:var(--mono);font-size:26px;margin-top:9px;letter-spacing:-.02em}
-  .stat .v small{font-size:12px;color:var(--muted);font-family:var(--sans)}
-
-  /* panels */
-  .cols{display:grid;grid-template-columns:1fr 1fr;gap:20px}
-  .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;box-shadow:var(--shadow)}
-  .panel-h{display:flex;align-items:baseline;justify-content:space-between;padding:18px 20px 14px}
-  .panel-h h3{margin:0;font-family:var(--display);font-size:17px;font-weight:700;letter-spacing:-.02em}
-  .panel-h .hint{font-family:var(--mono);font-size:10px;color:var(--faint);letter-spacing:.06em}
-
-  /* rows */
-  .row{display:flex;align-items:center;gap:14px;padding:13px 20px;border-top:1px solid var(--line-soft);transition:background .12s}
-  .row:hover{background:var(--panel-2)}
-  .tk{font-family:var(--mono);font-weight:600;font-size:12px;color:var(--accent-2);min-width:52px;
-    background:var(--accent-soft);padding:4px 8px;border-radius:7px;text-align:center}
-  .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:500}
-  .nm small{color:var(--faint);font-family:var(--mono);font-size:11px;font-weight:400}
-  .count{font-family:var(--display);font-size:22px;font-weight:700;line-height:1;letter-spacing:-.02em}
-  .count small{font-family:var(--sans);font-size:9px;color:var(--muted);display:block;text-transform:uppercase;letter-spacing:.1em;font-weight:600;margin-top:2px}
-  .chips{display:flex;gap:5px;flex-wrap:wrap;max-width:240px;justify-content:flex-end}
-  .chip{font-family:var(--mono);font-size:10px;padding:3px 8px;border-radius:999px;color:var(--muted);background:var(--panel-2);border:1px solid var(--line)}
-  .chip.new{background:var(--accent-soft);color:var(--accent-2);border-color:transparent}
-  .tag{font-family:var(--mono);font-size:10px;padding:3px 8px;border-radius:999px;letter-spacing:.02em;font-weight:500}
-  .tag.NEW{background:rgba(25,193,135,.16);color:var(--accent-2)}
-  .tag.EXIT{background:rgba(239,106,82,.16);color:var(--down)}
-  .tag.ADD{background:rgba(25,193,135,.12);color:var(--accent-2)}
-  .tag.TRIM{background:rgba(169,196,183,.12);color:var(--muted)}
-
-  /* fund grid */
-  .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(252px,1fr));gap:16px}
-  .fcard{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px;cursor:pointer;
-    transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease;box-shadow:var(--shadow-sm)}
-  .fcard:hover{transform:translateY(-3px);box-shadow:var(--shadow);border-color:var(--accent)}
-  .fcard .mgr{font-family:var(--mono);font-size:10px;color:var(--faint);letter-spacing:.08em;text-transform:uppercase}
-  .fcard h4{font-family:var(--display);font-size:20px;font-weight:700;margin:7px 0 16px;letter-spacing:-.02em}
-  .fcard .aum{font-family:var(--mono);font-size:22px;letter-spacing:-.02em}
-  .fcard .sub{font-size:12px;color:var(--muted);margin-top:4px}
-  .spark{margin-top:14px;display:block}
-
-  /* tables */
-  table{width:100%;border-collapse:collapse}
-  th{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--faint);font-weight:600;
-    text-align:right;padding:13px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
-  th.l,td.l{text-align:left}
-  td{padding:13px 16px;border-bottom:1px solid var(--line-soft);font-family:var(--mono);font-size:13px}
-  tr:hover td{background:var(--panel-2)}
-  .wbar{height:6px;background:var(--line-soft);border-radius:999px;overflow:hidden;min-width:84px}
-  .wbar i{display:block;height:100%;background:var(--accent);border-radius:999px}
-  .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
-
-  /* detail / controls */
-  .back{font-family:var(--mono);font-size:11px;color:var(--muted);cursor:pointer;margin-bottom:18px;display:inline-block;
-    padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);transition:.14s}
-  .back:hover{color:var(--accent-2);border-color:var(--accent)}
-  .fund-hd{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:6px}
-  .fund-hd h2{font-family:var(--display);font-size:30px;font-weight:800;margin:0;letter-spacing:-.03em}
-  .pnl{font-family:var(--mono);font-size:26px;letter-spacing:-.02em}
-  .movechips{display:flex;flex-wrap:wrap;gap:9px;margin:20px 0 28px}
-  .mc{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);
-    border-radius:12px;padding:9px 13px;font-family:var(--mono);font-size:12px;box-shadow:var(--shadow-sm)}
-  .selectbar{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:22px}
-  .pick{font-family:var(--sans);font-weight:500;font-size:13px;padding:9px 15px;border:1px solid var(--line);
-    border-radius:8px;cursor:pointer;color:var(--muted);background:var(--panel-2);transition:.14s}
-  .pick:hover{color:var(--text);border-color:var(--muted)}
-  .pick.on{border-color:transparent;color:var(--accent-2);background:var(--accent-soft);font-weight:600}
-  .heat{width:100%;text-align:center;border-radius:8px;padding:7px 0;font-family:var(--mono);font-size:12px}
-
-  /* alerts */
-  .alert{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);
-    border-radius:14px;padding:17px 19px;margin-bottom:14px;box-shadow:var(--shadow-sm)}
-  .alert .ah{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--muted)}
-  .alert h4{font-family:var(--display);font-size:17px;margin:9px 0 13px;font-weight:700;letter-spacing:-.02em}
-  .alert .ml{display:flex;gap:9px;margin:6px 0;font-family:var(--mono);font-size:12px;align-items:center}
-  .empty{color:var(--faint);font-family:var(--mono);font-size:12px;padding:44px;text-align:center}
-  .qrow{display:grid;grid-template-columns:1.1fr 88px 1fr 1fr 86px;gap:12px;align-items:center;
-    padding:14px 18px;border-top:1px solid var(--line-soft);font-family:var(--mono);font-size:12px}
-  .qrow:hover{background:var(--panel-2)}
-  .qfund{font-family:var(--sans);font-weight:600;font-size:14px;color:var(--text)}
-  .qsev{font-size:10px;text-transform:uppercase;letter-spacing:.07em;padding:4px 8px;border-radius:999px;text-align:center;font-weight:700}
-  .qsev.critical{background:rgba(239,106,82,.16);color:var(--down)}
-  .qsev.high{background:rgba(224,165,52,.16);color:#e9b85a}
-  .qsev.review{background:var(--accent-soft);color:var(--accent-2)}
-  .qscope{display:block;margin-top:5px;font-size:9px;text-transform:uppercase;letter-spacing:.05em;text-align:center;color:var(--faint)}
-  .qscope.current{color:var(--down);font-weight:700}
-  .qscope.historical{color:var(--accent-2)}
-  .qmeta{color:var(--faint);font-size:11px}
-  .qval{color:var(--muted)}
-
-  /* motion */
-  .fade{animation:fadeup .5s cubic-bezier(.2,.7,.2,1) both}
-  .fgrid .fcard:nth-child(1){animation-delay:.02s}.fgrid .fcard:nth-child(2){animation-delay:.06s}
-  .fgrid .fcard:nth-child(3){animation-delay:.10s}.fgrid .fcard:nth-child(4){animation-delay:.14s}
-  .fgrid .fcard:nth-child(5){animation-delay:.18s}.fgrid .fcard:nth-child(6){animation-delay:.22s}
-  @keyframes fadeup{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-  .site-footer{margin:44px 0 0;border-top:1px solid var(--line);padding:28px 0 34px;color:var(--muted)}
-  .site-footer .foot-grid{display:grid;grid-template-columns:1.4fr repeat(3,1fr);gap:26px}
-  .site-footer h4{font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:0 0 10px}
-  .site-footer p{margin:0;color:var(--muted);font-size:13px;line-height:1.55;max-width:38ch}
-  .site-footer a{display:block;color:var(--text);font-weight:600;font-size:13px;margin:7px 0}
-  .site-footer a:hover{color:var(--accent-2)}
-  .site-footer .fine{border-top:1px solid var(--line-soft);margin-top:24px;padding-top:16px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;color:var(--faint)}
-  @media (max-width:900px){.site-footer .foot-grid{grid-template-columns:1fr 1fr}.masthead{align-items:flex-start;gap:18px}.top-actions{justify-content:flex-start}}
-  @media (max-width:760px){
-    .app{display:block}.rail{display:none}
-  .mobilebar{display:block;position:sticky;top:0;z-index:40;background:rgba(12,22,17,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:12px 14px}
-    .mobilebar .logo{justify-content:center;margin-bottom:10px}
-    .mobile-nav{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:0}
-    .mobile-nav .nav-item{justify-content:center;gap:0;padding:8px 5px;border-radius:10px;font-size:11px;text-align:center;min-height:38px}
-    .mobile-nav .ico{display:none}
-    .cols{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}main{padding:22px 16px 0}
-    .masthead{display:block}.masthead .meta{text-align:left;margin-top:14px}.top-actions{margin-top:14px}
-    .site-footer .foot-grid{grid-template-columns:1fr}.site-footer{margin-top:34px}
-  }
-  /* auth */
-  .userbox{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-family:var(--mono);font-size:11px}
-  .userbox .em{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
-  .tierpill{font-size:9px;padding:2px 7px;border-radius:999px;text-transform:uppercase;letter-spacing:.06em;font-weight:600}
-  .tierpill.free{background:var(--panel-2);color:var(--muted);border:1px solid var(--line)}
-  .tierpill.paid{background:var(--accent-soft);color:var(--accent-2)}
-  .btn{font-family:var(--sans);font-weight:600;font-size:13px;padding:9px 14px;border-radius:10px;border:none;
-    background:var(--accent);color:#04130c;cursor:pointer;transition:.14s}
-  .btn:hover{background:var(--accent-2)}
-  .btn.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
-  .btn.ghost:hover{border-color:var(--muted)}
-  .btn.sm{padding:6px 11px;font-size:12px}
-  .btn.danger{background:transparent;border:1px solid var(--line);color:var(--down)}
-  .btn:disabled{opacity:.5;cursor:default}
-  .modal{position:fixed;inset:0;background:rgba(18,20,24,.45);backdrop-filter:blur(3px);
-    display:none;align-items:center;justify-content:center;z-index:50}
-  .modal.open{display:flex}
-  .auth-card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:30px;
-    width:360px;max-width:92vw;box-shadow:var(--shadow)}
-  .auth-card h3{font-family:var(--display);font-size:22px;font-weight:800;margin:0 0 4px;letter-spacing:-.02em}
-  .auth-card p{color:var(--muted);font-size:13px;margin:0 0 20px}
-  .field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
-  .field label{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-  .field input{font-family:var(--sans);font-size:14px;padding:11px 13px;border:1px solid var(--line);
-    border-radius:10px;background:var(--panel-2);color:var(--text);outline:none}
-  .field input:focus{border-color:var(--accent);background:var(--panel)}
-  .auth-err{color:var(--down);font-size:12px;min-height:16px;margin:2px 0 12px}
-  .auth-switch{font-size:12px;color:var(--muted);margin-top:14px;text-align:center}
-  .auth-switch a{color:var(--accent-2);cursor:pointer;font-weight:600}
-  .addsub{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:14px 18px;border-top:1px solid var(--line-soft)}
-  .addsub select,.addsub input{font-family:var(--sans);font-size:12px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text)}
-  /* pricing */
-  .plans{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:6px 0 8px}
-  .plan{border:1px solid var(--line);border-radius:16px;padding:18px}
-  .plan.featured{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-  .plan-name{font-family:var(--display);font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px}
-  .plan-price{font-family:var(--mono);font-size:30px;letter-spacing:-.02em;margin:8px 0 14px}
-  .plan-price span{font-size:13px;color:var(--muted)}
-  .plan-feats{list-style:none;padding:0;margin:0 0 16px;font-size:13px;color:var(--text)}
-  .plan-feats li{padding:5px 0 5px 22px;position:relative}
-  .plan-feats li:before{content:"✓";position:absolute;left:0;color:var(--accent);font-weight:700}
-  .plan-feats li.off{color:var(--faint)} .plan-feats li.off:before{content:"–";color:var(--faint)}
-  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);opacity:0;
-    background:var(--ink,#15171c);color:#fff;padding:13px 20px;border-radius:12px;font-weight:600;font-size:14px;
-    box-shadow:var(--shadow);transition:.3s;z-index:60;pointer-events:none}
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-  .crawler-state{font-size:12px;color:var(--muted);margin:-10px 0 22px;max-width:760px;line-height:1.5}
-  /* ===== Confluence (13FLOW) — all scoped under .cfl to avoid clashing with other screens ===== */
-  .cfl .pillrow{display:flex;gap:6px;margin:2px 0 18px}
-  .cfl .pill{font-family:var(--mono);font-size:12px;font-weight:500;color:var(--muted);border:1px solid var(--line);background:var(--panel-2);padding:6px 13px;border-radius:8px;cursor:pointer;transition:.15s}
-  .cfl .pill:hover{color:var(--text)}
-  .cfl .pill.on{background:var(--accent);color:#04130c;border-color:transparent}
-  .cfl .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:22px}
-  .cfl .kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;box-shadow:var(--shadow-sm);position:relative;overflow:hidden}
-  .cfl .kpi::after{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:linear-gradient(90deg,var(--accent),transparent)}
-  .cfl .kpi .lab{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint);font-weight:600}
-  .cfl .kpi .val{font-family:var(--mono);font-size:28px;font-weight:600;letter-spacing:-.02em;margin-top:7px;line-height:1}
-  .cfl .kpi .sub{font-size:12px;color:var(--muted);margin-top:6px}
-  .cfl .quad-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:20px 22px 14px;margin-bottom:24px}
-  .cfl .quad-wrap{display:grid;grid-template-columns:1fr 210px;gap:20px;align-items:center}
-  .cfl svg{display:block;width:100%;height:auto;overflow:visible}
-  .cfl #cfl-quad{overflow:hidden}   /* the scatter map clips to its viewBox, never the page */
-  .cfl .legend{font-size:12px}
-  .cfl .legend .lrow{display:flex;align-items:center;gap:9px;margin-bottom:10px;color:var(--muted)}
-  .cfl .legend .sw{width:11px;height:11px;border-radius:3px;flex:none}
-  .cfl .legend h4{font-family:var(--display);font-size:13px;margin:0 0 12px;color:var(--text);font-weight:700}
-  .cfl .legend .note{margin-top:14px;padding-top:13px;border-top:1px solid var(--line-soft);color:var(--faint);font-size:11.5px;line-height:1.5}
-  .cfl .bub{cursor:pointer}
-  .cfl .bub-lab{font-family:var(--mono);font-size:10.5px;font-weight:600;fill:#fff;pointer-events:none;text-anchor:middle}
-  .cfl .axis-lab{font-family:var(--sans);font-size:11px;fill:var(--faint);font-weight:600}
-  .cfl .quad-lab{font-family:var(--display);font-size:12px;font-weight:700}
-  .cfl .section-h{display:flex;align-items:baseline;gap:10px;margin:6px 2px 13px}
-  .cfl .section-h h3{font-family:var(--display);font-weight:700;font-size:17px;margin:0}
-  .cfl .section-h .hint{font-size:12px;color:var(--faint)}
-  .cfl .signals{display:flex;flex-direction:column;gap:13px}
-  .cfl .sig{display:grid;grid-template-columns:78px 1fr 132px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm);overflow:hidden;transition:.2s;opacity:0;transform:translateY(10px);animation:fadeup .5s cubic-bezier(.2,.7,.2,1) forwards}
-  .cfl .sig:hover{box-shadow:var(--shadow);transform:translateY(-2px)}
-  .cfl .sig .rank{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:18px 0;border-right:1px solid var(--line-soft);background:var(--panel-2)}
-  .cfl .sig .rank .ctk{font-family:var(--display);font-weight:800;font-size:17px;letter-spacing:-.02em;background:none;padding:0;color:var(--text)}
-  .cfl .sig .rank .n{font-family:var(--mono);font-size:10px;color:var(--faint)}
-  .cfl .sig .body{padding:16px 18px;min-width:0}
-  .cfl .sig .top{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:3px}
-  .cfl .sig .cnm{font-weight:600;font-size:14.5px;font-family:var(--sans)}
-  .cfl .qchip{font-family:var(--mono);font-size:10px;font-weight:600;padding:3px 8px;border-radius:999px}
-  .cfl .q-conviction{background:var(--accent-soft);color:var(--accent-2)}
-  .cfl .q-institutional{background:rgba(25,193,135,.14);color:#5fe0b3}
-  .cfl .q-insider{background:rgba(224,165,52,.14);color:#edc06a}
-  .cfl .q-distribution,.cfl .q-divergent{background:rgba(239,106,82,.14);color:#f08a76}
-  .cfl .q-neutral{background:var(--line-soft);color:var(--faint)}
-  .cfl .sig .rat{font-size:13px;color:var(--muted);margin:4px 0 13px}
-  .cfl .rails{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-  .cfl .crail{border:1px solid var(--line-soft);border-radius:12px;padding:11px 12px;background:var(--panel-2)}
-  .cfl .crail .rh{display:flex;align-items:center;gap:7px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);font-weight:700;margin-bottom:9px}
-  .cfl .crail .rh .ic{width:15px;height:15px}
-  .cfl .crail .big{font-family:var(--mono);font-size:20px;font-weight:600;letter-spacing:-.02em}
-  .cfl .crail .big small{font-size:12px;color:var(--faint);font-weight:500}
-  .cfl .cchips{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
-  .cfl .cchip{font-size:11px;padding:3px 8px;border-radius:7px;background:var(--panel);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
-  .cfl .cchip.cs{background:rgba(224,165,52,.14);border-color:rgba(224,165,52,.32);color:#e9b85a;font-weight:600}
-  .cfl .cchip.fund{background:var(--accent-soft);border-color:transparent;color:var(--accent-2)}
-  .cfl .cchip .stk{color:var(--accent-2);font-weight:600}
-  .cfl .accbar{height:6px;border-radius:999px;background:var(--line-soft);overflow:hidden;margin-top:10px;display:flex}
-  .cfl .accbar .add{background:var(--up);height:100%}
-  .cfl .accbar .trim{background:var(--down);height:100%;opacity:.55}
-  .cfl .bd{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--line-soft);margin:2px 0 7px}
-  .cfl .bd i{height:100%;transition:width .8s cubic-bezier(.2,.7,.2,1)}
-  .cfl .bd-inst{background:var(--accent)}.cfl .bd-ins{background:var(--amber)}.cfl .bd-dol{background:#2fb6a6}.cfl .bd-agr{background:linear-gradient(90deg,var(--accent),var(--amber))}
-  .cfl .bd-leg{display:flex;gap:13px;flex-wrap:wrap;font-size:10.5px;color:var(--faint);margin-bottom:12px;font-family:var(--mono)}
-  .cfl .bd-leg span{display:inline-flex;align-items:center;gap:5px}
-  .cfl .bd-leg b{width:8px;height:8px;border-radius:2px;display:inline-block}
-  .cfl .bd-leg .pen{color:var(--down)}
-  .cfl .fresh{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-family:var(--mono);color:var(--accent-2);background:var(--accent-soft);padding:2px 7px;border-radius:999px;font-weight:600;margin-left:auto}
-  .cfl .gauge-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-left:1px solid var(--line-soft);padding:14px 8px}
-  .cfl .gauge-cell .scoren{font-family:var(--mono);font-weight:600;font-size:24px;letter-spacing:-.03em}
-  .cfl .gauge-cell .scorel{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint);font-weight:600}
-  .cfl-tip{position:fixed;pointer-events:none;opacity:0;transition:.12s;z-index:60;background:var(--text);color:#fff;font-size:12px;padding:7px 10px;border-radius:9px;font-family:var(--mono);box-shadow:var(--shadow);max-width:220px}
-  .cfl-tip b{color:#8fe9c4}
-  @media(max-width:760px){.cfl .quad-wrap{grid-template-columns:1fr}.cfl .kpis{grid-template-columns:repeat(2,1fr)}}
-  @media(max-width:560px){.cfl .rails{grid-template-columns:1fr}.cfl .sig{grid-template-columns:64px 1fr}.cfl .gauge-cell{display:none}}
-</style>
+<link href="assets/ui/site.css" rel="stylesheet">
+<script src="assets/ui/site.js"></script>
+<link href="assets/ui/cockpit.css" rel="stylesheet">
+<script src="assets/ui/confluence.js"></script>
 </head>
 <body>
-<div class="app">
-  <header class="mobilebar">
-    <a class="logo" href="/" title="13FLOW">
-      <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <path d="M7 15 C 22 15, 22 32, 37 32" stroke="#19c187" stroke-width="7.5" stroke-linecap="round"/>
-        <path d="M7 49 C 22 49, 22 32, 37 32" stroke="#e0a534" stroke-width="7.5" stroke-linecap="round"/>
-        <path d="M34 32 L 57 32" stroke="#19c187" stroke-width="8.5" stroke-linecap="round"/>
-        <circle cx="35" cy="32" r="6.4" fill="var(--bg)"/><circle cx="35" cy="32" r="2.7" fill="#fff"/>
-      </svg>
-      <span class="wm">13<span class="fl">FL</span><span class="ow">OW</span></span>
-    </a>
-    <nav class="mobile-nav nav-scope" aria-label="Mobile navigation">
-      <div class="nav-item active" data-view="confluence"><span class="ico">✦</span>Signal</div>
-      <div class="nav-item" data-view="consensus"><span class="ico">◎</span>Flow</div>
-      <div class="nav-item" data-view="funds"><span class="ico">▤</span>Funds</div>
-      <div class="nav-item" data-view="compare"><span class="ico">⊞</span>Matrix</div>
-      <div class="nav-item" data-view="quality"><span class="ico">◇</span>Quality</div>
-    </nav>
+<!--13flow-navigation-->
+<main class="wrap cockpit" id="main">
+  <header class="masthead">
+    <h1>The Filings</h1>
+    <span id="srcBadge" class="badge"><span class="led"></span><span id="srcText">VERIFYING DATA</span></span>
+    <div class="meta" id="mast-meta"></div>
   </header>
-  <aside class="rail">
-    <a class="logo" href="/" title="13FLOW">
-      <svg width="30" height="30" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <path d="M7 15 C 22 15, 22 32, 37 32" stroke="#19c187" stroke-width="7.5" stroke-linecap="round"/>
-        <path d="M7 49 C 22 49, 22 32, 37 32" stroke="#e0a534" stroke-width="7.5" stroke-linecap="round"/>
-        <path d="M34 32 L 57 32" stroke="#19c187" stroke-width="8.5" stroke-linecap="round"/>
-        <circle cx="35" cy="32" r="6.4" fill="var(--bg)"/><circle cx="35" cy="32" r="2.7" fill="#fff"/>
-      </svg>
-      <span class="wm">13<span class="fl">FL</span><span class="ow">OW</span></span>
-    </a>
-    <div class="brand-sub">The Filings · 13F × Form 4</div>
-    <nav id="nav" class="nav-scope" aria-label="Primary navigation">
-      <div class="nav-section">Research</div>
-      <div class="nav-item active" data-view="confluence"><span class="ico">✦</span> Signal cockpit</div>
-      <div class="nav-item" data-view="consensus"><span class="ico">◎</span> Flow tape</div>
-      <div class="nav-item" data-view="funds"><span class="ico">▤</span> Funds</div>
-      <div class="nav-item" data-view="compare"><span class="ico">⊞</span> Matrix</div>
-      <div class="nav-section">Operations</div>
-      <div class="nav-item" data-view="quality"><span class="ico">◇</span> Quality</div>
-    </nav>
-    <div class="rail-foot">
-      <div id="authbox"><div style="font-size:11px;color:var(--faint);line-height:1.5">Public access · read-only<br>no account needed</div></div>
-      <span id="srcBadge" class="badge"><span class="led"></span><span id="srcText">VERIFYING DATA</span></span>
-      <div id="srcDetail" style="margin-top:10px">Source: SEC EDGAR · public API verification pending</div>
-      <div class="rail-links">
-        <a href="/faq" class="footlink">FAQ</a>
-        <a href="/methodology" class="footlink">Method</a>
-        <a href="/developers" class="footlink">Developers</a>
-        <a href="/pro" class="footlink">Pro API</a>
-        <a href="/status" class="footlink">Status</a>
-        <a href="/legal" class="footlink">Legal</a>
-        <a href="/signals" class="footlink">Signals</a>
-      </div>
-    </div>
-  </aside>
-
-  <main>
-    <div class="masthead">
-      <div>
-        <div class="kicker">SEC EDGAR research cockpit</div>
-        <h1>13FLOW</h1>
-      </div>
-      <div>
-        <div class="top-actions">
-          <a class="top-link" href="/funds">Static funds</a>
-          <a class="top-link" href="/signals">Static signals</a>
-          <a class="top-link" href="/developers">API</a>
-          <a class="top-link" href="/status">Status</a>
-          <a class="top-link" href="/pro">Pro access</a>
-        </div>
-        <div class="meta" id="mast-meta"></div>
-      </div>
-    </div>
-    <div class="rule-thin"></div>
+  <nav class="nav-scope" aria-label="Research tools">
+    <button class="nav-item" type="button" data-view="confluence"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Signals</button>
+    <button class="nav-item" type="button" data-view="consensus"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19V5m0 14h18M6 14l4-5 4 3 6-7m-5 0h5v5"/></svg>Flows</button>
+    <button class="nav-item" type="button" data-view="funds"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h18V7l-9-5-9 5ZM5 12v6m4.7-6v6m4.6-6v6M19 12v6M2 21h20"/></svg>Funds</button>
+    <button class="nav-item" type="button" data-view="compare"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h7v16H3zM14 4h7v16h-7z"/></svg>Compare</button>
+    <button class="nav-item" type="button" data-view="quality"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L4 5v6c0 5 5 9 8 11 3-2 8-6 8-11V5ZM8 12l3 3 5-6"/></svg>Quality</button>
+  </nav>
+  <div id="view"><p class="muted" role="status">Loading research data…</p></div>
+  <details class="about-data">
+    <summary>SEC EDGAR · Data status and sources</summary>
+    <div id="srcDetail" style="margin-top:10px">Source: SEC EDGAR · public API verification pending</div>
     <div id="crawlerState" class="crawler-state">Live data status pending. Public verification endpoints: /api/version, /api/funds, /api/data-quality.</div>
-    <div id="view"></div>
-    <footer class="site-footer">
-      <div class="foot-grid">
-        <div>
-          <h4>13FLOW</h4>
-          <p>SEC EDGAR-derived 13F and Form 4 research surfaces for analysts, APIs and agent workflows.</p>
-        </div>
-        <div>
-          <h4>Product</h4>
-          <a href="/funds">Funds</a>
-          <a href="/stocks">Stocks</a>
-          <a href="/signals">Signals</a>
-          <a href="/pro">Pro API</a>
-          <a href="/status">Status</a>
-        </div>
-        <div>
-          <h4>Method</h4>
-          <a href="/methodology">Overview</a>
-          <a href="/methodology/app">Application</a>
-          <a href="/methodology/mcp">MCP</a>
-          <a href="/api/methodology/confluence-v1">Confluence v1</a>
-        </div>
-        <div>
-          <h4>Trust</h4>
-          <a href="/developers">Developers</a>
-          <a href="/api/openapi.json">OpenAPI</a>
-          <a href="/status">Status</a>
-          <a href="/faq">FAQ</a>
-          <a href="/legal">Legal</a>
-        </div>
-      </div>
-      <div class="fine">
-        <span>Public filings research. Not investment advice.</span>
-        <span>Source: SEC EDGAR · LIVE state exposed at /api/live-status</span>
-      </div>
-    </footer>
-  </main>
-</div>
+  </details>
+  <footer class="site-footer">
+    <a href="/">Overview</a><a href="/status">Status</a><a href="/methodology">Methodology</a>
+    <a href="/coverage">Coverage</a><a href="/developers">API</a><a href="/faq">FAQ</a><a href="/legal">Legal</a>
+    <p>13FLOW · Public SEC filings. For research only.</p>
+  </footer>
+</main>
+<div id="toast" class="toast" role="status"></div>
 
-<div id="toast" class="toast"></div>
+<template id="signal-view">
+  <section class="cfl">
+    <div class="section-bar">
+      <h2>Confluence</h2>
+      <span class="meta" id="cfl-time"></span>
+      <div id="cfl-pills" class="segmented" role="group" aria-label="Form 4 window">
+        <button data-w="30">30D</button><button data-w="90">90D</button><button data-w="180">180D</button>
+      </div>
+    </div>
+    <p id="cfl-notice" class="meta" role="status"></p>
+    <div hidden id="cfl-retry" class="sheet empty">
+      <h3>Confluence unavailable</h3>
+      <p>Explore <a href="#funds">Funds</a> or <a href="/status">check data status</a>.</p>
+      <button class="button hot" type="button">Retry</button>
+    </div>
+    <div id="cfl-content" hidden>
+      <div class="stats" id="cfl-kpis"></div>
+      <div class="chart-grid">
+        <section class="sheet map">
+          <div class="sheet-h"><h3>Activity map</h3>
+            <span class="score-scale">Top score <span>0</span><i></i>100</span>
+          </div>
+          <div class="plot">
+            <svg id="cfl-quad" role="group" aria-label="Activity clusters. Use arrow keys to explore and Enter to filter."></svg>
+            <span id="plot-tip" hidden></span>
+          </div>
+          <p class="meta">Larger dots group more tickers. Select a dot to see its signals.</p>
+        </section>
+        <section class="sheet mix">
+          <div class="sheet-h"><h3>Signal mix</h3><button class="reset">All signals</button></div>
+          <div id="cfl-mix"></div>
+          <details class="method">
+            <summary>Scope and methodology</summary>
+            <p id="cfl-methodology"></p><a href="/methodology">Full methodology</a>
+          </details>
+        </section>
+      </div>
+      <section class="sheet ranking">
+        <div class="section-bar">
+          <h3 id="cfl-title" tabindex="-1">Ranked signals</h3>
+          <span id="cfl-rankhint" class="meta" role="status"></span>
+          <input type="search" class="lookup" id="cfl-filter" placeholder="Ticker or issuer" aria-label="Filter ranked signals">
+          <select class="order" aria-label="Sort signals">
+            <option value="score">Highest score</option><option value="funds">Most funds adding</option>
+            <option value="buyers">Most insider buyers</option><option value="usd">Highest insider buys</option>
+          </select>
+        </div>
+        <button id="clear-cluster" hidden></button>
+        <div class="sig-grid labels" aria-hidden="true">
+          <span>#</span><span>Company</span><span>Signal</span><span>Funds adding</span>
+          <span>Buyers</span><span>Insider buys</span><span>Score</span>
+        </div>
+        <div id="cfl-signals"></div>
+        <button type="button" id="cfl-more" class="more-rows">Show more</button>
+      </section>
+      <p class="fineprint">Ranked from 0 to 100. Scores are not forecasts of investment returns. Insiders without tracked institutional activity may be missing.</p>
+    </div>
+  </section>
+</template>
 
 <script>
 //=================== data layer (API, explicit demo only) ===================
@@ -501,11 +173,12 @@ const cls=x=>x==null?"":x>=0?"up":"down";
 function sparkline(series,w=210,h=42,key="weight"){
   if(!series||series.length<2)return"";
   const vs=series.map(p=>p[key]); const mn=Math.min(...vs),mx=Math.max(...vs),rg=(mx-mn)||1;
-  const pts=series.map((p,i)=>[i/(series.length-1)*w, h-((p[key]-mn)/rg)*(h-9)-5]);
+  if(!vs.every(Number.isFinite))return "";
+  const pts=series.map((p,i)=>[3+i/(series.length-1)*(w-6), h-((p[key]-mn)/rg)*(h-9)-5]);
   const line=pts.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ");
   const up=vs[vs.length-1]>=vs[0]; const col=up?"var(--up)":"var(--down)";
   const id="g"+Math.random().toString(36).slice(2,8);
-  const area="M0,"+h+" "+pts.map(p=>"L"+p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ")+` L${w},${h} Z`;
+  const area="M3,"+h+" "+pts.map(p=>"L"+p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ")+` L${w-3},${h} Z`;
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
     <defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1">
       <stop offset="0" stop-color="${col}" stop-opacity="0.16"/>
@@ -524,7 +197,6 @@ let OPEN_MODE=false;
 async function boot(){
   // Ask the backend which build this is. Missing endpoint (e.g. file://) -> full build.
   try{ const cfg=await api("/api/config"); OPEN_MODE=!!(cfg&&cfg.open); }catch(e){ if(!DEMO_MODE) throw e; OPEN_MODE=false; }
-  let VIEWS=["consensus","funds","compare","confluence","quality"];
   if(OPEN_MODE){
     const ab=document.getElementById("authbox");
     if(ab) ab.innerHTML='<div style="font-size:11px;color:var(--faint);line-height:1.5">Public access · read-only<br>no account needed</div>';
@@ -537,9 +209,8 @@ async function boot(){
   const state=STATUS&&STATUS.public_state?STATUS.public_state:(LIVE?"LIVE":"DEMO");
   document.getElementById("srcText").textContent =
     state==="LIVE"?"LIVE · EDGAR":(state==="DEGRADED"?"DEGRADED":"DEMO SAMPLE");
-  document.getElementById("srcBadge").classList.toggle("live",LIVE);
+  document.getElementById("srcBadge").classList.toggle("live",state==="LIVE");
   const latest = FUNDS.map(f=>f.latest_quarter).filter(Boolean).sort().pop();
-  const aum = FUNDS.reduce((a,f)=>a+(f.aum||0),0);
   const cov=STATUS&&STATUS.coverage&&typeof STATUS.coverage.overall_value_share==="number"
     ? (STATUS.coverage.overall_value_share*100).toFixed(1)+"%" : "—";
   const sha=STATUS&&STATUS.git_sha?STATUS.git_sha.slice(0,12):"—";
@@ -553,77 +224,222 @@ async function boot(){
   if(crawlerState) crawlerState.textContent = STATUS
     ? `Live data status: ${state}. SHA ${STATUS.git_sha}; generated_at=${STATUS.generated_at}; data_as_of=${STATUS.data_as_of||"—"}; period_13f=${period}; uses_synthetic_data=${STATUS.uses_synthetic_data}; coverage=${cov}; latest_accessions=${acc}.`
     : "Demo data status: explicit sample mode (?demo=1). Not production data.";
-  document.getElementById("mast-meta").innerHTML =
-    `Quarter ending <b>${esc(latest)||"—"}</b><br>${FUNDS.length} funds · ${fmtUSD(aum)} 13F AUM`;
-  const want=(location.hash||"").replace("#","");
-  const start=VIEWS.includes(want)?want:"confluence";
-  setActiveView(start);
-  route(start);
-}
-function setActiveView(view){
-  document.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active",n.dataset.view===view));
-}
-document.querySelectorAll(".nav-scope").forEach(nav=>{
-  nav.addEventListener("click",e=>{
-    const it=e.target.closest(".nav-item"); if(!it)return;
-    const view=it.dataset.view;
-    setActiveView(view);
-    if(location.hash.replace("#","")!==view) history.replaceState(null,"","#"+view);
-    route(view);
+  document.getElementById("mast-meta").textContent =
+    `Latest 13F · ${latest||"—"} · ${FUNDS.length} funds · ${cov} value coverage`;
+  window.addEventListener("hashchange",route);
+  document.querySelector(".nav-scope").addEventListener("click",event=>{
+    const button=event.target.closest(".nav-item");
+    if(!button) return;
+    if(location.hash==="#"+button.dataset.view) route();
+    else location.hash=button.dataset.view;
   });
-});
-function route(v){ ({consensus:vConsensus,funds:vFunds,compare:vCompare,confluence:vConfluence,quality:vQuality}[v])(); }
+  route();
+}
+let viewRevision=0;
+function route(){
+  const view=location.hash.slice(1);
+  const routes={consensus:vConsensus,funds:vFunds,compare:vCompare,confluence:signalView.render,quality:vQuality};
+  const active=Object.hasOwn(routes,view) ? view : "confluence";
+  signalView.leave();
+  document.querySelectorAll(".nav-item").forEach(button=>{
+    button.classList.toggle("active",button.dataset.view===active);
+    button.setAttribute("aria-pressed",String(button.dataset.view===active));
+  });
+  loadView(routes[active]);
+}
+async function loadView(render){
+  const revision=++viewRevision;
+  try{
+    await render(revision);
+  }catch{
+    if(revision!==viewRevision) return;
+    V.replaceChildren();
+    const notice=document.createElement("p");
+    notice.className="panel";
+    notice.setAttribute("role","status");
+    notice.textContent="Data unavailable for this view. Select the tab again to retry.";
+    V.append(notice);
+  }
+}
 
 //---- Consensus ----
-async function vConsensus(){
-  V.innerHTML=`<p class="view-title">Quarterly 13F changes, grouped into names where several tracked managers moved together.</p>
+function node(tag, name, label) {
+  const item=document.createElement(tag);
+  if(name) item.className=name;
+  if(label!=null) item.textContent=label;
+  return item;
+}
+
+function researchBar(title, placeholder){
+  const bar=node("div","section-bar");
+  const input=node("input","lookup");
+  input.type="search";
+  input.placeholder=placeholder;
+  input.setAttribute("aria-label",placeholder);
+  bar.append(node("h2","",title),input);
+  V.replaceChildren(bar);
+  return {bar,input};
+}
+
+function renderStats(id, items) {
+  const root=document.getElementById(id);
+  for (const [label,value,detail] of items){
+    const stat=node("div","stat");
+    stat.append(node("div","l",label),node("div","v",value??"—"));
+    if(detail) stat.append(node("span","meta",detail));
+    root.append(stat);
+  }
+}
+
+function flowRow(row, buys, max) {
+  const card=node("details","flow-row");
+  const summary=node("summary");
+  const name=node("span","company");
+  name.append(node("b","",row.ticker||"—"),node("small","",row.issuer));
+  const bar=node("span","mini-bar");
+  const fill=node("i");
+  fill.style.width=(100*row.n_funds/max)+"%";
+  bar.append(fill);
+  summary.append(name,bar,node("b","num",row.n_funds));
+  if(!buys) summary.append(node("span","num",fmtUSD(row.total_value)));
+  summary.append(node("span","caret"));
+  card.append(summary);
+  card.ontoggle=()=>{
+    if (!card.open || card.childElementCount>1) return;
+    const info=node("div","flow-info");
+    const funds=node("div","fund-tags");
+    if (buys){
+      row.funds.forEach((fund,index)=>{
+        const move=row.moves[index];
+        funds.append(node("span",move==="NEW"?"up":"",fund+" · "+move));
+      });
+    }else{
+      funds.textContent=row.funds||"No fund list available.";
+    }
+    info.append(funds,node("span","meta","CUSIP "+row.cusip));
+    if(/^[A-Z0-9][A-Z0-9.\-]{0,11}$/.test(row.ticker)){
+      const link=node("a","","Holdings →");
+      link.href="/stocks/"+row.ticker;
+      info.append(link);
+    }
+    card.append(info);
+  };
+  return card;
+}
+
+function flowPanel(id, rows, buys) {
+  const panel=document.getElementById(id);
+  const title=panel.querySelector("output");
+  const list=panel.querySelector(".flows");
+  const more=panel.querySelector("button");
+  const max=rows.reduce((n,r)=>Math.max(n,r.n_funds),1);
+  let matches,showing;
+  function append(){
+    const next=matches.slice(showing,showing+20);
+    list.append(...next.map(row=>flowRow(row,buys,max)));
+    showing+=next.length;
+    more.hidden=showing>=matches.length;
+    title.textContent=showing+" / "+matches.length.toLocaleString("en-US");
+  }
+  more.onclick=()=>{
+    const index=showing;
+    append();
+    list.children[index]?.querySelector("summary")?.focus({preventScroll:true});
+  };
+  return query=>{
+    matches=query ? rows.filter(row=>[row.ticker,row.issuer,row.cusip].some(v=>v?.toLowerCase().includes(query))) : rows;
+    showing=0;
+    list.replaceChildren();
+    append();
+    if(!matches.length) list.append(node("p","empty",query?"No matches.":"No consensus at two or more funds."));
+  };
+}
+
+async function vConsensus(revision){
+  const {input}=researchBar("Institutional flows","Ticker, issuer or CUSIP");
+  V.insertAdjacentHTML("beforeend",`
     <div class="stats" id="cstats"></div><div class="cols">
-    <div class="panel"><div class="panel-h"><h3>Smart money is buying</h3><span class="hint">≥2 FUNDS · OPENED/ADDED</span></div><div id="buys"></div></div>
-    <div class="panel"><div class="panel-h"><h3>Most owned</h3><span class="hint">≥2 FUNDS · HOLDING</span></div><div id="holds"></div></div>
-    </div>`;
-  const [buys,holds,cov]=await Promise.all([api("/api/consensus/buys?min_funds=2"),api("/api/consensus/holdings?min_funds=2"),api("/api/coverage")]);
-  const topBuy=buys.rows[0];
-  const share=cov&&cov.coverage?cov.coverage.overall_value_share:null;
-  document.getElementById("cstats").innerHTML=[
-    ["Funds tracked",FUNDS.length],
-    ["Quarter",esc(buys.date)||"—"],
-    ["Top consensus buy",topBuy?`<span class="gold">${esc(topBuy.ticker||topBuy.issuer)}</span>`:"—",topBuy?topBuy.n_funds+" funds":""],
-    ["Ticker coverage",share!=null?(share*100).toFixed(1)+"%":"—","of 13F value"],
-  ].map(([l,v,s])=>`<div class="stat"><div class="l">${l}</div><div class="v">${v} ${s?`<small>${s}</small>`:""}</div></div>`).join("");
-
-  document.getElementById("buys").innerHTML = buys.rows.length? buys.rows.map(r=>`
-    <div class="row fade">
-      <span class="tk">${esc(r.ticker)||"—"}</span>
-      <span class="nm">${esc(r.issuer)}<br><small>${esc(r.cusip)}</small></span>
-      <span class="chips">${r.funds.map((f,i)=>`<span class="chip ${r.moves[i]==='NEW'?'new':''}">${esc(short(f))}</span>`).join("")}</span>
-      <span class="count" style="text-align:right">${r.n_funds}<small>funds</small></span>
-    </div>`).join("") : `<div class="empty">No consensus buys at ≥2 funds.</div>`;
-
-  document.getElementById("holds").innerHTML = holds.rows.length? holds.rows.map(r=>`
-    <div class="row fade">
-      <span class="tk">${esc(r.ticker)||"—"}</span>
-      <span class="nm">${esc(r.issuer)}<br><small class="num">${fmtUSD(r.total_value)} combined</small></span>
-      <span class="count" style="text-align:right">${r.n_funds}<small>funds</small></span>
-    </div>`).join("") : `<div class="empty">No consensus holdings.</div>`;
+      <section id="buys" class="sheet">
+        <div class="panel-h"><h3>Opened or added</h3><output class="meta"></output></div>
+        <div class="flows"></div><button class="more-rows" hidden>Show more</button>
+      </section>
+      <section id="holds" class="sheet">
+        <div class="panel-h"><h3>Most held</h3><output class="meta"></output></div>
+        <div class="flows"></div><button class="more-rows" hidden>Show more</button>
+      </section>
+    </div>
+    <p class="fineprint">Includes securities reported by at least two eligible managers. Expand a row to see the funds.</p>`);
+  const [buys,holds]=await Promise.all([api("/api/consensus/buys?min_funds=2"),api("/api/consensus/holdings?min_funds=2")]);
+  if(revision!==viewRevision) return;
+  if(buys.date!==holds.date) throw new Error("Reporting periods differ");
+  const lead=buys.rows[0],most=holds.rows[0];
+  renderStats("cstats",[
+    ["Report date",buys.date,"Quarter end"],
+    ["Funds tracked",FUNDS.length,"Registry total"],
+    ["Most additions",lead?.ticker||lead?.issuer,lead && lead.n_funds+" managers"],
+    ["Most held",most?.ticker||most?.issuer,most && most.n_funds+" managers"]
+  ]);
+  const showBuys=flowPanel("buys",buys.rows,true);
+  const showHolds=flowPanel("holds",holds.rows,false);
+  input.oninput=()=>{
+    const query=input.value.trim().toLowerCase();
+    showBuys(query);
+    showHolds(query);
+  };
+  input.oninput();
 }
-const short=s=>s.length>14?s.slice(0,13)+"…":s;
 
-//---- Funds list + detail ----
 async function vFunds(){
-  V.innerHTML=`<p class="view-title">Tracked managers, latest portfolio size, filing quarter and position count. Open a fund to inspect holdings and source links.</p><div class="fgrid">${
-    FUNDS.map(f=>`<div class="fcard fade" data-cik="${esc(f.cik)}">
-      <div class="mgr">${esc(f.manager)||""}</div>
-      <h4>${esc(f.label)}</h4>
-      <div class="aum">${fmtUSD(f.aum)}</div>
-      <div class="sub">${f.n_positions||0} positions · ${f.n_quarters} quarters</div>
-      ${sparkline((f.aum_series||[]),210,38,"aum")}
-    </div>`).join("")}</div>`;
-  V.querySelectorAll(".fcard").forEach(c=>c.onclick=()=>fundDetail(c.dataset.cik));
+  const {input,bar}=researchBar("Fund portfolios","Fund, manager or CIK");
+  const order=node("select","order");
+  order.setAttribute("aria-label","Sort portfolios");
+  order.add(new Option("Name · A to Z","name"));
+  order.add(new Option("Highest 13F value","aum"));
+  order.add(new Option("Most positions","n_positions"));
+  const count=node("output","meta");
+  bar.insertBefore(count,input);
+  bar.append(order);
+  const grid=node("div","fgrid");
+  V.append(grid);
+  const cards=FUNDS.map(f=>{
+    const button=node("button","fcard");
+    button.dataset.cik=f.cik;
+    const label=node("span","fund-heading");
+    const avatar=node("span","monogram hue-"+(Number(f.cik)%8),f.label.split(/\s+/).slice(0,2).map(s=>s[0]).join("").toUpperCase());
+    avatar.setAttribute("aria-hidden","true");
+    const name=node("span","fund-name");
+    name.append(node("strong","",f.label),node("small","",f.manager));
+    label.append(avatar,name);
+    const value=node("span","portfolio-size");
+    value.append(node("b","",fmtUSD(f.aum)));
+    const graph=node("span","fund-trace");
+    graph.innerHTML=sparkline(f.aum_series,130,38,"aum");
+    graph.setAttribute("aria-hidden","true");
+    value.append(graph);
+    const date=node("span","portfolio-meta");
+    date.append(node("span","",f.latest_quarter||"—"),node("span","",(f.n_positions?.toLocaleString("en-US")??"—")+" positions"));
+    button.append(label,value,date);
+    button.onclick=()=>loadView(revision=>fundDetail(f.cik,revision));
+    return {f,button,text:[f.label,f.manager,f.cik].join(" ").toLowerCase()};
+  });
+  function filter(){
+    const query=input.value.trim().toLowerCase();
+    const results=cards.filter(row=>row.text.includes(query));
+    const key=order.value;
+    if(key!=="name") results.sort((a,b)=>(b.f[key]??-1)-(a.f[key]??-1));
+    count.textContent=results.length+" / "+FUNDS.length;
+    grid.replaceChildren(...results.map(row=>row.button));
+    if(!results.length) grid.append(node("p","empty",FUNDS.length?"No matching funds.":"Fund data unavailable."));
+  }
+  input.oninput=order.onchange=filter;
+  filter();
+  V.append(node("p","fineprint","Latest reported 13F values in USD. Series show portfolio size, not returns. Reporting dates may differ."));
 }
-async function fundDetail(cik){
+async function fundDetail(cik,revision){
   const d=await api("/api/fund/"+cik);
+  if(revision!==viewRevision) return;
   const val=d.valuation;
-  V.innerHTML=`<span class="back" id="bk">← all funds</span>
+  V.innerHTML=`<button type="button" class="back" id="bk">← All funds</button>
     <div class="fund-hd"><div><div class="mgr" style="font-family:var(--mono);font-size:11px;color:var(--faint);letter-spacing:.14em;text-transform:uppercase">${esc(d.manager)||""}</div>
       <h2>${esc(d.label)}</h2></div>
       <div style="text-align:right">
@@ -636,8 +452,10 @@ async function fundDetail(cik){
         const n=(d.moves[m]||[]).length; if(!n)return"";
         const ex=(d.moves[m][0]); return `<span class="mc"><span class="tag ${esc(m)}">${esc(m)}</span> ${n} · <span class="gold">${esc(ex.ticker||ex.issuer)}</span>${m==='NEW'||m==='EXIT'?' '+fmtUSD(ex.value):(ex.pct!=null?' '+signpct(ex.pct):'')}</span>`;
       }).join("")}</div>
-    <div class="panel"><div class="panel-h"><h3>Holdings</h3><span class="hint">${d.n_positions} POSITIONS · ${esc(d.report_date)}</span></div>
-    <div style="max-height:520px;overflow:auto"><table><thead><tr>
+    <div class="panel"><div class="panel-h"><h3>Holdings</h3>
+    <span class="hint">${Math.min(d.positions.length,40)} of ${esc(d.n_positions)} · ${esc(d.report_date)}</span>
+    <a href="/funds/${encodeURIComponent(cik)}">Portfolio &amp; SEC source</a></div>
+    <div class="position-list" tabindex="0"><table><thead><tr>
       <th class="l">Ticker</th><th class="l">Issuer</th><th>Weight</th><th></th><th>Value</th>
       ${val?'<th>P&L</th><th>Rec.</th>':''}</tr></thead><tbody>
       ${d.positions.slice(0,40).map(p=>`<tr>
@@ -651,7 +469,12 @@ async function fundDetail(cik){
       </tr>`).join("")}
     </tbody></table></div></div>
     ${convictionPanel(d.conviction)}`;
-  document.getElementById("bk").onclick=vFunds;
+  const back=document.getElementById("bk");
+  back.focus();
+  back.onclick=()=>{
+    loadView(vFunds);
+    [...V.querySelectorAll(".fcard")].find(button=>button.dataset.cik===cik)?.focus();
+  };
 }
 function recColor(r){if(r==null)return"var(--faint)";return Math.abs(r-1)<0.15?"var(--up)":Math.abs(r-1)<0.4?"var(--gold)":"var(--down)";}
 function convictionPanel(conv){
@@ -669,31 +492,120 @@ function convictionPanel(conv){
 }
 
 //---- Compare ----
-let SEL=[];
-async function vCompare(){
-  if(!SEL.length) SEL=FUNDS.slice(0,3).map(f=>f.cik);
-  V.innerHTML=`<p class="view-title">Overlap matrix across selected funds. Use it to spot common holdings and weight concentration.</p>
-    <div class="selectbar">${FUNDS.map(f=>`<span class="pick ${SEL.includes(f.cik)?'on':''}" data-cik="${esc(f.cik)}">${esc(f.label)}</span>`).join("")}</div>
-    <div class="panel"><div id="cmp"></div></div>`;
-  V.querySelectorAll(".pick").forEach(p=>p.onclick=()=>{
-    const c=p.dataset.cik; SEL=SEL.includes(c)?SEL.filter(x=>x!==c):[...SEL,c]; vCompare();});
-  if(SEL.length<2){document.getElementById("cmp").innerHTML=`<div class="empty">Select at least two funds.</div>`;return;}
-  const data=await api("/api/compare?ciks="+SEL.join(","));
-  const fs=data.funds;
-  document.getElementById("cmp").innerHTML=`<div style="overflow:auto"><table><thead><tr>
-    <th class="l">Issuer</th><th>Held by</th>${fs.map(f=>`<th>${esc(short(f.label))}</th>`).join("")}</tr></thead><tbody>
-    ${data.rows.map(r=>`<tr>
-      <td class="l"><span class="gold">${esc(r.ticker)||""}</span> <span style="font-family:var(--sans);color:var(--muted)">${esc(r.issuer)}</span></td>
-      <td class="num" style="text-align:center;color:${r.n_funds>1?'var(--gold)':'var(--faint)'}">${r.n_funds}/${fs.length}</td>
-      ${fs.map(f=>{const c=r.cells[f.cik];const w=c?c.weight:0;
-        return `<td><div class="heat" style="background:${w?`rgba(224,164,74,${(0.12+Math.min(w,0.4)/0.4*0.5).toFixed(2)})`:'transparent'}">${w?pct(w):'·'}</div></td>`;}).join("")}
-    </tr>`).join("")}</tbody></table></div>`;
+let selectedFunds=null;
+async function vCompare(revision){
+  const limit=12; // /api/compare caps fan-out at the first twelve identifiers.
+  if(selectedFunds===null) selectedFunds=FUNDS.slice(0,3).map(f=>f.cik);
+  const {bar,input}=researchBar("Portfolio overlap","Search managers");
+  const count=node("output","meta");
+  bar.insertBefore(count,input);
+  const picker=node("div","selectbar");
+  const expand=node("button","pick choose");
+  picker.append(expand);
+  let expanded=false;
+  expand.onclick=()=>{
+    expanded=!expanded;
+    input.value="";
+    search();
+  };
+  const status=node("p","fineprint");
+  status.setAttribute("role","status");
+  const wrapper=node("section","sheet matrix");
+  const tableRegion=node("div","matrix-scroll");
+  tableRegion.id="cmp";
+  tableRegion.tabIndex=0;
+  wrapper.append(tableRegion);
+  V.append(picker,status,wrapper);
+  let request=0;
+  const buttons=FUNDS.map(f=>{
+    const button=node("button","pick",f.label);
+    button.dataset.cik=f.cik;
+    button.onclick=()=>{
+      if(selectedFunds.includes(f.cik)) selectedFunds=selectedFunds.filter(cik=>cik!==f.cik);
+      else if(selectedFunds.length<limit) selectedFunds.push(f.cik);
+      update();
+    };
+    picker.append(button);
+    return {button,cik:f.cik,text:[f.label,f.manager].join(" ").toLowerCase()};
+  });
+  function search(){
+    const query=input.value.trim().toLowerCase();
+    expand.hidden=buttons.length<=selectedFunds.length;
+    expand.textContent=expanded||query ? "Close list" : "+ Add funds";
+    expand.setAttribute("aria-expanded",String(Boolean(expanded||query)));
+    for(const {button,text,cik} of buttons){
+      button.hidden=!selectedFunds.includes(cik) && !(query ? text.includes(query) : expanded);
+    }
+  }
+  input.oninput=search;
+
+  async function update(){
+    const current=++request;
+    const total=selectedFunds.length;
+    count.textContent=total+" / "+limit+" selected";
+    for(const {button,cik} of buttons){
+      const on=selectedFunds.includes(cik);
+      button.setAttribute("aria-pressed",String(on));
+      button.disabled=!on && total>=limit;
+    }
+    search();
+    tableRegion.replaceChildren();
+    wrapper.hidden=true;
+    if(total<2){
+      status.textContent="Select at least two funds to compare.";
+      return;
+    }
+    status.textContent="Loading holdings…";
+    try{
+      const data=await api("/api/compare?ciks="+selectedFunds.map(encodeURIComponent).join(","));
+      if(revision!==viewRevision || request!==current) return;
+      if(data.funds.length!==total) throw new Error("Missing portfolio");
+      const mixed=new Set(data.funds.map(f=>f.report_date)).size>1;
+      const note=mixed?"Reporting dates differ. Compare with care. ":"";
+      status.textContent=note+"Portfolio weights · "+data.rows.length+" largest combined positions, ranked by shared ownership. A dash means not held.";
+      status.classList.toggle("mixed",mixed);
+      const table=node("table");
+      const head=table.createTHead().insertRow();
+      head.append(node("th","l","Company"),node("th","","Held by"));
+      for(const fund of data.funds){
+        const label=node("th","",fund.label);
+        label.append(node("small","",fund.report_date));
+        head.append(label);
+      }
+      const body=table.createTBody();
+      for(const row of data.rows){
+        const line=body.insertRow();
+        const label=line.insertCell();
+        label.append(node("b","",row.ticker||row.cusip),node("small","",row.issuer));
+        line.insertCell().textContent=row.n_funds+" / "+total;
+        for(const fund of data.funds){
+          const holding=row.cells[fund.cik];
+          const value=node("span","heat",holding?pct(holding.weight):"—");
+          if(holding && Number.isFinite(holding.weight)){
+            value.style.setProperty("--intensity",Math.min(38,Math.max(0,holding.weight*100)+6)+"%");
+            value.title=fmtUSD(holding.value);
+          }
+          line.insertCell().append(value);
+        }
+      }
+      tableRegion.append(table);
+      wrapper.hidden=false;
+    } catch {
+      if(revision===viewRevision && request===current) status.textContent="Comparison unavailable for these funds. Change your selection to retry.";
+    }
+  }
+  await update();
 }
 
 //---- Data quality ----
-async function vQuality(){
-  V.innerHTML=`<p class="view-title">Current-quarter issues are separated from historical anomalies. Historical findings stay visible for audit without being presented as current signal failures.</p>
+async function vQuality(revision){
+  V.innerHTML=`<div class="section-bar"><h2>Data quality</h2><a href="/coverage">Coverage policy →</a></div>
     <div class="stats" id="qstats"></div>
+    <section class="sheet eligibility">
+      <div class="sheet-h"><h3>Signal eligibility</h3><span class="meta" id="qeligibility"></span></div>
+      <div id="qexcluded"></div>
+    </section>
+    <p class="fineprint">Current-quarter issues are separated from historical anomalies. Historical findings alone do not exclude a fund.</p>
     <div class="panel">
       <div class="panel-h"><h3>AUM discontinuities</h3><span class="hint" id="qhint">THRESHOLD 100X</span></div>
       <div id="qrows"></div>
@@ -703,13 +615,35 @@ async function vQuality(){
       <div id="qcands"></div>
     </div>`;
   const q=await api("/api/data-quality?threshold=100&limit=50");
+  if(revision!==viewRevision) return;
   const s=q.summary||{};
-  document.getElementById("qstats").innerHTML=[
-    ["Current status",esc((s.current_status||"unknown").toUpperCase())],
-    ["Current quarter",esc(s.current_quarter||"unknown")],
-    ["Current issues",s.current_review_items||0],
-    ["Historical anomalies",s.historical_review_items||0],
-  ].map(([l,v])=>`<div class="stat"><div class="l">${l}</div><div class="v">${v}</div></div>`).join("");
+  renderStats("qstats",[
+    ["Current status", (s.current_status||"unknown").toUpperCase()],
+    ["Current quarter",s.current_quarter],
+    ["Current issues",s.current_review_items],
+    ["Historical anomalies",s.historical_review_items],
+  ]);
+  const gate=q.quality_gate;
+  const decisions=gate?.funds;
+  const info=document.getElementById("qeligibility");
+  info.textContent="Eligibility data unavailable";
+  if(Array.isArray(decisions)){
+    const excluded=decisions.filter(f=>!f.signal_eligible);
+    info.textContent=(decisions.length-excluded.length)+" / "+decisions.length+" eligible";
+    const results=document.getElementById("qexcluded");
+    for(const f of excluded){
+      const line=node("div","excluded");
+      const name=node("a","",f.label);
+      name.href="/funds/"+encodeURIComponent(f.cik);
+      const reason=f.reasons.map(r=>Number.isFinite(r.quarters_behind)
+        ? r.quarters_behind+" quarter"+(r.quarters_behind===1?"":"s")+" behind"
+        : r.code.replaceAll("_"," ")).join(" · ");
+      line.append(name,node("span","pill",f.status), node("span","meta",reason),
+        node("span","meta","Last 13F: "+(f.latest_filing?.report_date||"—")));
+      results.append(line);
+    }
+    if(!excluded.length) results.append(node("p","no-data",decisions.length?"All tracked funds are eligible.":"No tracked funds."));
+  }
   const warnings=q.warnings||[];
   document.getElementById("qrows").innerHTML=warnings.length?warnings.map(w=>`
     <div class="qrow fade">
@@ -742,225 +676,7 @@ function toast(msg){
 }
 
 //=================== Confluence (13FLOW) screen ===================
-let CFL_WIN=90;
 const CFL_SAMPLE={"kpis":{"n_signals":6,"n_conviction":4,"n_csuite_clusters":2,"top_ticker":"ATLC","top_score":91.1,"insider_buy_usd":9369600.0,"window_days":90},"signals":[{"ticker":"ATLC","issuer_name":"Atlantic Union Holdings","score":91.1,"quadrant":"conviction","quadrant_label":"Conviction","verdict":"Conviction","rationale":"4 fund(s) accumulating while 3 insider(s) bought $6.5M open-market, incl. 2 C-suite (freshest buy 4d ago).","x":0.5714,"y":0.6,"breakdown":{"institutional":29.4,"insider":28.2,"dollars":16.4,"agreement":17.2,"penalty":-0.0},"institutional":{"funds_accumulating":4,"funds_trimming":0,"net_funds":4,"conviction_funds":2,"avg_weight_pct":4.1,"quarters_ago":0,"total_value_usd":612000000,"fund_labels":["Pershing Square","Baupost","Greenlight","Third Point"]},"insider":{"window_days":90,"n_buyers":3,"n_c_suite_buyers":2,"is_cluster":true,"recent_cluster_n":2,"days_since_last_buy":4,"max_stake_increase_pct":0.2308,"conviction_units":4.315,"buy_value_usd":6459000.0,"recency_weighted_buy_usd":5514714.34,"sell_value_usd":0,"net_value_usd":6459000.0,"buyers":[{"name":"J. Marlin","role":"Chief Executive Officer","is_c_suite":true,"value_usd":4200000.0,"stake_increase_pct":0.2273,"days_since_last_buy":4},{"name":"S. Devereux","role":"Chief Financial Officer","is_c_suite":true,"value_usd":1499400.0,"stake_increase_pct":0.2308,"days_since_last_buy":9},{"name":"R. Holt","role":"Director","is_c_suite":false,"value_usd":759600.0,"stake_increase_pct":0.0687,"days_since_last_buy":21}]}},{"ticker":"VRNS","issuer_name":"Veridian Networks","score":79.4,"quadrant":"conviction","quadrant_label":"Conviction","verdict":"Conviction","rationale":"2 fund(s) accumulating while 1 insider(s) bought $1.1M open-market, incl. 1 C-suite (freshest buy 3d ago).","x":0.4,"y":0.3333,"breakdown":{"institutional":24.6,"insider":22.8,"dollars":14.6,"agreement":17.4,"penalty":-0.0},"institutional":{"funds_accumulating":2,"funds_trimming":0,"net_funds":2,"conviction_funds":2,"avg_weight_pct":3.6,"quarters_ago":0,"total_value_usd":240000000,"fund_labels":["Lone Pine","Viking"]},"insider":{"window_days":90,"n_buyers":1,"n_c_suite_buyers":1,"is_cluster":false,"recent_cluster_n":1,"days_since_last_buy":3,"max_stake_increase_pct":0.3333,"conviction_units":2.079,"buy_value_usd":1120000.0,"recency_weighted_buy_usd":1044996.95,"sell_value_usd":0,"net_value_usd":1120000.0,"buyers":[{"name":"D. Acheson","role":"Chief Executive Officer","is_c_suite":true,"value_usd":1120000.0,"stake_increase_pct":0.3333,"days_since_last_buy":3}]}},{"ticker":"NVCR","issuer_name":"Novacor Therapeutics","score":76.7,"quadrant":"conviction","quadrant_label":"Conviction","verdict":"Conviction","rationale":"2 fund(s) accumulating while 2 insider(s) bought $1.5M open-market, incl. 1 C-suite (freshest buy 12d ago).","x":0.4,"y":0.5,"breakdown":{"institutional":23.5,"insider":22.8,"dollars":14.6,"agreement":15.8,"penalty":-0.0},"institutional":{"funds_accumulating":2,"funds_trimming":0,"net_funds":2,"conviction_funds":1,"avg_weight_pct":2.4,"quarters_ago":0,"total_value_usd":188000000,"fund_labels":["Berkshire","Appaloosa"]},"insider":{"window_days":90,"n_buyers":2,"n_c_suite_buyers":1,"is_cluster":true,"recent_cluster_n":1,"days_since_last_buy":12,"max_stake_increase_pct":0.25,"conviction_units":2.077,"buy_value_usd":1470600.0,"recency_weighted_buy_usd":988104.26,"sell_value_usd":0,"net_value_usd":1470600.0,"buyers":[{"name":"A. Brandt","role":"President & COO","is_c_suite":true,"value_usd":980400.0,"stake_increase_pct":0.25,"days_since_last_buy":12},{"name":"L. Sayed","role":"Director","is_c_suite":false,"value_usd":490200.0,"stake_increase_pct":0.028,"days_since_last_buy":30}]}},{"ticker":"RDFN","issuer_name":"Redfront Realty","score":55.0,"quadrant":"conviction","quadrant_label":"Conviction","verdict":"Conviction","rationale":"3 fund(s) accumulating while 1 insider(s) bought $320K open-market (freshest buy 61d ago).","x":0.4,"y":0.3333,"breakdown":{"institutional":25.9,"insider":6.0,"dollars":11.9,"agreement":11.2,"penalty":-0.0},"institutional":{"funds_accumulating":3,"funds_trimming":1,"net_funds":2,"conviction_funds":1,"avg_weight_pct":1.2,"quarters_ago":0,"total_value_usd":95000000,"fund_labels":["Scion","Tiger Global","Coatue"]},"insider":{"window_days":90,"n_buyers":1,"n_c_suite_buyers":0,"is_cluster":false,"recent_cluster_n":0,"days_since_last_buy":61,"max_stake_increase_pct":0.0465,"conviction_units":0.241,"buy_value_usd":320000.0,"recency_weighted_buy_usd":78172.8,"sell_value_usd":0,"net_value_usd":320000.0,"buyers":[{"name":"M. Osei","role":"Director","is_c_suite":false,"value_usd":320000.0,"stake_increase_pct":0.0465,"days_since_last_buy":61}]}},{"ticker":"CMPO","issuer_name":"Compass Optics","score":14.9,"quadrant":"institutional","quadrant_label":"Institutional bid","verdict":"Institutional bid","rationale":"1 fund(s) accumulating; no insider buying yet.","x":0.25,"y":0.0,"breakdown":{"institutional":14.9,"insider":0.0,"dollars":0.0,"agreement":0.0,"penalty":-0.0},"institutional":{"funds_accumulating":1,"funds_trimming":0,"net_funds":1,"conviction_funds":0,"avg_weight_pct":0.6,"quarters_ago":0,"total_value_usd":42000000,"fund_labels":["Altimeter"]},"insider":{"window_days":90,"n_buyers":0,"n_c_suite_buyers":0,"is_cluster":false,"recent_cluster_n":0,"days_since_last_buy":null,"max_stake_increase_pct":0.0,"conviction_units":0.0,"buy_value_usd":0,"recency_weighted_buy_usd":0.0,"sell_value_usd":0,"net_value_usd":0,"buyers":[]}},{"ticker":"PARA","issuer_name":"Parallax Media","score":0.0,"quadrant":"distribution","quadrant_label":"Distribution","verdict":"Distribution","rationale":"Funds trimming and insiders selling $2.4M — smart money exiting.","x":-0.5,"y":-0.3333,"breakdown":{"institutional":0.0,"insider":0.0,"dollars":0.0,"agreement":0.0,"penalty":-11.7},"institutional":{"funds_accumulating":0,"funds_trimming":3,"net_funds":-3,"conviction_funds":0,"avg_weight_pct":0.0,"quarters_ago":0,"total_value_usd":0.0,"fund_labels":[]},"insider":{"window_days":90,"n_buyers":0,"n_c_suite_buyers":0,"is_cluster":false,"recent_cluster_n":0,"days_since_last_buy":null,"max_stake_increase_pct":0.0,"conviction_units":0.0,"buy_value_usd":0,"recency_weighted_buy_usd":0.0,"sell_value_usd":2400000.0,"net_value_usd":-2400000.0,"buyers":[]}}]};
-
-const CFL_NS="http://www.w3.org/2000/svg";
-const cflEl=(t,a={})=>{const e=document.createElementNS(CFL_NS,t);for(const k in a)e.setAttribute(k,a[k]);return e;};
-function cflUsd(v){v=+v||0;if(v>=1e9)return "$"+(v/1e9).toFixed(1)+"B";if(v>=1e6)return "$"+(v/1e6).toFixed(1)+"M";if(v>=1e3)return "$"+Math.round(v/1e3)+"K";return "$"+Math.round(v);}
-function cflScoreColor(s){const t=Math.max(0,Math.min(1,s/100));const a=[34,58,46],b=[54,211,155];return `rgb(${a.map((c,i)=>Math.round(c+(b[i]-c)*t)).join(",")})`;}
-function cflTipEl(){let t=document.getElementById("cfltip");if(!t){t=document.createElement("div");t.className="cfl-tip";t.id="cfltip";document.body.appendChild(t);}return t;}
-function cflShowTip(e,html){const t=cflTipEl();t.innerHTML=html;t.style.opacity=1;t.style.left=(e.clientX+14)+"px";t.style.top=(e.clientY+14)+"px";}
-function cflHideTip(){const t=document.getElementById("cfltip");if(t)t.style.opacity=0;}
-
-function cflRenderKPIs(k){
-  document.getElementById("cfl-kpis").innerHTML=[
-    ["Confluence signals",k.n_signals,`${k.n_conviction} in the conviction zone`,false],
-    ["Top signal",esc(k.top_ticker||"—"),`score ${k.top_score!=null?k.top_score:"—"} / 100`,true],
-    ["C-suite clusters",k.n_csuite_clusters,"≥2 insiders incl. a C-level buyer",false],
-    ["Insider $ bought",cflUsd(k.insider_buy_usd),`open-market · last ${k.window_days}d`,false],
-  ].map(([lab,val,sub,isTk])=>`<div class="kpi"><div class="lab">${esc(lab)}</div>
-    <div class="val">${isTk?val:esc(val)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
-}
-
-function cflRenderQuad(signals){
-  const svg=document.getElementById("cfl-quad"); svg.innerHTML="";
-  const W=560,H=420,pad={l:42,r:24,t:24,b:40};
-  const x0=pad.l,x1=W-pad.r,y0=H-pad.b,y1=pad.t,cx=(x0+x1)/2,cy=(y0+y1)/2;
-  const X=v=>cx+(v*(x1-x0)/2),Y=v=>cy-(v*(y0-y1)/2);
-  svg.appendChild(cflEl("rect",{x:cx,y:y1,width:x1-cx,height:cy-y1,fill:"var(--accent-soft)",opacity:".6",rx:6}));
-  svg.appendChild(cflEl("line",{x1:x0,y1:cy,x2:x1,y2:cy,stroke:"var(--line)","stroke-width":1.2}));
-  svg.appendChild(cflEl("line",{x1:cx,y1:y1,x2:cx,y2:y0,stroke:"var(--line)","stroke-width":1.2}));
-  const qlabs=[["Conviction",x1-6,y1+16,"end","var(--accent-2)"],
-    ["Insider only",cx-8,y1+16,"end","#e0a534"],
-    ["Institutions only",x1-6,y0-8,"end","#19c187"],
-    ["Distribution",x0+2,y0-8,"start","var(--down)"]];
-  qlabs.forEach(([t,x,y,an,c])=>{const tx=cflEl("text",{x,y,"text-anchor":an,class:"quad-lab",fill:c,opacity:.8});tx.textContent=t;svg.appendChild(tx);});
-  const xa=cflEl("text",{x:x1,y:cy+18,"text-anchor":"end",class:"axis-lab"});xa.textContent="funds accumulating →";svg.appendChild(xa);
-  const ya=cflEl("text",{x:cx+6,y:y1-8,"text-anchor":"start",class:"axis-lab"});ya.textContent="↑ insiders buying";svg.appendChild(ya);
-  // The map is a qualitative overview — plot the strongest signals only; the table below lists all.
-  const CAP=60;
-  const plotted=signals.slice().sort((a,b)=>b.score-a.score).slice(0,CAP);
-  const maxV=Math.max(1,...plotted.map(s=>s.insider.buy_value_usd));
-  const r=v=>6+Math.sqrt((v||0)/maxV)*20;
-  const clampX=v=>Math.max(x0+5,Math.min(x1-5,v)),clampY=v=>Math.max(y1+5,Math.min(y0-5,v));
-  const seen={};
-  plotted.slice().sort((a,b)=>a.score-b.score).forEach((s,i)=>{
-    const key=s.x.toFixed(2)+","+s.y.toFixed(2);
-    const n=(seen[key]=(seen[key]||0)+1)-1;
-    // golden-angle phyllotaxis: co-located points spread into a small bounded cluster
-    // instead of a runaway diagonal that escapes the chart.
-    const ang=n*2.39996,off=n?5+2.4*Math.sqrt(n):0,rad=r(s.insider.buy_value_usd);
-    const px=clampX(X(s.x)+Math.cos(ang)*off),py=clampY(Y(s.y)+Math.sin(ang)*off);
-    const g=cflEl("g",{class:"bub"});g.style.animation=`fadeup .5s ${Math.min(i,40)*30}ms both`;
-    g.appendChild(cflEl("circle",{cx:px,cy:py,r:rad,fill:cflScoreColor(s.score),stroke:"var(--bg)","stroke-width":2,opacity:s.score<5?.5:.92}));
-    if(rad>14){const t=cflEl("text",{x:px,y:py+3.6,class:"bub-lab"});t.textContent=s.ticker;g.appendChild(t);}
-    g.addEventListener("mousemove",e=>cflShowTip(e,`<b>${esc(s.ticker)}</b> · score ${s.score}<br>${esc(s.quadrant_label)} · ${cflUsd(s.insider.buy_value_usd)} insider buys<br>${s.institutional.funds_accumulating} fund(s) in`));
-    g.addEventListener("mouseleave",cflHideTip);
-    svg.appendChild(g);
-  });
-  if(signals.length>CAP){
-    const note=cflEl("text",{x:x0,y:y1+14,class:"axis-lab",fill:"var(--faint)"});
-    note.textContent=`top ${CAP} of ${signals.length} — full list below`;
-    svg.appendChild(note);
-  }
-}
-
-const CFL_ICON_INST='<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#19c187" stroke-width="2"><path d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-6h6v6"/></svg>';
-const CFL_ICON_INS='<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#e0a534" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>';
-
-function cflGauge(score){
-  const R=26,C=2*Math.PI*R,off=C*(1-Math.max(0,Math.min(100,score))/100);
-  return `<svg width="62" height="62" viewBox="0 0 62 62" style="margin-bottom:2px">
-    <circle cx="31" cy="31" r="${R}" fill="none" stroke="var(--line-soft)" stroke-width="6"/>
-    <circle class="gauge-arc" cx="31" cy="31" r="${R}" fill="none" stroke="${cflScoreColor(Math.max(40,score))}"
-      stroke-width="6" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C}"
-      data-off="${off}" transform="rotate(-90 31 31)" style="transition:stroke-dashoffset 1.1s cubic-bezier(.2,.7,.2,1)"/>
-  </svg>`;
-}
-
-let _cflSignals=[], _cflShown=0;
-const CFL_PAGE=50;
-
-function cflSigCard(s,i){
-  const ins=s.insider,inst=s.institutional;
-  const fundChips=inst.fund_labels.map(f=>`<span class="cchip fund">${esc(f)}</span>`).join("")
-    || `<span class="cchip">${inst.funds_accumulating?inst.funds_accumulating+" fund(s)":"no funds in"}</span>`;
-  const buyerChips=ins.buyers.length
-    ? ins.buyers.map(b=>{const stk=b.stake_increase_pct>0?` · <span class="stk">+${Math.round(b.stake_increase_pct*100)}%</span>`:"";
-        return `<span class="cchip ${b.is_c_suite?"cs":""}">${esc(b.role)} · ${cflUsd(b.value_usd)}${stk}</span>`;}).join("")
-    : `<span class="cchip">no insider buys</span>`;
-  const freshTag=(ins.days_since_last_buy!=null)
-    ? `<span class="fresh">⚡ ${ins.days_since_last_buy}d ago${ins.recent_cluster_n>1?" · "+ins.recent_cluster_n+" in 14d":""}</span>`:"";
-  const bd=s.breakdown||{};
-  const posSum=(bd.institutional||0)+(bd.insider||0)+(bd.dollars||0)+(bd.agreement||0);
-  const seg=v=>posSum>0?(100*(v||0)/posSum)+"%":"0%";
-  const bdBar=`<div class="bd">
-      <i class="bd-inst" style="width:${seg(bd.institutional)}"></i><i class="bd-ins" style="width:${seg(bd.insider)}"></i>
-      <i class="bd-dol" style="width:${seg(bd.dollars)}"></i><i class="bd-agr" style="width:${seg(bd.agreement)}"></i></div>
-    <div class="bd-leg">
-      <span><b class="bd-inst"></b>Institutions ${(bd.institutional||0).toFixed(0)}</span>
-      <span><b class="bd-ins"></b>Insiders ${(bd.insider||0).toFixed(0)}</span>
-      <span><b class="bd-dol"></b>Dollars ${(bd.dollars||0).toFixed(0)}</span>
-      <span><b class="bd-agr"></b>Agreement ${(bd.agreement||0).toFixed(0)}</span>
-      ${bd.penalty<0?`<span class="pen">Penalty ${bd.penalty.toFixed(0)}</span>`:""}</div>`;
-  const totFund=Math.max(1,inst.funds_accumulating+inst.funds_trimming);
-  const card=document.createElement("div");
-  card.className="sig";card.style.animationDelay=(Math.min(i,12)*45)+"ms";
-  card.innerHTML=`
-    <div class="rank"><span class="ctk">${esc(s.ticker)}</span><span class="n">#${i+1}</span></div>
-    <div class="body">
-      <div class="top">
-        <span class="cnm">${esc(s.issuer_name||s.ticker)}</span>
-        <span class="qchip q-${esc(s.quadrant)}">${esc(s.quadrant_label)}</span>
-      </div>
-      <div class="rat">${esc(s.rationale)}</div>
-      ${bdBar}
-      <div class="rails">
-        <div class="crail">
-          <div class="rh">${CFL_ICON_INST}13F · Institutions</div>
-          <div class="big">${inst.funds_accumulating}<small> fund(s) accumulating</small></div>
-          <div class="accbar" title="${inst.funds_accumulating} adding / ${inst.funds_trimming} trimming">
-            <div class="add" style="width:${100*inst.funds_accumulating/totFund}%"></div>
-            <div class="trim" style="width:${100*inst.funds_trimming/totFund}%"></div>
-          </div>
-          <div class="cchips">${fundChips}</div>
-        </div>
-        <div class="crail">
-          <div class="rh">${CFL_ICON_INS}Form 4 · Insiders ${freshTag}</div>
-          <div class="big">${cflUsd(ins.buy_value_usd)}<small> · ${ins.n_buyers} buyer(s)${ins.is_cluster?" · cluster":""}</small></div>
-          <div class="cchips">${buyerChips}</div>
-        </div>
-      </div>
-    </div>
-    <div class="gauge-cell">${cflGauge(s.score)}
-      <span class="scoren" style="color:${cflScoreColor(Math.max(40,s.score))}">${s.score}</span>
-      <span class="scorel">Confluence</span>
-    </div>`;
-  return card;
-}
-
-function cflRenderMore(){
-  const wrap=document.getElementById("cfl-signals"),btn=document.getElementById("cfl-more");
-  const end=Math.min(_cflShown+CFL_PAGE,_cflSignals.length);
-  for(let i=_cflShown;i<end;i++) wrap.appendChild(cflSigCard(_cflSignals[i],i));
-  _cflShown=end;
-  const left=_cflSignals.length-_cflShown;
-  document.getElementById("cfl-rankhint").textContent=`showing ${_cflShown} of ${_cflSignals.length} · sorted by confluence score`;
-  if(btn){ btn.style.display=left>0?"block":"none"; btn.textContent=`Show ${Math.min(CFL_PAGE,left)} more (${left} left)`; }
-  requestAnimationFrame(()=>wrap.querySelectorAll(".gauge-arc").forEach(a=>{a.style.strokeDashoffset=a.dataset.off;}));
-}
-
-function cflRenderSignals(signals){
-  const wrap=document.getElementById("cfl-signals");wrap.innerHTML="";
-  _cflSignals=signals;_cflShown=0;
-  let btn=document.getElementById("cfl-more");
-  if(!btn){
-    btn=document.createElement("button");btn.id="cfl-more";
-    btn.style.cssText="margin:16px auto 4px;display:block;padding:10px 22px;font-family:var(--sans);font-weight:600;font-size:13px;color:var(--text);background:var(--panel-2);border:1px solid var(--line);border-radius:999px;cursor:pointer";
-    btn.onclick=cflRenderMore;
-    wrap.parentNode.appendChild(btn);
-  }
-  cflRenderMore();
-}
-
-async function cflLoad(){
-  let data;
-  try{
-    data=await api("/api/signals/confluence?window="+CFL_WIN);
-  }catch(e){
-    const meth=document.getElementById("cfl-methodology");
-    if(meth) meth.textContent="Confluence live data unavailable; no demo fallback was used.";
-    const k=document.getElementById("cfl-kpis"); if(k) k.innerHTML="";
-    const q=document.getElementById("cfl-quad"); if(q) q.innerHTML="";
-    const s=document.getElementById("cfl-signals");
-    if(s) s.innerHTML=`<div class="panel" style="padding:18px"><div class="panel-h"><h3>Confluence unavailable</h3><span class="hint">no sample fallback</span></div><p style="color:var(--muted);line-height:1.6">${esc(e.message||e)}</p></div>`;
-    return;
-  }
-  const meth=document.getElementById("cfl-methodology");
-  if(meth&&data.metadata){
-    const universe=data.metadata.effective_universe||"Confluence universe metadata unavailable.";
-    meth.innerHTML=`<b>Methodology:</b> ${esc(data.metadata.score_interpretation||"Ordinal exploratory ranking.")}<br>${esc(universe)}`;
-  }
-  cflRenderKPIs(data.kpis); cflRenderQuad(data.signals); cflRenderSignals(data.signals);
-}
-
-async function vConfluence(){
-  cflHideTip();
-  V.innerHTML=`<div class="cfl">
-    <p class="view-title">Where 13F superinvestors are accumulating and insiders are buying open-market, ranked by a transparent confluence score.</p>
-    <p class="view-title" id="cfl-methodology">Methodology loading…</p>
-    <div class="pillrow" id="cfl-pills">
-      <button class="pill" data-w="30">30D</button>
-      <button class="pill on" data-w="90">90D</button>
-      <button class="pill" data-w="180">180D</button>
-    </div>
-    <div class="kpis" id="cfl-kpis"></div>
-    <div class="quad-card">
-      <div class="section-h"><h3>Confluence map</h3><span class="hint">institutional accumulation × insider buying · bubble = insider $ · color = score</span></div>
-      <div class="quad-wrap">
-        <svg id="cfl-quad" viewBox="0 0 560 420" aria-label="Confluence quadrant scatter"></svg>
-        <div class="legend">
-          <h4>How to read it</h4>
-          <div class="lrow"><span class="sw" style="background:var(--accent-2)"></span>Top-right = both sides buying</div>
-          <div class="lrow"><span class="sw" style="background:#19c187"></span>Funds in, insiders quiet</div>
-          <div class="lrow"><span class="sw" style="background:#e0a534"></span>Insiders in, funds quiet</div>
-          <div class="lrow"><span class="sw" style="background:var(--down)"></span>Both exiting</div>
-          <div class="note">Open-market Form 4 buys only (P/S). A purchase that materially grows an insider's stake, is recent, or clusters with other buyers counts for more.</div>
-        </div>
-      </div>
-    </div>
-    <div class="section-h"><h3>Ranked signals</h3><span class="hint" id="cfl-rankhint"></span></div>
-    <div class="signals" id="cfl-signals"></div>
-    <p class="muted" style="margin-top:22px;font-size:12px;color:var(--faint);line-height:1.6">A screen, not advice — it weights two public, high-quality signals (13F filings and Form 4 insider transactions) and ranks where they coincide.</p>
-  </div>`;
-  document.getElementById("cfl-pills").addEventListener("click",e=>{
-    const b=e.target.closest(".pill"); if(!b)return;
-    document.querySelectorAll("#cfl-pills .pill").forEach(p=>p.classList.toggle("on",p===b));
-    CFL_WIN=+b.dataset.w; cflLoad();
-  });
-  await cflLoad();
-}
 
 //=================== explicit demo data (?demo=1 only) ===================
 function sampleFor(path){

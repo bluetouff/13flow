@@ -44,7 +44,7 @@ from typing import Optional
 import functools
 import secrets
 from flask import (
-    Flask, Response, abort, jsonify, make_response, redirect, request, send_from_directory,
+    Flask, Response, abort, jsonify, make_response, redirect, render_template, request, send_from_directory,
     session, url_for,
 )
 from werkzeug.exceptions import HTTPException
@@ -652,7 +652,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     if admin_session_secret:
         app.secret_key = admin_session_secret
     admin_login_failures: dict[str, list[int]] = {}
-    public_payload_cache: dict[str, tuple[float, dict]] = {}
+    public_payload_cache: dict[str, tuple[float, dict | list]] = {}
     sandbox_rate: dict[str, dict[str, int]] = {}
 
     def _cached_public_payload(name: str, factory):
@@ -1600,6 +1600,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     # ---- fund cards -----------------------------------------------------
     @app.get("/api/funds")
     def funds():
+        return jsonify(_fund_directory())
+
+    def _fund_directory() -> list[dict]:
         s = store()
         try:
             active = _public_active_ciks(s)
@@ -1618,7 +1621,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "n_positions": latest["n_positions"] if latest else None,
                     "aum_series": [{"q": x["report_date"], "aum": x["total_value"]} for x in series],
                 })
-            return jsonify(out)
+            return out
         finally:
             s.close()
 
@@ -6402,7 +6405,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 .request-form textarea{min-height:76px;resize:vertical}
 .request-actions{display:flex;gap:8px;flex-wrap:wrap}
 .request-button{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font-weight:800;padding:10px 12px;min-height:42px;cursor:pointer}
-.request-button.primary{background:var(--accent);border-color:var(--accent);color:#06140f}
+.request-button.primary{background:var(--hot);color:#171a22}
 .request-status{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);color:var(--muted);padding:10px 12px;font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
 .request-output{white-space:pre-wrap;overflow:auto;max-height:520px;border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);padding:12px;font-family:var(--mono);font-size:12px;color:var(--muted)}
 @media(max-width:900px){.request-grid{grid-template-columns:1fr}}
@@ -7182,6 +7185,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             html = fh.read()
         if os.path.abspath(path) == os.path.abspath(dash):
             html = _inject_dashboard_live_status(html)
+            html = html.replace("<!--13flow-navigation-->", _navigation("/app", "en"))
         html = html.replace("<script>", f'<script nonce="{nonce}">')
         resp = Response(html, mimetype="text/html; charset=utf-8")
         resp.headers["Content-Security-Policy"] = (
@@ -7254,15 +7258,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return {"en": "/", "fr": "/fr"}
         return {"en": clean, "fr": I18N_EN_TO_FR.get(clean, clean)}
 
-    def _language_switcher(path: str | None, lang: str) -> str:
+    def _navigation(path: str, lang: str) -> str:
         paths = _i18n_paths(path)
-        current = lang if lang in I18N_LANGUAGES else "en"
-        return (
-            '<div class="langlinks" aria-label="Language switcher">'
-            f'<a class="{("active" if current == "en" else "")}" href="{html_escape(paths["en"], quote=True)}" hreflang="en">EN</a>'
-            f'<a class="{("active" if current == "fr" else "")}" href="{html_escape(paths["fr"], quote=True)}" hreflang="fr">FR</a>'
-            '</div>'
-        )
+        return render_template("navigation.html", page=paths["en"], paths=paths, lang=lang,
+                               local_path=lambda href: I18N_EN_TO_FR.get(href, href) if lang == "fr" else href)
 
     def _alternate_link_tags(path: str | None) -> str:
         paths = _i18n_paths(path)
@@ -7276,7 +7275,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         nonce = secrets.token_urlsafe(16)
         page_path = canonical_path or request.path
         lang = lang if lang in I18N_LANGUAGES else "en"
-        language_switcher = _language_switcher(page_path, lang)
+        nav = _navigation(page_path, lang)
         alternates = _alternate_link_tags(page_path)
         def local_path(path: str) -> str:
             if lang == "fr":
@@ -7285,23 +7284,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 return I18N_FR_TO_EN.get(path, path[3:] or "/")
             return path
 
-        def nav_label(en: str, fr: str) -> str:
-            return fr if lang == "fr" else en
-
-        nav = (
-            f'<nav class="topnav"><a class="brand" href="{html_escape(local_path("/"), quote=True)}"><svg width="34" height="34" viewBox="0 0 64 64" fill="none" aria-hidden="true">'
-            '<path d="M7 15 C 22 15, 22 32, 37 32" stroke="#19c187" stroke-width="7.5" stroke-linecap="round"/>'
-            '<path d="M7 49 C 22 49, 22 32, 37 32" stroke="#e0a534" stroke-width="7.5" stroke-linecap="round"/>'
-            '<path d="M34 32 L 57 32" stroke="#19c187" stroke-width="8.5" stroke-linecap="round"/>'
-            '<circle cx="35" cy="32" r="6.4" fill="#0c1611"/><circle cx="35" cy="32" r="2.7" fill="#fff"/></svg>'
-            '<span class="wm">13<span>FL</span><b>OW</b></span></a>'
-            '<div class="navlinks"><a class="primary" href="/app">Cockpit</a>'
-            f'<a href="/signals">{html_escape(nav_label("Signals", "Signaux"))}</a>'
-            f'<a href="/funds">{html_escape(nav_label("Funds", "Fonds"))}</a>'
-            f'<a href="/stocks">{html_escape(nav_label("Stocks", "Titres"))}</a>'
-            f'<a href="{html_escape(local_path("/agents"), quote=True)}">Agents</a>'
-            f'<a href="{html_escape(local_path("/developers"), quote=True)}">API</a></div>{language_switcher}</nav>'
-        )
         def _foot_icon(path: str) -> str:
             return (
                 '<svg class="foot-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
@@ -7327,7 +7309,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         icon_doc = _foot_icon('<path d="M5 4h10l4 4v12H5z"/><path d="M15 4v4h4"/><path d="M8 12h8M8 16h6"/>')
         icon_legal = _foot_icon('<path d="M12 3v18"/><path d="M5 7h14"/><path d="M7 7l-3 6h6z"/><path d="M17 7l-3 6h6z"/><path d="M8 21h8"/>')
         if lang == "fr":
-            footer_intro = "Surfaces de recherche 13F et Form 4 issues de SEC EDGAR pour builders agents, research ops et workflows sourcés."
+            footer_intro = "Portefeuilles institutionnels et transactions d’initiés, d’après les déclarations publiques déposées auprès de la SEC."
             product_title = "Produit"
             trust_title = "Confiance"
             project_title = "Projet"
@@ -7351,7 +7333,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "legal": "Mentions légales",
             }
         else:
-            footer_intro = "SEC EDGAR-derived 13F and Form 4 research surfaces for agent builders, research ops and source-linked filing workflows."
+            footer_intro = "SEC EDGAR-derived 13F and Form 4 research surfaces for tracking portfolios and insider activity."
             product_title = "Product"
             trust_title = "Trust"
             project_title = "Project"
@@ -7401,20 +7383,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
         html = f"""<!doctype html>
 <html lang="{html_escape(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html_escape(title)} · 13FLOW</title>{alternates}<link href="/assets/fonts/13flow-fonts.css" rel="stylesheet">
-<style>
-:root{{--bg:#0c1611;--panel:#13241c;--panel-2:#16291f;--panel-3:#101f18;--line:#1f3329;--line-soft:#182a20;--text:#eaf5ef;--muted:#a9c4b7;--faint:#6f897d;--accent:#19c187;--amber:#e0a534;--danger:#ef6a52;--sans:'Hanken Grotesk',system-ui,sans-serif;--display:'Bricolage Grotesque',system-ui,sans-serif;--mono:'Geist Mono',ui-monospace,monospace}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);line-height:1.55;letter-spacing:0;background-image:linear-gradient(180deg,rgba(255,255,255,.025),transparent 420px)}}a{{color:var(--accent);text-decoration:none}}
-.wrap{{max-width:1180px;margin:0 auto;padding:22px 24px 0}}.topnav{{position:sticky;top:0;z-index:10;display:flex;gap:18px;align-items:center;margin:0 -24px 34px;padding:14px 24px;border-bottom:1px solid var(--line);background:rgba(12,22,17,.92);backdrop-filter:blur(14px)}}.navlinks{{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-left:auto}}.navlinks a{{color:var(--muted);font-weight:650;font-size:13px;padding:7px 10px;border-radius:8px}}.navlinks a:hover{{color:var(--text);background:var(--panel-2)}}.navlinks a.primary{{color:#06140f;background:var(--accent)}}.langlinks{{display:flex;gap:4px;align-items:center;border:1px solid var(--line);border-radius:999px;padding:3px;background:rgba(255,255,255,.025)}}.langlinks a{{font-family:var(--mono);font-size:10px;color:var(--muted);border-radius:999px;padding:5px 7px;line-height:1}}.langlinks a.active{{background:var(--text);color:#07130e;font-weight:800}}.brand{{font-family:var(--display);font-size:24px;font-weight:800;color:var(--text);margin-right:auto;letter-spacing:0}}.brand span{{color:var(--accent)}}.brand b{{color:var(--amber)}}h1{{font-family:var(--display);font-size:44px;line-height:1.02;margin:0 0 10px;letter-spacing:0}}h2,h3{{font-family:var(--display);letter-spacing:0}}.lede{{color:var(--muted);max-width:780px;margin:0 0 24px;font-size:16px}}.hero{{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,.65fr);gap:18px;align-items:stretch;margin-bottom:18px}}.hero .panel{{min-height:100%}}.kicker{{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:12px}}.actions{{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}}.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}}.card,.panel{{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px}}.card{{display:block;color:var(--text)}}.card:hover{{border-color:var(--accent);background:var(--panel-2)}}.card h2,.card h3{{margin:0 0 6px}}.card p,.panel p,.panel li{{color:var(--muted)}}.card a,.panel a,code{{overflow-wrap:anywhere}}.panel,.meta{{overflow-wrap:anywhere;word-break:break-word}}.meta,.num{{font-family:var(--mono)}}.meta{{font-size:12px;color:var(--faint)}}.num{{font-size:13px}}pre{{white-space:pre-wrap;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto}}code{{font-family:var(--mono)}}table{{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}}th,td{{padding:11px 13px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}}th:first-child,td:first-child{{text-align:left}}th{{font-family:var(--mono);font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.08em}}td{{font-size:14px}}.pill{{display:inline-block;max-width:100%;border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-family:var(--mono);font-size:11px;color:var(--muted);margin:2px 5px 2px 0;overflow-wrap:anywhere;word-break:break-word;white-space:normal}}a.pill,.pill.cta{{color:#06140f;background:var(--accent);border-color:var(--accent);font-weight:700}}.sec{{font-family:var(--mono);font-size:11px}}.status-strip{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:18px}}.status-strip div{{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);padding:12px}}.home-hero{{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(360px,.95fr);gap:26px;align-items:center;margin:8px 0 20px;min-height:520px}}.home-copy{{padding:20px 0 28px}}.home-eyebrow{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}}.home-eyebrow span{{font-family:var(--mono);font-size:11px;color:var(--muted);border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:6px 9px}}.home-copy h1,.home-title{{font-family:var(--display);font-size:72px;line-height:.92;margin:0 0 18px;letter-spacing:0;max-width:760px;overflow-wrap:anywhere}}.home-title .mark{{color:var(--accent)}}.home-lede{{font-size:20px;line-height:1.48;color:var(--muted);max-width:660px;margin:0}}.home-proof{{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:26px;max-width:720px}}.proof-item{{border-top:1px solid var(--line);padding-top:11px}}.proof-item b{{display:block;font-family:var(--mono);font-size:22px;line-height:1.1;color:var(--text)}}.proof-item span{{display:block;font-size:12px;color:var(--faint);margin-top:4px}}.home-actions{{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}}.home-actions .button{{display:inline-flex;align-items:center;justify-content:center;min-height:40px;border-radius:8px;padding:10px 14px;font-weight:800;color:#06140f;background:var(--accent);border:1px solid var(--accent)}}.home-actions .button.secondary{{background:transparent;color:var(--text);border-color:var(--line)}}.home-actions .button.secondary:hover{{border-color:var(--accent);color:var(--accent)}}.cockpit-shot{{border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,var(--panel),var(--panel-3));box-shadow:0 28px 70px -34px rgba(0,0,0,.85);overflow:hidden}}.shot-top{{display:flex;justify-content:space-between;gap:12px;align-items:center;border-bottom:1px solid var(--line);padding:14px 16px}}.shot-title{{font-family:var(--display);font-weight:800;font-size:17px}}.shot-live{{font-family:var(--mono);font-size:10px;color:var(--accent);border:1px solid rgba(25,193,135,.32);border-radius:8px;padding:5px 8px;background:rgba(25,193,135,.08)}}.shot-grid{{display:grid;grid-template-columns:1.1fr .9fr;gap:1px;background:var(--line)}}.quadrant{{background:var(--panel);padding:18px;min-height:284px;position:relative}}.axis{{position:absolute;font-family:var(--mono);font-size:10px;color:var(--faint)}}.axis.x{{bottom:12px;left:18px;right:18px;display:flex;justify-content:space-between}}.axis.y{{top:18px;right:16px}}.bubble{{position:absolute;width:54px;height:54px;border-radius:50%;display:grid;place-items:center;font-family:var(--mono);font-size:11px;font-weight:800;color:#06140f;background:var(--accent);box-shadow:0 0 0 8px rgba(25,193,135,.08)}}.bubble.b2{{width:42px;height:42px;left:54%;top:24%;background:var(--amber)}}.bubble.b1{{left:66%;top:44%}}.bubble.b3{{width:36px;height:36px;left:31%;top:54%;background:#7fb89d;color:#081310}}.watchlist{{background:var(--panel);padding:16px}}.watch-row{{display:grid;grid-template-columns:52px 1fr auto;gap:10px;align-items:center;border-bottom:1px solid var(--line-soft);padding:10px 0}}.watch-row:last-child{{border-bottom:0}}.watch-row b{{font-family:var(--mono);font-size:12px;color:var(--accent)}}.watch-row span{{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}.watch-row i{{font-family:var(--mono);font-style:normal;font-size:11px;color:var(--faint)}}.trust-band{{display:grid;grid-template-columns:1.1fr repeat(3,.8fr);gap:10px;margin:18px 0 26px}}.trust-band div{{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:14px}}.trust-band b{{display:block;font-family:var(--mono);font-size:13px;color:var(--text)}}.trust-band span{{display:block;color:var(--muted);font-size:12px;margin-top:5px}}.section-head{{display:flex;justify-content:space-between;gap:18px;align-items:end;margin:34px 0 14px}}.section-head h2{{font-size:28px;line-height:1.05;margin:0}}.section-head p{{margin:0;color:var(--muted);max-width:520px}}.journey{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}}.journey .step{{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:18px;display:block;color:var(--text)}}.journey .step:hover{{border-color:var(--accent);background:var(--panel-2)}}.step .n{{font-family:var(--mono);font-size:11px;color:var(--accent);margin-bottom:10px}}.step h3{{font-size:19px;margin:0 0 8px}}.step p{{margin:0;color:var(--muted)}}.boundary{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}}.boundary .panel h3{{margin-top:0}}.boundary ul{{padding-left:18px;margin:0}}.doc-hero{{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(300px,.9fr);gap:18px;align-items:stretch;margin:8px 0 18px}}.doc-hero>*,.doc-copy,.doc-panel,.doc-section,.doc-card,.runstep{{min-width:0}}.doc-copy{{padding:18px 0}}.doc-copy h1{{font-size:58px;line-height:.96;margin-bottom:14px;overflow-wrap:anywhere}}.doc-lede{{font-size:19px;line-height:1.5;color:var(--muted);max-width:720px;margin:0}}.doc-panel{{border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,var(--panel),var(--panel-3));padding:18px;box-shadow:0 24px 58px -36px rgba(0,0,0,.75);overflow-wrap:anywhere}}.doc-panel h3{{margin:0 0 12px;font-size:18px}}.doc-metrics{{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:18px 0 24px}}.doc-metric{{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:14px;min-width:0}}.doc-metric b{{display:block;font-family:var(--mono);font-size:21px;color:var(--text);line-height:1.1;overflow-wrap:anywhere}}.doc-metric span{{display:block;color:var(--faint);font-size:12px;margin-top:6px}}.doc-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}}.doc-card{{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:18px;display:block;color:var(--text)}}.doc-card:hover{{border-color:var(--accent);background:var(--panel-2)}}.doc-card h3{{margin:0 0 8px;font-size:19px}}.doc-card p{{margin:0;color:var(--muted)}}.doc-section{{margin-top:18px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:20px;overflow-wrap:anywhere}}.doc-section h2{{font-size:24px;margin:0 0 10px}}.doc-section p{{color:var(--muted)}}.doc-section ul{{margin:10px 0 0;padding-left:19px}}.doc-section li{{margin:7px 0}}.runbook{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}}.runstep{{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);padding:14px}}.runstep b{{display:block;font-family:var(--mono);font-size:11px;color:var(--accent);margin-bottom:8px}}.runstep span{{display:block;color:var(--muted);font-size:13px}}.callout{{border-left:3px solid var(--accent);background:var(--panel-2);border-radius:8px;padding:14px 16px;color:var(--muted)}}.callout strong{{color:var(--text)}}.split{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}}.mini-list{{display:grid;gap:8px;margin-top:12px}}.mini-list div{{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);padding:11px 12px;color:var(--muted)}}.mini-list b{{color:var(--text)}}.site-footer{{margin-top:46px;border-top:1px solid var(--line);padding:28px 0 34px;color:var(--muted)}}.foot-grid{{display:grid;grid-template-columns:1.4fr repeat(3,1fr);gap:26px}}.site-footer h4{{font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:0 0 10px}}.site-footer p{{margin:0;color:var(--muted);font-size:13px;line-height:1.55;max-width:38ch}}.site-footer a{{display:block;color:var(--text);font-weight:600;font-size:13px;margin:7px 0}}.site-footer a:hover{{color:var(--accent)}}.fine{{border-top:1px solid var(--line-soft);margin-top:24px;padding-top:16px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;color:var(--faint)}}@media(max-width:980px){{.home-hero,.doc-hero{{grid-template-columns:minmax(0,1fr);min-height:0}}.trust-band,.doc-metrics{{grid-template-columns:1fr 1fr}}.journey,.doc-grid{{grid-template-columns:1fr}}.boundary,.split{{grid-template-columns:1fr}}.runbook{{grid-template-columns:1fr 1fr}}}}@media(max-width:860px){{.hero{{grid-template-columns:1fr}}.status-strip{{grid-template-columns:1fr}}.home-proof{{grid-template-columns:1fr 1fr}}.shot-grid{{grid-template-columns:1fr}}.quadrant{{min-height:240px}}}}@media(max-width:760px){{.wrap{{padding:0 16px}}.topnav{{position:relative;display:block;margin:0 -16px 22px;padding:12px 16px}}.brand{{display:block;margin:0 0 10px}}.navlinks{{margin-left:0;display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding-bottom:4px}}.langlinks{{display:inline-flex;margin-top:8px}}.navlinks a{{white-space:nowrap;flex:0 0 auto}}.foot-grid{{grid-template-columns:1fr}}h1{{font-size:34px}}.home-copy{{padding:4px 0 20px}}.home-copy h1,.home-title,.doc-copy h1{{font-size:48px}}.home-lede,.doc-lede{{font-size:17px;line-height:1.42}}.home-proof{{grid-template-columns:1fr 1fr;margin-top:20px}}.trust-band,.doc-metrics{{grid-template-columns:1fr}}.home-actions{{margin-top:20px}}.home-actions .button{{flex:1 1 155px}}.cockpit-shot{{margin-top:4px}}.runbook{{grid-template-columns:1fr}}table{{display:block;overflow-x:auto}}}}
-.topnav{{box-shadow:0 16px 44px -34px rgba(0,0,0,.9)}}.brand{{font-size:26px}}.home-hero{{grid-template-columns:minmax(0,1fr) minmax(390px,.92fr);gap:30px;align-items:stretch;min-height:560px;margin-top:4px}}.home-copy{{display:flex;flex-direction:column;justify-content:center;border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.008));padding:34px}}.home-copy h1{{font-size:78px;line-height:.9}}.home-lede{{max-width:710px;color:#c3d4cc}}.proof-item b{{font-size:20px;white-space:nowrap}}.home-actions .button{{box-shadow:0 14px 34px -24px rgba(25,193,135,.75)}}.home-actions .button.secondary{{box-shadow:none;background:rgba(255,255,255,.025)}}.cockpit-shot{{height:100%;display:flex;flex-direction:column}}.shot-grid{{flex:1}}.quadrant{{min-height:330px}}.watch-row{{grid-template-columns:74px minmax(0,1fr) auto;align-items:start}}.watch-row span{{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.25}}.trust-band div:first-child{{background:linear-gradient(180deg,rgba(25,193,135,.11),var(--panel));border-color:rgba(25,193,135,.28)}}.purchase-hero{{display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,.76fr);gap:18px;margin:4px 0 18px;align-items:stretch}}.purchase-copy{{border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01));padding:30px;min-width:0}}.purchase-copy h1{{font-size:62px;line-height:.96;max-width:720px}}.purchase-copy .lede{{font-size:18px;max-width:760px;color:#c3d4cc}}.purchase-actions{{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px}}.purchase-actions a{{display:inline-flex;min-height:40px;align-items:center;justify-content:center;border-radius:8px;padding:10px 14px;font-weight:800;border:1px solid var(--line);color:var(--text)}}.purchase-actions a:first-child{{background:var(--accent);border-color:var(--accent);color:#06140f}}.purchase-panel{{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:20px;display:grid;gap:12px;align-content:start}}.purchase-panel h3{{margin:0;font-size:20px}}.proof-line{{display:grid;grid-template-columns:108px 1fr;gap:12px;align-items:start;border-top:1px solid var(--line-soft);padding-top:12px}}.proof-line:first-of-type{{border-top:0;padding-top:0}}.proof-line b{{font-family:var(--mono);font-size:12px;color:var(--accent)}}.proof-line span{{color:var(--muted);font-size:13px}}.buyer-strip{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0}}.buyer-strip div{{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:14px}}.buyer-strip b{{display:block;font-family:var(--mono);font-size:12px;color:var(--text)}}.buyer-strip span{{display:block;color:var(--muted);font-size:12px;margin-top:5px}}.decision-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}}.decision-grid .card{{min-height:100%}}.section-band{{border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.02);padding:20px;margin-top:18px}}.section-band h2{{margin-top:0}}@media(max-width:980px){{.home-hero,.purchase-hero{{grid-template-columns:1fr;min-height:0}}.buyer-strip,.decision-grid{{grid-template-columns:1fr 1fr}}.home-copy{{padding:24px}}}}@media(max-width:760px){{.home-copy h1,.purchase-copy h1{{font-size:46px}}.home-copy,.purchase-copy{{padding:20px}}.buyer-strip,.decision-grid{{grid-template-columns:1fr}}}}
-.wrap{{max-width:1120px}}body{{background-image:radial-gradient(50rem 34rem at 82% -6%,rgba(25,193,135,.11),transparent 60%),radial-gradient(46rem 32rem at 4% 4%,rgba(224,165,52,.075),transparent 58%),linear-gradient(180deg,rgba(255,255,255,.025),transparent 420px);background-attachment:fixed}}.topnav{{top:12px;margin:0 0 42px;padding:12px 14px;border:1px solid rgba(45,70,58,.74);border-radius:999px;background:linear-gradient(180deg,rgba(18,36,27,.96),rgba(10,22,16,.91));box-shadow:0 16px 46px -30px rgba(0,0,0,.92),inset 0 1px 0 rgba(255,255,255,.045);backdrop-filter:blur(18px) saturate(1.08);isolation:isolate}}.brand{{display:flex;align-items:center;gap:11px;letter-spacing:0;font-size:25px}}.brand .wm{{display:inline;font-family:var(--display);font-weight:800;letter-spacing:0}}.brand svg{{filter:drop-shadow(0 2px 9px rgba(25,193,135,.28));flex:0 0 auto}}.navlinks a{{border-radius:999px;padding:8px 14px;font-size:13.5px}}.navlinks a.primary{{border-radius:999px}}.home-hero{{grid-template-columns:minmax(0,1fr) minmax(430px,.9fr);gap:36px;min-height:520px;align-items:center}}.home-copy{{border:0;background:transparent;padding:18px 0;display:block}}.home-copy h1{{font-size:82px;line-height:.88;letter-spacing:0;margin-bottom:20px}}.home-lede{{font-size:21px;line-height:1.5;max-width:670px;color:#c8d8d0}}.home-eyebrow span{{border-radius:999px;background:rgba(19,36,28,.82);border-color:var(--line)}}.home-proof{{max-width:640px;margin-top:30px}}.proof-item{{border-top-color:#274033}}.home-actions .button{{border-radius:999px;min-height:48px;padding:12px 20px;font-size:15px}}.home-actions .button.secondary{{border-radius:999px}}.cockpit-shot{{border-radius:18px;box-shadow:0 1px 2px rgba(0,0,0,.35),0 22px 54px -28px rgba(0,0,0,.85)}}.shot-top{{padding:18px 20px}}.shot-title{{font-size:20px}}.shot-grid{{grid-template-columns:1fr 1fr}}.quadrant{{min-height:314px}}.watch-row{{grid-template-columns:70px minmax(0,1fr)}}.watch-row i{{display:none}}.trust-band{{margin-top:30px}}.trust-band div,.buyer-strip div,.journey .step,.purchase-panel,.purchase-copy,.section-band,.card,.panel,.doc-section,.doc-panel,.doc-card{{border-radius:16px}}.buyer-strip div,.journey .step,.trust-band div{{position:relative;overflow:hidden}}.buyer-strip div:before,.journey .step:before{{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,var(--accent),transparent)}}.buyer-strip div:nth-child(2):before,.journey .step:nth-child(2):before{{background:linear-gradient(90deg,var(--amber),transparent)}}.buyer-strip div:nth-child(3):before,.journey .step:nth-child(3):before{{background:linear-gradient(90deg,var(--accent),var(--amber))}}.section-head{{margin-top:42px}}.section-head h2{{font-size:34px;line-height:1}}.purchase-copy{{background:transparent;border:0;padding:18px 0}}.purchase-copy h1{{font-size:68px;line-height:.95}}.purchase-panel{{padding:24px}}.purchase-actions a{{border-radius:999px;min-height:46px;padding:11px 18px}}@media(max-width:980px){{.home-hero{{grid-template-columns:1fr;min-height:0}}.topnav{{margin-bottom:24px}}}}@media(max-width:760px){{.home-copy h1,.purchase-copy h1{{font-size:52px}}.home-lede{{font-size:18px}}.topnav{{background:linear-gradient(180deg,rgba(18,36,27,.97),rgba(10,22,16,.93));border-radius:22px;border:1px solid rgba(45,70,58,.7)}}.brand{{font-size:23px}}.brand svg{{width:30px;height:30px}}.navlinks{{flex-wrap:wrap;overflow-x:visible}}.navlinks a{{white-space:normal}}.watch-row{{grid-template-columns:1fr;gap:4px}}}}
-.home-copy h1{{display:inline-block;font-size:70px;background:linear-gradient(90deg,var(--text) 0%,var(--accent) 54%,var(--amber) 100%);-webkit-background-clip:text;background-clip:text;color:transparent}}@media(max-width:760px){{.home-copy h1{{font-size:44px}}}}
-.doc-hero{{gap:32px;margin:12px 0 24px;align-items:center}}.doc-copy h1,.topnav+h1{{display:inline-block;font-size:58px;line-height:.98;margin-bottom:14px;background:linear-gradient(90deg,var(--text) 0%,var(--accent) 58%,var(--amber) 100%);-webkit-background-clip:text;background-clip:text;color:transparent}}.topnav+h1{{font-size:54px;margin-top:8px}}.topnav+h1+.lede{{font-size:18px;color:#c8d8d0;max-width:760px}}.doc-lede{{color:#c8d8d0}}.doc-panel,.doc-section,.panel,.card,.doc-card,.doc-metric,pre,table{{box-shadow:0 1px 2px rgba(0,0,0,.30),0 18px 42px -32px rgba(0,0,0,.86)}}.doc-panel,.doc-section,.panel,.card,.doc-card,.doc-metric{{position:relative;overflow:hidden;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.006)),var(--panel)}}.doc-panel:before,.doc-section:before,.panel:before,.card:before,.doc-card:before,.doc-metric:before{{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,var(--accent),rgba(224,165,52,.42),transparent)}}.doc-panel h3,.doc-section h2,.panel h2,.panel h3,.card h2,.card h3,.doc-card h3{{position:relative}}.doc-metrics{{gap:12px;margin:22px 0 28px}}.doc-metric{{padding:16px}}.doc-metric b{{font-size:22px;color:var(--text)}}.doc-metric span{{color:var(--muted)}}.doc-section,.panel{{padding:22px}}.doc-grid,.grid{{gap:14px}}table{{border-color:#274033;background:rgba(19,36,28,.82)}}th{{background:rgba(22,41,31,.96);color:var(--muted)}}td{{background:rgba(19,36,28,.45)}}tr:hover td{{background:rgba(25,193,135,.06)}}.pill{{border-radius:999px}}a.pill,.pill.cta{{box-shadow:0 12px 32px -24px rgba(25,193,135,.8)}}.runstep,.mini-list div{{border-radius:14px}}@media(max-width:760px){{.doc-copy h1,.topnav+h1{{font-size:40px}}.doc-section,.panel{{padding:18px}}}}
-.request-panel,.workspace-panel,.admin-panel,.workspace-kpi,.admin-kpi{{position:relative;overflow:hidden;border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.006)),var(--panel);box-shadow:0 1px 2px rgba(0,0,0,.30),0 18px 42px -32px rgba(0,0,0,.86)}}.request-panel:before,.workspace-panel:before,.admin-panel:before,.workspace-kpi:before,.admin-kpi:before{{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,var(--accent),rgba(224,165,52,.42),transparent)}}.request-button,.workspace-button,.admin-button{{border-radius:999px}}.request-form input,.request-form select,.request-form textarea,.workspace-bar input,.workspace-form input,.workspace-form select,.workspace-form textarea,.admin-bar input,.admin-form input,.admin-form select,.admin-form textarea{{border-radius:12px}}
-.action-row{{display:flex;flex-wrap:wrap;gap:10px 12px;max-width:none;margin:30px 0 34px}}.action-row .pill{{margin:0}}
-.site-footer h4{{display:flex;align-items:center;gap:8px;color:#c8d8d0}}.site-footer h4 .foot-ico{{color:var(--accent);opacity:.92}}.site-footer a.foot-link{{display:flex;align-items:center;gap:8px;margin:8px 0;color:var(--muted)}}.site-footer a.foot-link:hover{{color:var(--text)}}.site-footer a.foot-link:hover .foot-ico{{color:var(--accent);transform:translateX(1px)}}.foot-ico{{width:16px;height:16px;flex:0 0 16px;color:var(--faint);transition:color .16s ease,transform .16s ease}}.site-footer p{{padding-left:24px}}@media(max-width:760px){{.site-footer p{{padding-left:0}}}}
-.fine a{{display:inline;margin:0;font-size:inherit;color:var(--muted)}}
-</style></head><body><div class="wrap">{nav}{body}{footer}</div>{script_tag}</body></html>"""
+<title>{html_escape(title)} · 13FLOW</title>{alternates}
+<link rel="icon" href="/assets/ui/mark.svg" type="image/svg+xml">
+<link href="/assets/fonts/13flow-fonts.css" rel="stylesheet">
+<link href="/assets/ui/site.css" rel="stylesheet">
+<script src="/assets/ui/site.js"></script>
+</head><body>{nav}<main id="main" class="wrap page">{body}</main>
+<div class="wrap">{footer}</div>{script_tag}</body></html>"""
         resp = Response(html, mimetype="text/html; charset=utf-8")
         resp.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
@@ -7428,12 +7403,19 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     def i18n_manifest():
         return jsonify(_i18n_payload())
 
-    def _fmt_usd_html(x) -> str:
+    def _fmt_usd_html(x, lang: str = "en") -> str:
+        if x is None:
+            return "—"
         try:
             v = float(x or 0)
         except (TypeError, ValueError):
             return "-"
         av = abs(v)
+        if lang == "fr":
+            for scale, unit in ((1e9, "Md"), (1e6, "M"), (1e3, "k")):
+                if av >= scale:
+                    return f"{v / scale:.1f} {unit}$".replace(".", ",")
+            return f"{v:.0f} $"
         if av >= 1e9:
             return f"${v / 1e9:,.1f}B"
         if av >= 1e6:
@@ -7441,6 +7423,24 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         if av >= 1e3:
             return f"${v / 1e3:,.0f}K"
         return f"${v:,.0f}"
+
+    def _quarter_label(raw, lang: str = "en") -> str:
+        try:
+            end = date.fromisoformat(raw)
+        except (ValueError, TypeError):
+            return "—"
+        return f"{'T' if lang == 'fr' else 'Q'}{(end.month - 1) // 3 + 1} {end.year}"
+
+    def _fund_trace(series: list[dict]) -> str | None:
+        """Normalize the latest eight reports to the sparkline's inner bounds."""
+        values = [p["aum"] for p in series[-8:]]
+        if len(values) < 2 or any(v is None for v in values):
+            return None
+        low, high = min(values), max(values)
+        return " ".join(
+            f"{2 + 96 * i / (len(values) - 1):.2f},{27 - 23 * ((v - low) / (high - low) if high > low else .5):.2f}"
+            for i, v in enumerate(values)
+        )
 
     def _page_signals(ticker: str | None = None) -> list[dict]:
         path = os.path.join(_cache_dir, "confluence-90.json")
@@ -7459,26 +7459,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     @app.get("/funds")
     def static_funds():
-        s = store()
-        try:
-            active = _public_active_ciks(s)
-            rows = _fund_rows(s, active)
-            timelines = s.fund_value_timelines(active)
-            cards = []
-            for r in rows:
-                series = timelines[r["cik"]]
-                latest = series[-1] if series else {}
-                cards.append(
-                    f'<a class="card" href="/funds/{html_escape(r["cik"])}">'
-                    f'<h2>{html_escape(r["label"])}</h2>'
-                    f'<div class="meta">{html_escape(r["manager"] or "")}</div>'
-                    f'<p class="num">{html_escape(str(latest.get("report_date") or "-"))} · '
-                    f'{_fmt_usd_html(latest.get("total_value"))} · '
-                    f'{html_escape(str(latest.get("n_positions") or 0))} positions</p></a>'
-                )
-        finally:
-            s.close()
-        return _html_response("Funds", "<h1>Funds</h1><p class=\"lede\">Tracked 13F managers, latest filings and SEC source links.</p><div class=\"grid\">" + "".join(cards) + "</div>")
+        return _html_response("Funds", render_template(
+            "directory.html", kind="funds", title="Funds", rows=_fund_directory(),
+            description="Each manager’s latest 13F portfolio. Reporting dates may differ. Values are in USD.",
+            usd=_fmt_usd_html, sparkline=_fund_trace,
+        ))
 
     @app.get("/funds/<cik>")
     def static_fund_detail(cik):
@@ -7501,10 +7486,14 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             for p in positions[:80]
         )
         body = (
-            f"<h1>{html_escape(pf.fund_label)}</h1>"
+            '<a class="trail" href="/funds">← All funds</a>'
+            f'<header class="directory-heading"><h1>{html_escape(pf.fund_label)}</h1>'
+            '<a class="pill" href="/app#compare">Compare funds →</a></header>'
             f"<p class=\"lede\">Latest 13F portfolio for {html_escape(pf.report_date)}. "
             f"<a class=\"sec\" href=\"{html_escape(sec)}\" rel=\"noopener\" target=\"_blank\">SEC filing {html_escape(frow['accession'] if frow else '')}</a></p>"
-            f"<table><thead><tr><th>Ticker</th><th>Issuer</th><th>Weight</th><th>Value</th></tr></thead><tbody>{rows}</tbody></table>"
+            f"<div class=\"sheet holdings\"><div class=\"sheet-h\"><h2>Reported holdings</h2>"
+            f"<span class=\"meta\">{min(80, len(positions))} of {len(positions)} · USD</span></div>"
+            f"<table><thead><tr><th>Ticker</th><th>Issuer</th><th>Weight</th><th>Value</th></tr></thead><tbody>{rows}</tbody></table></div>"
         )
         return _html_response(pf.fund_label, body)
 
@@ -7539,14 +7528,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             )]
         finally:
             s.close()
-        table = "".join(
-            f"<tr><td><a href=\"/stocks/{html_escape(r['ticker'])}\">{html_escape(r['ticker'])}</a>"
-            f"<div class=\"meta\">{html_escape(r['issuer'] or '')}</div></td>"
-            f"<td class=\"num\">{r['holders']}</td><td class=\"num\">{_fmt_usd_html(r['value_usd'])}</td>"
-            f"<td><a class=\"sec\" href=\"https://www.sec.gov/edgar/search/#/q={html_escape(r['ticker'])}\" rel=\"noopener\" target=\"_blank\">SEC search</a></td></tr>"
-            for r in rows
-        )
-        return _html_response("Stocks", f"<h1>Stocks</h1><p class=\"lede\">Latest-quarter holdings by ticker across tracked funds.</p><table><thead><tr><th>Ticker</th><th>Funds</th><th>Value</th><th>SEC</th></tr></thead><tbody>{table}</tbody></table>")
+        return _html_response("Stocks", render_template(
+            "directory.html", kind="stocks", title="Stocks", rows=rows, usd=_fmt_usd_html,
+            description=f"{_quarter_label(latest)} · Top 300 holdings by reported value across eligible funds.",
+        ))
 
     @app.get("/stocks/<ticker>")
     def static_stock_detail(ticker):
@@ -7587,8 +7572,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             for reason in confidence.get("reasons", [])
         )
         body = (
-            f"<h1>{html_escape(payload['ticker'])}</h1>"
-            f"<p class=\"lede\">Ticker intelligence from active-registry 13F rows at {html_escape(payload['latest_13f_quarter'] or '-')}. "
+            '<a class="trail" href="/stocks">← All stocks</a>'
+            f'<header class="directory-heading"><h1>{html_escape(payload["ticker"])}</h1>'
+            '<a class="pill" href="/app#consensus">Explore flows →</a></header>'
+            f"<p class=\"lede\">Tracked 13F portfolios · {html_escape(payload['latest_13f_quarter'] or '-')}. "
             f"<a href=\"{html_escape(payload['sec_company_search'])}\" rel=\"noopener\" target=\"_blank\">SEC company search</a></p>"
             f"<div class=\"doc-metrics\">"
             f"<div class=\"doc-metric\"><b>{html_escape(str(score.get('score', 0)))}</b><span>Ticker Flow Score</span></div>"
@@ -7604,23 +7591,18 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f"<span class=\"pill\">avg weight={float(summary.get('avg_weight_pct') or 0):.2f}%</span></p></section>"
             f"<section class=\"panel\"><h2>Data Confidence</h2><ul>{reasons}</ul><p>{quality_pills}</p></section></div>"
             f"<h2>Quarter Moves</h2>"
-            f"<table><thead><tr><th>Fund</th><th>Move</th><th>Previous value</th><th>Current value</th><th>Weight</th><th>Source</th></tr></thead><tbody>{movement_rows}</tbody></table>"
+            f"<div class=\"table-shell\" tabindex=\"0\"><table><thead><tr><th>Fund</th><th>Move</th><th>Previous value</th><th>Current value</th><th>Weight</th><th>Source</th></tr></thead><tbody>{movement_rows}</tbody></table></div>"
             f"<h2>Latest Holders</h2>"
-            f"<table><thead><tr><th>Fund</th><th>Weight</th><th>Value</th><th>SEC filing</th></tr></thead><tbody>{holder_rows}</tbody></table>"
+            f"<div class=\"table-shell\" tabindex=\"0\"><table><thead><tr><th>Fund</th><th>Weight</th><th>Value</th><th>SEC filing</th></tr></thead><tbody>{holder_rows}</tbody></table></div>"
         )
         return _html_response(payload["ticker"], body)
 
     @app.get("/signals")
     def static_signals():
-        rows = "".join(
-            f"<tr><td><a href=\"/signals/{html_escape(str(sig.get('ticker') or ''))}\">{html_escape(sig.get('ticker') or '')}</a>"
-            f"<div class=\"meta\">{html_escape(sig.get('issuer_name') or '')}</div></td>"
-            f"<td class=\"num\">{html_escape(str(sig.get('score') or 0))}</td>"
-            f"<td><span class=\"pill\">{html_escape(sig.get('quadrant') or '')}</span></td>"
-            f"<td>{html_escape(sig.get('rationale') or '')}</td></tr>"
-            for sig in _page_signals()
-        )
-        return _html_response("Signals", f"<h1>Signals</h1><p class=\"lede\">Confluence v1 cached signals. The score is an ordinal research screen, not a probability or expected return.</p><table><thead><tr><th>Ticker</th><th>Score</th><th>Quadrant</th><th>Rationale</th></tr></thead><tbody>{rows}</tbody></table>")
+        return _html_response("Signals", render_template(
+            "directory.html", kind="signals", title="Signals", rows=_page_signals(),
+            description="Confluence · 90 days. The score is an ordinal research screen, not a probability or expected return.",
+        ))
 
     @app.get("/signals/<ticker>")
     def static_signal_detail(ticker):
@@ -7630,16 +7612,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         signals = _page_signals(t)
         if not signals:
             abort(404)
-        sig = signals[0]
-        inst = sig.get("institutional") or {}
-        ins = sig.get("insider") or {}
-        body = (
-            f"<h1>{html_escape(t)}</h1><p class=\"lede\">{html_escape(sig.get('rationale') or '')}</p>"
-            f"<div class=\"grid\"><div class=\"card\"><h3>Score</h3><p class=\"num\">{html_escape(str(sig.get('score')))} / 100</p><p><span class=\"pill\">{html_escape(sig.get('quadrant') or '')}</span></p></div>"
-            f"<div class=\"card\"><h3>Institutional</h3><p>{html_escape(str(inst.get('funds_accumulating', 0)))} accumulating, {html_escape(str(inst.get('funds_trimming', 0)))} trimming</p><p class=\"num\">{_fmt_usd_html(inst.get('total_value_usd'))}</p></div>"
-            f"<div class=\"card\"><h3>Insiders</h3><p>{html_escape(str(ins.get('n_buyers', 0)))} buyers · {html_escape(str(ins.get('n_c_suite_buyers', 0)))} C-suite</p><p class=\"num\">{_fmt_usd_html(ins.get('buy_value_usd'))}</p></div></div>"
-            f"<p class=\"lede\"><a href=\"/stocks/{html_escape(t)}\">Latest 13F holders</a> · <a href=\"https://www.sec.gov/edgar/search/#/q={html_escape(t)}\" rel=\"noopener\" target=\"_blank\">SEC search</a></p>"
-        )
+        body = render_template("signal.html", ticker=t, signal=signals[0], usd=_fmt_usd_html)
         return _html_response(f"{t} signal", body)
 
     def app_methodology_payload() -> dict:
@@ -8037,13 +8010,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 .agent-toolbar{{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:18px 0}}
 .agent-periods{{display:flex;gap:6px;padding:4px;border:1px solid var(--line);border-radius:999px;background:var(--panel)}}
 .agent-period{{border:0;border-radius:999px;background:transparent;color:var(--muted);font:700 12px var(--mono);padding:8px 12px;cursor:pointer}}
-.agent-period[aria-pressed="true"]{{background:var(--accent);color:#06140f}}
+.agent-period[aria-pressed="true"]{{background:var(--hot);color:#171a22}}
 .agent-status{{font:12px var(--mono);color:var(--faint)}}
 .agent-status[data-state="error"]{{color:var(--danger)}}
 .agent-chart{{width:100%;min-height:280px;display:block;border:1px solid var(--line-soft);border-radius:14px;background:var(--panel-2)}}
 .agent-legend{{display:flex;gap:18px;flex-wrap:wrap;margin:10px 0 0;color:var(--muted);font-size:12px}}
-.agent-legend span::before{{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:var(--accent)}}
-.agent-legend span:last-child::before{{background:var(--amber);border-radius:50%}}
+.agent-legend span::before{{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:var(--hot)}}
+.agent-legend span:last-child::before{{background:var(--blue);border-radius:50%}}
 .agent-table-wrap{{overflow-x:auto}}
 .agent-empty{{color:var(--faint);text-align:left!important}}
 @media(max-width:760px){{.agent-chart{{min-height:220px}}.agent-toolbar{{align-items:flex-start;flex-direction:column}}}}
@@ -8158,13 +8131,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     const maximum = Math.max(0, ...rows.flatMap((row) => [safeNumber(row.tool_calls), safeNumber(row.initializations)]));
     [0, .5, 1].forEach((ratio) => {
       const y = top + plotHeight * (1 - ratio);
-      svg.appendChild(svgNode("line", {x1: left, y1: y, x2: width - right, y2: y, stroke: "#294236", "stroke-width": 1}));
-      const label = svgNode("text", {x: left - 8, y: y + 4, fill: "#6f897d", "font-size": 11, "text-anchor": "end"});
+      svg.appendChild(svgNode("line", {x1: left, y1: y, x2: width - right, y2: y, stroke: "var(--line)", "stroke-width": 1}));
+      const label = svgNode("text", {x: left - 8, y: y + 4, fill: "var(--faint)", "font-size": 11, "text-anchor": "end"});
       label.textContent = numberFormat.format(Math.round(maximum * ratio));
       svg.appendChild(label);
     });
     if (!maximum) {
-      const label = svgNode("text", {x: width / 2, y: height / 2, fill: "#a9c4b7", "font-size": 14, "text-anchor": "middle"});
+      const label = svgNode("text", {x: width / 2, y: height / 2, fill: "var(--muted)", "font-size": 14, "text-anchor": "middle"});
       label.textContent = AGENT_COPY.no_activity;
       svg.appendChild(label);
       return;
@@ -8176,21 +8149,21 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
       const x = left + step * index + step / 2;
       const calls = safeNumber(row.tool_calls);
       const barHeight = calls / maximum * plotHeight;
-      const rect = svgNode("rect", {x: x - barWidth / 2, y: top + plotHeight - barHeight, width: barWidth, height: Math.max(1, barHeight), rx: 3, fill: "#19c187", opacity: .82});
+      const rect = svgNode("rect", {x: x - barWidth / 2, y: top + plotHeight - barHeight, width: barWidth, height: Math.max(1, barHeight), rx: 3, fill: "var(--hot)", opacity: .82});
       const title = svgNode("title"); title.textContent = row.date + ": " + numberFormat.format(calls) + " " + AGENT_COPY.tool_calls; rect.appendChild(title); svg.appendChild(rect);
       const initY = top + plotHeight - safeNumber(row.initializations) / maximum * plotHeight;
       points.push(x + "," + initY);
       if (index === 0 || index === rows.length - 1 || index % Math.max(1, Math.ceil(rows.length / 6)) === 0) {
-        const label = svgNode("text", {x, y: height - 15, fill: "#6f897d", "font-size": 10, "text-anchor": "middle"});
+        const label = svgNode("text", {x, y: height - 15, fill: "var(--faint)", "font-size": 10, "text-anchor": "middle"});
         label.textContent = dateFormat.format(new Date(row.date + "T00:00:00Z"));
         svg.appendChild(label);
       }
     });
-    svg.appendChild(svgNode("polyline", {points: points.join(" "), fill: "none", stroke: "#e0a534", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+    svg.appendChild(svgNode("polyline", {points: points.join(" "), fill: "none", stroke: "var(--blue)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
     rows.forEach((row, index) => {
       const x = left + step * index + step / 2;
       const y = top + plotHeight - safeNumber(row.initializations) / maximum * plotHeight;
-      const dot = svgNode("circle", {cx: x, cy: y, r: 3, fill: "#e0a534"});
+      const dot = svgNode("circle", {cx: x, cy: y, r: 3, fill: "var(--blue)"});
       const title = svgNode("title"); title.textContent = row.date + ": " + numberFormat.format(safeNumber(row.initializations)) + " " + AGENT_COPY.initializations; dot.appendChild(title); svg.appendChild(dot);
     });
   };
@@ -8257,7 +8230,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 .onboarding-bar label{display:grid;gap:5px;color:var(--faint);font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.08em}
 .onboarding-bar input{width:100%;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font:inherit;padding:10px 11px;letter-spacing:0}
 .onboarding-button{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font-weight:800;padding:10px 12px;min-height:42px;cursor:pointer}
-.onboarding-button.primary{background:var(--accent);border-color:var(--accent);color:#06140f}
+.onboarding-button.primary{background:var(--hot);color:#171a22}
 .onboarding-status{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);color:var(--muted);padding:10px 12px;font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
 .onboarding-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .onboarding-kpi{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);padding:10px;min-width:0}
@@ -8376,8 +8349,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 .workspace-bar input,.workspace-form input,.workspace-form select,.workspace-form textarea{width:100%;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font:inherit;padding:10px 11px;letter-spacing:0}
 .workspace-form textarea{min-height:72px;resize:vertical}
 .workspace-button{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);font-weight:800;padding:10px 12px;min-height:42px;cursor:pointer}
-.workspace-button.primary{background:var(--accent);border-color:var(--accent);color:#06140f}
-.workspace-button.warn{border-color:rgba(239,106,82,.45);color:#ffd4cc}
+.workspace-button.primary{background:var(--hot);color:#171a22}
+.workspace-button.warn{border-color:rgba(239,106,82,.45);color:var(--danger)}
 .workspace-button:disabled{opacity:.55;cursor:not-allowed}
 .workspace-status{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel-2);color:var(--muted);padding:10px 12px;font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
 .workspace-grid{display:grid;grid-template-columns:minmax(260px,.82fr) minmax(0,1.18fr);gap:12px;align-items:start}
@@ -8967,14 +8940,14 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Admin Login · 13FLOW</title>
 <style>
-body{{margin:0;background:#06110c;color:#e9f7ef;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh;display:grid;place-items:center;padding:20px}}
-.admin-login{{width:min(420px,100%);border:1px solid rgba(116,156,132,.28);border-radius:8px;background:#102219;padding:18px;box-shadow:0 18px 60px rgba(0,0,0,.32)}}
-h1{{font-size:24px;margin:0 0 6px}}p{{margin:0 0 14px;color:#a9bdb1;font-size:14px;line-height:1.45}}
-form{{display:grid;gap:12px}}label{{display:grid;gap:5px;font-size:13px;color:#b8cfc1}}
-input{{box-sizing:border-box;width:100%;border:1px solid rgba(116,156,132,.35);border-radius:8px;background:#08140f;color:#effbf3;padding:11px;font:inherit}}
-button{{border:0;border-radius:8px;background:#20c48d;color:#04120c;padding:11px 14px;font-weight:750;cursor:pointer}}
+body{{margin:0;background:#11141a;color:#f5f7fb;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh;display:grid;place-items:center;padding:20px}}
+.admin-login{{width:min(420px,100%);border:1px solid rgba(180,191,210,.28);border-radius:8px;background:#191d24;padding:18px;box-shadow:0 18px 60px rgba(0,0,0,.32)}}
+h1{{font-size:24px;margin:0 0 6px}}p{{margin:0 0 14px;color:#b9c1d2;font-size:14px;line-height:1.45}}
+form{{display:grid;gap:12px}}label{{display:grid;gap:5px;font-size:13px;color:#dce1ec}}
+input{{box-sizing:border-box;width:100%;border:1px solid rgba(180,191,210,.35);border-radius:8px;background:#11141a;color:#f5f7fb;padding:11px;font:inherit}}
+button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px 14px;font-weight:750;cursor:pointer}}
 .admin-login-error{{border:1px solid rgba(239,106,82,.55);border-radius:8px;background:rgba(239,106,82,.08);color:#ffd6cc;padding:10px;margin-bottom:12px;font-size:13px}}
-.meta{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#7f9a89;font-size:11px;margin-top:12px}}
+.meta{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#a8b2c3;font-size:11px;margin-top:12px}}
 </style></head><body>
 <main class="admin-login">
 <h1>13FLOW Admin</h1>
@@ -9066,8 +9039,8 @@ button{{border:0;border-radius:8px;background:#20c48d;color:#04120c;padding:11px
 .admin-row p{margin:0;color:var(--muted);font-size:12px}
 .admin-status{border:1px solid var(--line-soft);border-radius:8px;background:var(--panel);padding:10px;color:var(--muted);font-size:13px}
 .admin-button{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);padding:8px 10px;font:inherit;cursor:pointer}
-.admin-button.primary{background:var(--accent);color:#05120d;border-color:transparent}
-.admin-button.danger{border-color:rgba(239,106,82,.45);color:#ffb09f}
+.admin-button.primary{background:var(--hot);color:#171a22;border-color:transparent}
+.admin-button.danger{border-color:rgba(239,106,82,.45);color:var(--danger)}
 .admin-form{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .admin-form label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .admin-form input,.admin-form select{width:100%;box-sizing:border-box}
@@ -9496,73 +9469,7 @@ button{{border:0;border-radius:8px;background:#20c48d;color:#04120c;padding:11px
 
     @app.get("/fr")
     def index_fr():
-        live = live_status_payload()
-        product = product_status_payload()
-        validation = product["validation"]
-        artifact = validation["current_artifact"]
-        counts = live["counts"]
-        status_label = "LIVE EDGAR" if live["public_state"] == "LIVE" and not live["uses_synthetic_data"] else live["public_state"]
-        coverage = live.get("coverage") or {}
-        coverage_value = coverage.get("overall_value_share")
-        coverage_label = "-" if coverage_value is None else f"{float(coverage_value) * 100:.1f}%"
-        quality = live.get("quality_summary") or {}
-        latest_q = live.get("latest_13f_quarter") or "unknown"
-        sha_short = live["git_sha"][:12]
-        body = (
-            "<section class=\"home-hero\"><div class=\"home-copy\">"
-            "<div class=\"home-eyebrow\">"
-            f"<span class=\"pill\">{html_escape(status_label.replace('LIVE EDGAR', 'LIVE · EDGAR'))}</span>"
-            "<span>13F x Form 4</span><span>Sandbox public</span><span>Surface recherche ouverte</span></div>"
-            "<h1>13FLOW</h1>"
-            "<p class=\"home-lede\">Une couche de confiance issue des filings SEC pour les agent builders et les équipes research ops: ownership 13F, contexte Form 4 borné, alertes qualité et contrats API/MCP avant qu'un workflow cite la donnée.</p>"
-            "<div class=\"home-proof\">"
-            f"<div class=\"proof-item\"><b>{html_escape(str(counts.get('funds') or 0))}</b><span>fonds suivis</span></div>"
-            f"<div class=\"proof-item\"><b>{html_escape(str(counts.get('filings') or 0))}</b><span>filings SEC</span></div>"
-            f"<div class=\"proof-item\"><b>{html_escape(coverage_label)}</b><span>couverture valeur</span></div>"
-            f"<div class=\"proof-item\"><b>{html_escape(latest_q)}</b><span>dernier trimestre 13F</span></div>"
-            "</div><div class=\"home-actions\">"
-            "<a class=\"button\" href=\"/app\">Ouvrir l'app research</a>"
-            "<a class=\"button secondary\" href=\"/signals\">Voir Signals</a>"
-            "<a class=\"button secondary\" href=\"/fr/sandbox\">Tester le sandbox</a>"
-            "<a class=\"button secondary\" href=\"/fr/buyer-pack\">Pack recherche</a></div></div>"
-            "<aside class=\"cockpit-shot\" aria-label=\"apercu cockpit 13FLOW\">"
-            "<div class=\"shot-top\"><div><div class=\"shot-title\">File de recherche</div>"
-            "<div class=\"meta\">Evidence first, claims bounded, API-ready</div></div>"
-            f"<span class=\"shot-live\">{html_escape(status_label.replace('LIVE EDGAR', 'LIVE · EDGAR'))}</span></div>"
-            "<div class=\"shot-grid\"><div class=\"quadrant\">"
-            "<span class=\"axis y\">Recoupement Form 4</span><div class=\"axis x\"><span>Pression faible</span><span>Pression forte</span></div>"
-            "<span class=\"bubble b1\">SIG</span><span class=\"bubble b2\">13F</span><span class=\"bubble b3\">F4</span>"
-            "</div><div class=\"watchlist\">"
-            "<div class=\"watch-row\"><b>QUEUE</b><span>Accumulation institutionnelle recente</span><i>ranked</i></div>"
-            "<div class=\"watch-row\"><b>SOURCE</b><span>Accession, date de filing, contexte issuer</span><i>linked</i></div>"
-            "<div class=\"watch-row\"><b>FORM 4</b><span>Recoupement insiders borne</span><i>bounded</i></div>"
-            "<div class=\"watch-row\"><b>DQ</b><span>Warnings AUM et unit-scale visibles</span><i>visible</i></div>"
-            "</div></div></aside></section>"
-            "<section class=\"trust-band\">"
-            f"<div><b>État live: {html_escape(status_label)}.</b><span>uses_synthetic_data={str(live['uses_synthetic_data']).lower()} · SHA {html_escape(sha_short)}</span></div>"
-            f"<div><b>/api/funds sert {html_escape(str(counts.get('funds') or 0))} fonds</b><span>filings={html_escape(str(counts.get('filings') or 0))}</span></div>"
-            f"<div><b>Dernier trimestre 13F {html_escape(latest_q)}</b><span>contrats publics et OpenAPI disponibles</span></div>"
-            f"<div><b>{html_escape(str(quality.get('aum_jump_warnings') or 0))} warnings qualité</b><span>{html_escape(str(quality.get('unit_scale_candidates') or 0))} candidats unit-scale</span></div>"
-            "</section>"
-            "<section class=\"section-head\"><div><div class=\"kicker\">Workflow professionnel</div><h2>Construit pour les builders qui veulent l'évidence d'abord</h2></div>"
-            "<p>13FLOW doit rester une couche compacte: sandbox instantané, limites visibles et évidence sourcée avant qu'un workflow cite la donnée.</p></section>"
-            "<div class=\"journey\">"
-            "<a class=\"step\" href=\"/app#confluence\"><div class=\"n\">01 · Triage</div><h3>Cockpit signal</h3><p>Prioriser les noms ou pression 13F et activite Form 4 se recoupent, puis verifier les sources.</p></a>"
-            "<a class=\"step\" href=\"/funds\"><div class=\"n\">02 · Valider</div><h3>Fonds et issuers</h3><p>Vérifier qui a bougé, ce qui a changé, les accessions et les flags qualité.</p></a>"
-            "<a class=\"step\" href=\"/fr/developers\"><div class=\"n\">03 · Intégrer</div><h3>API et agents</h3><p>Utiliser les endpoints read-only, OpenAPI, le sandbox et la frontière MCP minimale.</p></a>"
-            "</div>"
-            "<section class=\"boundary\"><div class=\"panel\"><h3>Ce qui est live</h3><ul>"
-            "<li>Données 13F publiques read-only dérivées de SEC EDGAR.</li>"
-            "<li>Artifact trust-layer plus large que l'ancien échantillon 25 tickers quand les holdings live le permettent.</li>"
-            "<li>API publique, MCP minimal, méthodologie et pages de statut.</li></ul>"
-            "<p><a class=\"pill\" href=\"/fr/sandbox\">Sandbox</a> <a class=\"pill\" href=\"/api/openapi.json\">OpenAPI</a></p></div>"
-            "<div class=\"panel\"><h3>Ce qui n'est pas affirme</h3><ul>"
-            "<li>Pas de claim d'alpha validé.</li><li>Pas de modèle de rendement attendu.</li>"
-            "<li>Pas de promesse de rendement.</li><li>Pas de couverture exhaustive des actifs non-13F.</li><li>Pas de droit de redistribution sans accord écrit.</li></ul>"
-            f"<p><span class=\"pill\">{html_escape(validation['status'])}</span> <span class=\"pill\">rows={html_escape(str(artifact['row_count']))}; tickers={html_escape(str(artifact['ticker_count']))}</span></p>"
-            "<p><a class=\"pill\" href=\"/fr/validation\">Validation</a> <a class=\"pill\" href=\"/fr/methodology\">Méthodologie</a></p></div></section>"
-        )
-        return _html_response("Accueil", body, lang="fr", canonical_path="/")
+        return _overview("fr")
 
     @app.get("/fr/pro")
     def static_pro_offer_fr():
@@ -10013,6 +9920,12 @@ button{{border:0;border-radius:8px;background:#20c48d;color:#04120c;padding:11px
 
     _FONT_DIR = os.path.join(os.path.dirname(dash), "assets", "fonts")
 
+    @app.get("/assets/ui/<filename>")
+    def ui_asset(filename):
+        if filename not in {"site.css", "site.js", "cockpit.css", "confluence.js", "mark.svg", "flow.svg"}:
+            abort(404)
+        return send_from_directory(os.path.join(APP_ROOT, "assets", "ui"), filename)
+
     @app.get("/assets/fonts/<path:filename>")
     def font_asset(filename):
         if not re.fullmatch(r"[A-Za-z0-9._-]+", filename or ""):
@@ -10033,89 +9946,25 @@ button{{border:0;border-radius:8px;background:#20c48d;color:#04120c;padding:11px
 
     @app.get("/")
     def index():
+        return _overview("en")
+
+    def _overview(lang: str):
         live = live_status_payload()
-        product = product_status_payload()
-        validation = product["validation"]
-        artifact = validation["current_artifact"]
-        counts = live["counts"]
-        status_label = "LIVE EDGAR" if live["public_state"] == "LIVE" and not live["uses_synthetic_data"] else live["public_state"]
-        coverage = live.get("coverage") or {}
-        coverage_value = coverage.get("overall_value_share")
-        coverage_label = "-" if coverage_value is None else f"{float(coverage_value) * 100:.1f}%"
-        quality = live.get("quality_summary") or {}
-        data_as_of = live.get("data_as_of") or "unknown"
-        latest_q = live.get("latest_13f_quarter") or "unknown"
-        sha_short = live["git_sha"][:12]
-        body = (
-            "<section class=\"home-hero\"><div class=\"home-copy\">"
-            "<div class=\"home-eyebrow\">"
-            f"<span id=\"srcText\" class=\"pill\">{html_escape(status_label.replace('LIVE EDGAR', 'LIVE · EDGAR'))}</span>"
-            "<span>13F x Form 4</span><span>Sandbox public</span><span>Open research surface</span></div>"
-            "<h1>13FLOW</h1>"
-            "<p class=\"home-lede\">A source-linked SEC-filings trust layer for agent builders and research operations teams that need 13F ownership, bounded Form 4 context, quality warnings and API/MCP contracts before a workflow cites the data.</p>"
-            "<div class=\"home-proof\">"
-            f"<div class=\"proof-item\"><b>{html_escape(str(counts.get('funds') or 0))}</b><span>tracked funds</span></div>"
-            f"<div class=\"proof-item\"><b>{html_escape(str(counts.get('filings') or 0))}</b><span>SEC filings</span></div>"
-            f"<div class=\"proof-item\"><b>{html_escape(coverage_label)}</b><span>value coverage</span></div>"
-            f"<div class=\"proof-item\"><b>{html_escape(latest_q)}</b><span>latest 13F quarter</span></div>"
-            "</div><div class=\"home-actions\">"
-            "<a class=\"button\" href=\"/app\">Open research app</a>"
-            "<a class=\"button secondary\" href=\"/signals\">Open Signals</a>"
-            "<a class=\"button secondary\" href=\"/sandbox\">Try sandbox</a>"
-            "<a class=\"button secondary\" href=\"/trust-artifact\">Trust artifact</a></div></div>"
-            "<aside class=\"cockpit-shot\" aria-label=\"13FLOW cockpit preview\">"
-            "<div class=\"shot-top\"><div><div class=\"shot-title\">Research queue</div>"
-            "<div class=\"meta\">Evidence first, claims bounded, API-ready</div></div>"
-            f"<span class=\"shot-live\">{html_escape(status_label.replace('LIVE EDGAR', 'LIVE · EDGAR'))}</span></div>"
-            "<div class=\"shot-grid\"><div class=\"quadrant\">"
-            "<span class=\"axis y\">Form 4 overlap</span><div class=\"axis x\"><span>Low fund pressure</span><span>High fund pressure</span></div>"
-            "<span class=\"bubble b1\">SIG</span><span class=\"bubble b2\">13F</span><span class=\"bubble b3\">F4</span>"
-            "</div><div class=\"watchlist\">"
-            "<div class=\"watch-row\"><b>QUEUE</b><span>Fresh institutional accumulation</span><i>ranked</i></div>"
-            "<div class=\"watch-row\"><b>SOURCE</b><span>Accession, filing date, issuer context</span><i>linked</i></div>"
-            "<div class=\"watch-row\"><b>FORM 4</b><span>Open-market insider overlap</span><i>bounded</i></div>"
-            "<div class=\"watch-row\"><b>DQ</b><span>AUM and unit-scale warnings</span><i>visible</i></div>"
-            "</div></div></aside></section>"
-            "<section class=\"trust-band\">"
-            f"<div><b>Live data status: {html_escape(status_label)}.</b><span>uses_synthetic_data={str(live['uses_synthetic_data']).lower()} · data_as_of={html_escape(data_as_of)}</span></div>"
-            f"<div><b>/api/funds serves {html_escape(str(counts.get('funds') or 0))} funds</b><span>filings={html_escape(str(counts.get('filings') or 0))}; latest_rows={html_escape(str(counts.get('latest_filings') or 0))}</span></div>"
-            f"<div><b>latest 13F quarter {html_escape(latest_q)}</b><span>SHA {html_escape(sha_short)}</span></div>"
-            f"<div><b>{html_escape(str(quality.get('aum_jump_warnings') or 0))} quality warnings</b><span>{html_escape(str(quality.get('unit_scale_candidates') or 0))} unit-scale candidates</span></div>"
-            "</section>"
-            "<section class=\"section-head\"><div><div class=\"kicker\">Professional workflow</div><h2>Built for builders who need evidence first</h2></div>"
-            "<p>13FLOW should feel like a compact trust layer: instant sandbox, visible limitations and source-linked evidence before any workflow relies on it.</p></section>"
-            "<div class=\"journey\">"
-            "<a class=\"step\" href=\"/app#confluence\"><div class=\"n\">01 · Triage</div><h3>Signal cockpit</h3><p>Prioritize names where 13F pressure and Form 4 activity overlap, then drill into source evidence.</p></a>"
-            "<a class=\"step\" href=\"/funds\"><div class=\"n\">02 · Validate</div><h3>Fund and issuer context</h3><p>Check who moved, what changed, reported values, accessions and quality flags before a model update.</p></a>"
-            "<a class=\"step\" href=\"/developers\"><div class=\"n\">03 · Integrate</div><h3>API and agent surfaces</h3><p>Use read-only endpoints, OpenAPI, sandbox probes and the minimal MCP boundary for downstream workflows.</p></a>"
-            "</div>"
-            "<section class=\"buyer-strip\">"
-            "<div><b>Agent builders</b><span>Source-linked filing context agents can cite without losing the boundary.</span></div>"
-            "<div><b>Research ops</b><span>Read-only contracts, status endpoints and workflow-ready evidence.</span></div>"
-            "<div><b>Compliance</b><span>Methodology, limitations and legal terms are visible before access.</span></div>"
-            "<div><b>Open boundary</b><span>Public pages stay read-only and source-linked; admin surfaces remain private.</span></div>"
-            "</section>"
-            "<section class=\"boundary\">"
-            "<div class=\"panel\"><h3>What is live</h3><ul>"
-            "<li>Read-only public 13F data from SEC EDGAR-derived local storage.</li>"
-            "<li>Trust-layer artifact broader than the legacy 25-ticker validation sample when live holdings allow.</li>"
-            "<li>Public API, MCP public tools, methodology contracts and status pages.</li></ul>"
-            "<p><a class=\"pill\" href=\"/funds\">Funds</a> <a class=\"pill\" href=\"/stocks\">Stocks</a> "
-            "<a class=\"pill\" href=\"/signals\">Signals</a> <a class=\"pill\" href=\"/api/openapi.json\">OpenAPI</a></p></div>"
-            "<div class=\"panel\"><h3>What is not claimed</h3><ul>"
-            "<li>No validated alpha claim.</li><li>No probability or expected-return model.</li>"
-            "<li>No complete view of shorts, non-US books, full derivatives or intra-quarter fund trading.</li>"
-            "<li>No exhaustive insider-only or distribution universe yet.</li>"
-            "<li>No investment advice or performance promise.</li><li>No standalone MCP product claim.</li><li>No private entitlement or SLA from public pages.</li>"
-            "<li>No SLA or redistribution right without written agreement.</li></ul>"
-            f"<p><span class=\"pill\">{html_escape(validation['status'])}</span> "
-            f"<span class=\"pill\">rows={html_escape(str(artifact['row_count']))}; tickers={html_escape(str(artifact['ticker_count']))}; row_errors={html_escape(str(artifact['row_error_count']))}</span></p>"
-            "<p><a class=\"pill\" href=\"/validation\">Validation evidence</a> "
-            "<a class=\"pill\" href=\"/methodology\">Methodology</a> "
-            "<a class=\"pill\" href=\"/status\">Status</a> "
-            "<a class=\"pill\" href=\"/faq\">FAQ</a></p></div></section>"
+        status = "LIVE EDGAR" if live["public_state"] == "LIVE" and not live["uses_synthetic_data"] else live["public_state"]
+        # Match the existing status cache policy. Do not fetch quotes, insiders
+        # or run the signal pipeline for an overview page.
+        funds = _cached_public_payload("overview_funds", _fund_directory)
+        latest = live.get("latest_13f_quarter")
+        ranked = sorted(
+            (f for f in funds if f["latest_quarter"] == latest and f["aum"] is not None),
+            key=lambda f: -f["aum"],
         )
-        return _html_response("Home", body)
+        body = render_template(
+            "overview.html", fr=lang == "fr", live=live, status=status,
+            funds=ranked[:6], sec_url=sec_accession_url, usd=_fmt_usd_html,
+            sparkline=_fund_trace, quarter=_quarter_label(latest, lang),
+        )
+        return _html_response("Accueil" if lang == "fr" else "Overview", body, lang=lang, canonical_path="/")
 
     @app.get("/dashboard.html")
     def dashboard_alias():
@@ -10125,7 +9974,8 @@ button{{border:0;border-radius:8px;background:#20c48d;color:#04120c;padding:11px
 
     @app.get("/faq")
     def faq():
-        return _serve_html(_FAQ)
+        with open(_FAQ, encoding="utf-8") as fh:
+            return _html_response("FAQ", fh.read())
 
     @app.get("/faq.html")
     def faq_legacy_alias():

@@ -1,0 +1,349 @@
+/* Public Confluence view. Geometry uses the signed coordinates from the API.
+   Do not jitter coincident points: they represent a selectable group. */
+const signalView = (() => {
+  "use strict";
+  let windowDays = 90;
+  const pageSize = 25;
+  const groups = new Map([
+    ["conviction", "Conviction"], ["institutional", "Institutional bid"],
+    ["insider", "Insider conviction"], ["divergent", "Divergent"],
+    ["distribution", "Distribution"], ["neutral", "Neutral"]
+  ]);
+  const number = n => Number.isFinite(n) ? n.toLocaleString("en-US") : "—";
+  const score = n => Number.isFinite(n) ? n.toFixed(1) : "—";
+  const usd = n => Number.isFinite(n) ? fmtUSD(n) : "—";
+
+  function element(tag, name, value) {
+    const node = document.createElement(tag);
+    if (name) node.className = name;
+    if (value != null) node.textContent = value;
+    return node;
+  }
+
+  function svgNode(name, attrs, value) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, val] of Object.entries(attrs)) node.setAttribute(key, val);
+    if (value != null) node.textContent = value;
+    return node;
+  }
+
+  function showMetrics(root, k) {
+    const items = [
+      ["Signals", number(k.n_signals), number(k.n_conviction) + " in conviction"],
+      ["Top signal", k.top_ticker || "—", "Score " + score(k.top_score) + " / 100"],
+      ["C-suite clusters", number(k.n_csuite_clusters), "2+ buyers incl. an executive"],
+      ["Insider purchases", usd(k.insider_buy_usd), "Last " + windowDays + " days · USD"]
+    ];
+    const slots = items.map(([title, value, caption]) => {
+      const item = element("div", "stat");
+      item.append(element("div", "l", title), element("div", "v", value), element("span", "meta", caption));
+      return item;
+    });
+    root.querySelector("#cfl-kpis").replaceChildren(...slots);
+  }
+
+  function mapClusters(signals) {
+    const points = new Map();
+    for (const row of signals) {
+      const {x, y} = row.signal;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1 || Math.abs(y) > 1) continue;
+      const key = x + ":" + y;
+      if (!points.has(key)) points.set(key, {x, y, rows: []});
+      points.get(key).rows.push(row);
+    }
+    return [...points.values()];
+  }
+
+  function drawMap(svg, clusters, choose, selected) {
+    const tip = svg.nextElementSibling;
+    tip.hidden = true;
+    const compact = svg.clientWidth < 480;
+    const width = Math.max(260, Math.round(svg.clientWidth));
+    const height = compact ? 212 : 238;
+    const cx = width / 2, cy = height / 2;
+    svg.setAttribute("viewBox", [0, 0, width, height].join(" "));
+    svg.replaceChildren();
+    const label = (x,y,anchor,value) => svg.append(svgNode("text", {x,y,"text-anchor":anchor},value));
+    const layer = svgNode("g", {"aria-hidden":"true"});
+    svg.append(layer);
+    for (let i=1; i<8; i++) {
+      const x = width*i/8, y = height*i/8;
+      layer.append(svgNode("path", {d:"M"+x+" 0V"+height+"M0 "+y+"H"+width, class:i===4?"axis":"gridline"}));
+    }
+    label(10,cy-8,"start","Funds trim");
+    label(width-10,cy-8,"end","Funds add");
+    label(cx,14,"middle","Net insider buyers");
+    label(cx,height-6,"middle","Net insider sellers");
+
+    const maxCount = Math.max(1,...clusters.map(c=>c.rows.length));
+    const circles = [];
+    function focusPoint(index) {
+      circles.forEach((dot,i)=>dot.setAttribute("tabindex", i===index ? "0" : "-1"));
+      circles[index].focus({preventScroll:true});
+    }
+    for (const cluster of clusters) {
+      const first = cluster.rows[0].signal;
+      const x = cx + cluster.x*(cx-18);
+      const y = cy - cluster.y*(cy-24);
+      const radius = 3.8 + (compact ? 8 : 13)*Math.sqrt((cluster.rows.length-1)/maxCount);
+      const t = Math.max(0,Math.min(1,first.score/100));
+      const color = [99,132,215].map((c,i)=>Math.round(c+([251,94,32][i]-c)*t));
+      const title = cluster.rows.length===1 ? first.ticker : cluster.rows.length+" tickers · "+first.ticker+" leads";
+      const tooltip = title+" · "+score(first.score);
+      const index = circles.length;
+      const dot = svgNode("circle", {
+        cx:x, cy:y, r:radius, fill:"rgb("+color.join(",")+")",
+        role:"button", "aria-label":tooltip, "aria-pressed":cluster===selected,
+        tabindex:cluster===selected || (!selected && index===0) ? "0" : "-1"
+      });
+      const reveal = () => {
+        tip.textContent = tooltip;
+        tip.hidden = false;
+        tip.style.left = Math.max(0, Math.min(x - tip.offsetWidth/2, width-tip.offsetWidth))+"px";
+        tip.style.top = (y<45 ? y+radius+7 : y-radius-tip.offsetHeight-6)+"px";
+      };
+      dot.onmouseenter = dot.onfocus = reveal;
+      dot.onmouseleave = dot.onblur = () => {tip.hidden=true;};
+      dot.onclick = () => choose(cluster);
+      dot.onkeydown = event => {
+        const step = {ArrowLeft:-1, ArrowUp:-1, ArrowRight:1, ArrowDown:1}[event.key];
+        if (step) focusPoint((index + step + circles.length)%circles.length);
+        else if (event.key==="Enter" || event.key===" ") choose(cluster);
+        else if (event.key==="Escape") tip.hidden=true;
+        else return;
+        event.preventDefault();
+      };
+      circles.push(dot);
+    }
+    // Draw the highest-ranked dot on top where distinct coordinates overlap.
+    svg.append(...circles.slice().reverse());
+  }
+
+  function signalDetails(signal) {
+    const {institutional:inst, insider:ins, breakdown:bd} = signal;
+    const body = element("div","sig-details");
+    body.append(element("p","reason",signal.rationale));
+    const lanes = element("div","lanes");
+    const funds = element("div");
+    funds.append(element("h4",null,"13F · Fund activity"));
+    funds.append(element("p",null,number(inst.funds_accumulating)+" adding · "+number(inst.funds_trimming)+" trimming"));
+    const tags = element("div","fund-tags");
+    for (const fund of inst.fund_labels || []) tags.append(element("span",null,fund));
+    funds.append(tags);
+    const insiders = element("div");
+    insiders.append(element("h4",null,"Form 4 · Insider purchases"));
+    const age = ins.days_since_last_buy;
+    if (Number.isFinite(age)) {
+      insiders.append(element("p",null,"Last buy: "+age+"d before calculation · "+number(ins.n_c_suite_buyers)+" executive buyers"));
+    } else {
+      insiders.append(element("p",null,ins.n_buyers===0?"No purchases in this window.":"Last purchase date unavailable."));
+    }
+    for (const buyer of ins.buyers || []) {
+      const row = element("div","buyer");
+      const stake = buyer.stake_increase_pct;
+      row.append(element("span",null,buyer.role || "Insider"), element("strong",null,usd(buyer.value_usd)));
+      if (Number.isFinite(stake) && stake>0) row.append(element("span","meta","+"+pct(stake)+" stake"));
+      insiders.append(row);
+    }
+    lanes.append(funds,insiders);
+    body.append(lanes);
+    if (bd) {
+      const legend = element("div","parts");
+      for (const [key,label] of [["institutional","Institutions"],["insider","Insiders"],["dollars","Dollars"],["agreement","Agreement"],["penalty","Penalty"]]) {
+        if (!Number.isFinite(bd[key]) || (key==="penalty" && !bd[key])) continue;
+        const part = element("span",null,label+" ");
+        part.append(element("b",null,score(bd[key])));
+        legend.append(part);
+      }
+      body.append(legend);
+    }
+    if (/^[A-Z0-9][A-Z0-9.\-]{0,11}$/.test(signal.ticker)) {
+      const link = element("a","stock-link","Explore "+signal.ticker+" holdings →");
+      link.href="/stocks/"+signal.ticker;
+      body.append(link);
+    }
+    return body;
+  }
+
+  function signalRow({signal:s,rank}) {
+    const item = element("details","sig");
+    const row = element("summary","sig-grid");
+    row.setAttribute("aria-label",[
+      "Rank "+(rank+1),s.ticker,s.issuer_name,s.quadrant_label,
+      number(s.institutional.funds_accumulating)+" funds adding",number(s.insider.n_buyers)+" buyers",
+      usd(s.insider.buy_value_usd)+" insider purchases","Score "+score(s.score)
+    ].filter(Boolean).join(", "));
+    const company = element("span","company");
+    company.append(element("b",null,s.ticker),element("small",null,s.issuer_name));
+    const category = element("span","classification",s.quadrant_label);
+    category.dataset.group = s.quadrant;
+    const mark = element("span","score",score(s.score));
+    const bar = element("i");
+    bar.style.width = Math.max(0,Math.min(100,s.score))+"%";
+    mark.append(bar);
+    row.append(element("span","rank",rank+1), company, category,
+      element("span","adding",number(s.institutional.funds_accumulating)),
+      element("span","buyers",number(s.insider.n_buyers)),
+      element("span","purchases",usd(s.insider.buy_value_usd)),mark,element("span","caret"));
+    item.append(row);
+    item.ontoggle = () => {
+      if (item.open && item.childElementCount===1) item.append(signalDetails(s));
+    };
+    return item;
+  }
+
+  function explore(root, data) {
+    const $ = selector => root.querySelector(selector);
+    const field = $("#cfl-filter"), order = $(".order"), more = $("#cfl-more");
+    const table = $("#cfl-signals"), mix = $("#cfl-mix"), clear = $("#clear-cluster");
+    const title = $("#cfl-title"), plot = $("#cfl-quad");
+    const all = data.signals.map((signal, rank)=>({signal,rank}));
+    const clusters = mapClusters(all);
+    const sorts = {
+      score:s=>s.score, funds:s=>s.institutional.funds_accumulating,
+      buyers:s=>s.insider.n_buyers, usd:s=>s.insider.buy_value_usd
+    };
+    let category, cluster, filtered, shown;
+
+    function appendPage() {
+      const slice = filtered.slice(shown, shown+pageSize);
+      table.append(...slice.map(signalRow));
+      shown += slice.length;
+      more.hidden = shown===filtered.length;
+      more.textContent = "Show "+Math.min(pageSize,filtered.length-shown)+" more";
+      $("#cfl-rankhint").textContent=number(shown)+" of "+number(filtered.length);
+    }
+    function refresh() {
+      const query = field.value.trim().toLowerCase();
+      const metric = sorts[order.value];
+      const selection = cluster ? cluster.rows : all;
+      filtered = selection.filter(({signal:s}) =>
+        (!category || category===s.quadrant) &&
+        (!query || [s.ticker,s.issuer_name].some(v=>String(v||"").toLowerCase().includes(query))));
+      if (order.value!=="score") filtered.sort((a,b)=>metric(b.signal)-metric(a.signal));
+      table.replaceChildren();
+      shown = 0;
+      appendPage();
+      if (!filtered.length) table.append(element("p","empty",all.length?"No matching signals.":"No signals for this period."));
+      clear.hidden = !(category || cluster || query);
+      clear.textContent=(category ? groups.get(category) : cluster ? "Map selection" : "Clear filters")+"  ×";
+      mix.querySelectorAll("button").forEach(button=>{
+        button.setAttribute("aria-pressed", String(button.dataset.group===category));
+      });
+      $(".reset").disabled=clear.hidden;
+    }
+    function draw() {
+      drawMap(plot, clusters, value=>select(null, value===cluster ? null : value), cluster);
+    }
+    function select(key, point, jump=true) {
+      category = key;
+      cluster = point;
+      field.value = "";
+      draw();
+      refresh();
+      if (jump) {
+        title.focus({preventScroll:true});
+        title.closest(".ranking").scrollIntoView({block:"start"});
+      }
+    }
+
+    mix.replaceChildren();
+    for (const [key,label] of groups) {
+      const count = all.filter(item=>item.signal.quadrant===key).length;
+      const share = all.length ? 100*count/all.length : 0;
+      const button = element("button","mix-row");
+      button.dataset.group = key;
+      button.disabled = count===0;
+      const bar = element("span","mini-bar");
+      const fill = element("i");
+      fill.style.width=share+"%";
+      bar.append(fill);
+      button.append(element("span",null,label),bar,element("b",null,number(count)),element("small",null,share.toFixed(1)+"%"));
+      button.onclick=()=>select(category===key?null:key,null);
+      mix.append(button);
+    }
+    more.onclick = () => {
+      const index = shown;
+      appendPage();
+      table.children[index]?.querySelector("summary")?.focus({preventScroll:true});
+    };
+    field.oninput = order.onchange = refresh;
+    clear.onclick = () => { select(null,null,false); field.focus(); };
+    $(".reset").onclick=()=>select(null,null,false);
+    refresh();
+    draw();
+    let width=plot.clientWidth;
+    const observer = new ResizeObserver(()=>{
+      if (plot.clientWidth && plot.clientWidth!==width) {
+        width=plot.clientWidth;
+        draw();
+      }
+    });
+    observer.observe(plot);
+    return () => observer.disconnect();
+  }
+
+  let dispose;
+  function leave() {
+    dispose?.();
+    dispose=null;
+  }
+
+  async function render() {
+    V.replaceChildren(document.getElementById("signal-view").content.cloneNode(true));
+    const root=V.querySelector(".cfl");
+    const content=root.querySelector("#cfl-content"), notice=root.querySelector("#cfl-notice");
+    const retry=root.querySelector("#cfl-retry"), time=root.querySelector("#cfl-time");
+    const buttons=root.querySelectorAll("[data-w]");
+    let version=0;
+
+    async function load() {
+      leave();
+      const current=++version;
+      for (const button of buttons) button.setAttribute("aria-pressed",String(Number(button.dataset.w)===windowDays));
+      content.hidden=retry.hidden=true;
+      time.textContent="";
+      notice.textContent="Loading signals…";
+      notice.hidden=false;
+      try {
+        const data=await api("/api/signals/confluence?window="+windowDays);
+        if (!root.isConnected || version!==current) return;
+        const {signals,kpis,metadata:meta={}}=data;
+        if (!Array.isArray(signals) || !kpis || (kpis.window_days!=null && kpis.window_days!==windowDays)) {
+          throw new Error("Missing or mismatched window");
+        }
+        const issues=[];
+        if (!LIVE) issues.push("Demo sample · illustrative data only.");
+        if (meta.served_from_cache && meta.cache_status!=="fresh") {
+          issues.push(meta.cache_status==="stale"?"Cached data is stale.":"Cache freshness unknown.");
+        }
+        notice.textContent=issues.join(" ");
+        notice.hidden=!issues.length;
+        const date=new Date(data.generated_at);
+        if (data.generated_at && Number.isFinite(date.getTime())) {
+          time.textContent = "Updated " + date.toLocaleString("en-GB",{
+            day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"UTC"
+          })+" UTC";
+          time.title=data.generated_at;
+        }
+        root.querySelector("#cfl-methodology").textContent=[meta.score_interpretation,meta.effective_universe]
+          .filter(v=>typeof v==="string").join(" ");
+        showMetrics(root,kpis);
+        content.hidden=false;
+        dispose=explore(root,data);
+      } catch {
+        if (!root.isConnected || current!==version) return;
+        content.hidden=true;
+        notice.hidden=retry.hidden=false;
+        notice.textContent="Data unavailable for this period. Choose another window or retry.";
+      }
+    }
+    retry.querySelector("button").onclick=load;
+    for (const button of buttons) button.onclick=()=>{
+      const next=Number(button.dataset.w);
+      if (next!==windowDays) { windowDays=next; load(); }
+    };
+    await load();
+  }
+  return {render,leave};
+})();
