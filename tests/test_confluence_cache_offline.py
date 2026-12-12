@@ -17,6 +17,7 @@ from smartmoney.api_signals import (
     confluence_cache_metadata, make_signals_blueprint,
 )
 from smartmoney.crosssignal import InstitutionalSignal
+from smartmoney.confluence_cache import cache_statuses, current_inputs
 from smartmoney.forms4 import Form4Client, parse_form4
 from smartmoney.db import Store
 from smartmoney.sample_confluence import sample_signals
@@ -46,20 +47,164 @@ def test_undated_invalid_or_future_cache_never_gets_a_freshness_attestation(gene
     assert health["edgar_refresh_verified"] is False
 
 
-def test_legacy_cache_is_served_with_explicit_unknown_age(tmp_path):
+def test_legacy_cache_without_scope_is_not_served_or_rewritten(tmp_path):
     original = {"metadata": {}, "signals": [{"ticker": "FIXTURE", "score": 12}], "kpis": {"n_signals": 1}}
     path = tmp_path / "confluence-90.json"
     path.write_text(json.dumps(original))
     before = path.read_bytes()
     app = Flask(__name__)
     app.register_blueprint(make_signals_blueprint(UnconfiguredConfluenceProvider(), cache_dir=tmp_path))
-    payload = app.test_client().get("/api/signals/confluence?window=90").get_json()
-    assert payload["signals"] == original["signals"]
-    assert "generated_at" not in payload
-    assert payload["metadata"]["served_from_cache"] is True
-    assert payload["metadata"]["cache_status"] == "unknown"
+    response = app.test_client().get("/api/signals/confluence?window=90")
+    assert response.status_code == 503
+    payload = response.get_json()
+    assert "signals" not in payload
+    assert payload["metadata"]["served_from_cache"] is False
+    assert payload["metadata"]["cache_status"] == "unverified"
     assert payload["metadata"]["edgar_refresh_verified"] is False
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("change", ["new_fund", "same_accession", "baseline", "ticker", "policy", "registry"])
+def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path, monkeypatch, change):
+    from tests.test_watch_panel_offline import seed, client, page, CIK, PERIODS
+    from smartmoney.watch_store import refresh
+
+    path = tmp_path / "market.db"
+    seed(path)
+    monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "1")
+    monkeypatch.setenv("SMARTMONEY_CONFLUENCE_LIVE", "1")
+    monkeypatch.setenv("SEC_UA", "fixture test@example.com")
+    http = client(tmp_path, monkeypatch)
+    monkeypatch.setattr("requests.sessions.Session.request", lambda *a, **k: pytest.fail("unexpected request"))
+    monkeypatch.setattr(Form4Client, "list_form4_accessions", lambda *a, **kw: [])
+    # Watch needs the provider's original ticker index in addition to the lookup.
+    def index(provider):
+        provider._issuer_ciks = {"AAPL": CIK}
+        return provider._issuer_ciks
+
+    monkeypatch.setattr(_StoreConfluence, "_issuer_index", index)
+    windows = (30, 90, 180)
+    assert run.cmd_confluence(str(path), "fixture test@example.com", windows) == 0
+    assert [item["status"] for item in cache_statuses(path, tmp_path)] == ["fresh"] * 3
+    assert http.get("/api/watch/v1/confluence").status_code == 200
+    assert page(http)["AAPL"]["signal"]
+    assert http.get("/signals/AAPL").status_code == 200
+    assert http.get("/api/signals/confluence?window=90&min_score=100").json["signals"] == []
+    assert http.get("/api/signals/confluence?window=45").status_code == 503
+    assert http.get("/api/signals/confluence").json["metadata"]["universe_coverage"]["report_date"] == PERIODS[0]
+    with Store(str(path)) as store:
+        if change == "new_fund":
+            for i, period in enumerate(PERIODS[:2]):
+                _save(store, "0000000002", "Second", "PM", f"0000000002-26-{i:06d}", "13F-HR",
+                      period, period, [("Apple", "037833100", 1000, 100 + i, "")])
+        elif change == "policy":
+            monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "2")
+        elif change == "registry":
+            monkeypatch.setattr(api, "active_ciks", lambda: {CIK})
+        else:
+            # Bypass the event journal, as happens with a ticker resolution.
+            accession = store._accession_for(CIK, PERIODS[int(change == "baseline")])["accession"]
+            if change == "ticker":
+                store.conn.execute("UPDATE holdings SET ticker='OTHER' WHERE accession=? AND ticker='MSFT'",
+                                   (accession,))
+            else:
+                store.conn.execute("UPDATE holdings SET shares=shares+1 WHERE accession=?", (accession,))
+            store.conn.commit()
+        # Also invalidate while pages are still in the WAL.
+        assert http.get("/api/watch/v1/confluence").status_code == 503
+    assert http.get("/api/watch/v1/panel").status_code == 503
+    refresh(path, tmp_path)
+    rows = page(http)
+    assert not any(row.get("signal") for row in rows.values())
+    if change == "same_accession":
+        assert rows["AAPL"]["managers"][0]["shares"] == 105
+    if change == "ticker":
+        assert "MSFT" not in rows
+    assert http.get("/signals/AAPL").status_code == 404
+    assert "Signals unavailable" in http.get("/signals").get_data(as_text=True)
+    statuses = cache_statuses(path, tmp_path)
+    assert [item["status"] for item in statuses] == ["scope_changed"] * 3
+    for window in windows:
+        response = http.get(f"/api/signals/confluence?window={window}")
+        assert response.status_code == 503 and "signals" not in response.json
+        assert response.json["metadata"]["edgar_refresh_verified"] is False
+        assert response.json["metadata"]["cache_status"] == "scope_changed"
+    calls = []
+    monkeypatch.setattr(run, "_precompute_confluence", lambda *args, **kwargs: calls.append(args[2]))
+    assert run.cmd_confluence(str(path), "fixture test@example.com", windows, if_due=True) == 0
+    assert calls == [[180, 90, 30]]
+
+
+def test_input_digest_is_memoized_for_unchanged_files_and_ignores_old_revisions(tmp_path, monkeypatch):
+    from tests.test_watch_panel_offline import seed, CIK, PERIODS
+    from smartmoney import confluence_cache
+
+    path = tmp_path / "market.db"
+    seed(path)
+    calls = []
+    hash_inputs = confluence_cache.input_sha256
+
+    def observed(*args):
+        calls.append(True)
+        return hash_inputs(*args)
+
+    monkeypatch.setattr(confluence_cache, "input_sha256", observed)
+    original = current_inputs(path)
+    assert current_inputs(path) == original and len(calls) == 1
+    with Store(str(path)) as store:
+        _save(store, CIK, "Fund One", "One", CIK + "-26-000005", "13F-HR/A",
+              PERIODS[1], PERIODS[-1], [("Apple", "037833100", 1000, 50, "")],
+              amendment_type="RESTATEMENT", amendment_number=1)
+    assert current_inputs(path) == original and len(calls) == 2
+
+
+def test_scope_matches_the_consensus_quarter_during_partial_publication(tmp_path, monkeypatch):
+    from tests.test_db_offline import AAPL
+    path = tmp_path / "market.db"
+    monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "3")
+    with Store(str(path)) as store:
+        for i in range(11):
+            cik = f"{i + 1:010d}"
+            for n, quarter in enumerate(["2025-12-31", "2026-03-31", "2026-06-30"][:2 + (i == 0)]):
+                _save(store, cik, f"Fund {i}", "PM", f"{cik}-26-{n:06d}", "13F-HR",
+                      quarter, quarter, [("Apple", AAPL, 1000, 100 + n * 5, "")])
+        store.apply_resolution(AAPL, "AAPL", None, "test", 1)
+    provider = _StoreConfluence(str(path), "fixture test@example.com")
+    result = provider._institutional(issuer_index={"AAPL": "0000320193"})
+    assert result["AAPL"].funds_accumulating == 11
+    scope = provider.confluence_metadata()["universe_coverage"]
+    assert scope["report_date"] == "2026-03-31"
+    assert current_inputs(path) == (scope["report_date"], scope["input_sha256"])
+
+
+@pytest.mark.parametrize("damage", ["unsigned", "wrong_window", "checksum", "malformed", "symlink"])
+def test_current_timestamp_does_not_authorize_an_invalid_cache(tmp_path, monkeypatch, damage):
+    from tests.test_watch_panel_offline import seed, client
+    from tests.confluence_fixtures import dated_cache
+    path = tmp_path / "market.db"
+    seed(path)
+    http = client(tmp_path, monkeypatch)
+    cache = tmp_path / "confluence-90.json"
+    original = dated_cache(path, {"signals": [{"ticker": "AAPL"}]})
+    cache.write_text(json.dumps(original))
+    assert cache_statuses(path, tmp_path)[1]["status"] == "fresh"
+    other = tmp_path / "candidate.json"
+    if damage == "unsigned":
+        del original["metadata"]["universe_coverage"]["input_sha256"]
+    elif damage == "wrong_window":
+        original["kpis"]["window_days"] = 30
+    elif damage == "checksum":
+        original["metadata"]["universe_coverage"]["input_sha256"] = "0" * 64
+    if damage == "symlink":
+        cache.rename(other)
+        cache.symlink_to(other)
+    else:
+        other.write_text("{" if damage == "malformed" else json.dumps(original))
+        other.replace(cache)
+    assert cache_statuses(path, tmp_path)[1]["status"] != "fresh"
+    assert http.get("/api/signals/confluence?window=90").status_code == 503
+    assert http.get("/api/watch/v1/confluence").status_code == 503
+    assert http.get("/signals/AAPL").status_code == 404
 
 
 @pytest.mark.parametrize("failure", [None, "fetch", "mapping"])
@@ -107,13 +252,19 @@ def test_strict_form4_fetch_reports_a_failed_filing(monkeypatch):
         client.insider_filings("0000000001", strict=True)
 
 
-@pytest.mark.parametrize("fail_second_window", [False, True])
-def test_precompute_publishes_complete_windows_atomically_and_preserves_failed_runs(tmp_path, monkeypatch, fail_second_window):
+@pytest.mark.parametrize("failure", [None, "incomplete", "scope_changed"])
+def test_precompute_publishes_complete_windows_atomically_and_preserves_failed_runs(tmp_path, monkeypatch, failure):
+    from tests.confluence_fixtures import dated_cache
+    from tests.test_watch_panel_offline import seed
+
+    db = tmp_path / "fixture.db"
+    seed(db)
     monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
     paths = [tmp_path / f"confluence-{window}.json" for window in (30, 90)]
     for path in paths:
         path.write_text('{"previous":true}')
     calculated = []
+    stamp = {}
 
     class FixtureProvider:
         def __init__(self, *args, **kwargs):
@@ -125,10 +276,15 @@ def test_precompute_publishes_complete_windows_atomically_and_preserves_failed_r
             return sample_signals(window)
 
         def confluence_metadata(self):
-            return {"generated_at": NOW.isoformat(), "edgar_refresh_verified": not (fail_second_window and self.window == 30)}
+            payload = dated_cache(db, {"signals": sample_signals(self.window)}, self.window)
+            stamp[self.window] = payload["generated_at"]
+            if self.window == 30 and failure == "scope_changed":
+                monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "42")
+            return {**payload["metadata"], "generated_at": payload["generated_at"],
+                    "edgar_refresh_verified": not (failure == "incomplete" and self.window == 30)}
 
     monkeypatch.setattr("smartmoney.api._StoreConfluence", FixtureProvider)
-    if fail_second_window:
+    if failure:
         with pytest.raises(ConfluenceUnavailable):
             run.cmd_confluence(str(tmp_path / "fixture.db"), "13flow-tests test@example.com", [30, 90])
         assert all(path.read_text() == '{"previous":true}' for path in paths)
@@ -137,7 +293,7 @@ def test_precompute_publishes_complete_windows_atomically_and_preserves_failed_r
         run.cmd_confluence(str(tmp_path / "fixture.db"), "13flow-tests test@example.com", [30, 90])
         for path in paths:
             payload = json.loads(path.read_text())
-            assert payload["generated_at"] == NOW.isoformat()
+            assert payload["generated_at"] == stamp[payload["kpis"]["window_days"]]
             assert payload["metadata"]["edgar_refresh_verified"] is True
             assert payload["signals"]
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
@@ -169,7 +325,7 @@ def test_unmapped_securities_are_disclosed_without_scoring_or_mutating_holdings(
                   [("Security fixture", f"{n:09d}", 100, 10, "") for n in range(1, 6)])
         for n, ticker in enumerate(tickers, 1):
             store.conn.execute("UPDATE holdings SET ticker=? WHERE cusip=?", (ticker, f"{n:09d}"))
-    monkeypatch.setattr(api, "_trusted_active_ciks", lambda store: (ciks, {}))
+    monkeypatch.setattr(api, "_trusted_active_ciks", lambda store: (ciks, {"current_quarter": "2026-06-30"}))
     monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "3")
     provider = _StoreConfluence(str(path), "13flow-tests test@example.com")
     monkeypatch.setattr(provider, "_issuer_index", lambda: {"AAPL": "0000000001", "BRK-B": "0000000002"})

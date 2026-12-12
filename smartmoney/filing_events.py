@@ -34,9 +34,10 @@ def _json(value):
 
 def _snapshot(conn, cik, report_date):
     row = conn.execute(
-        """SELECT p.*, f.total_value AS reported_value, fn.label
+        """SELECT p.*, f.total_value AS reported_value, fn.label, u.direction
            FROM latest_filings lf JOIN portfolio_filings p ON p.accession=lf.accession
            JOIN filings f ON f.accession=p.accession JOIN funds fn ON fn.cik=p.cik
+           LEFT JOIN filing_unit_flags u ON u.accession=lf.accession
            WHERE lf.cik=? AND lf.report_date=?""", (cik, report_date),
     ).fetchone()
     if row is None:
@@ -51,7 +52,9 @@ def _snapshot(conn, cik, report_date):
         """SELECT cusip,put_call,ticker,shares,value_usd FROM portfolio_holdings
            WHERE accession=? ORDER BY cusip,put_call""", (row["accession"],),
     ).fetchall()
-    complete = row["composition_status"] == "complete"
+    complete = row["composition_status"] == "complete" and not row["direction"] and any(
+        h["cusip"] != "000000000" and h["shares"] > 0 and h["value_usd"] > 0 for h in holdings
+    )
     state = {
         "accession": row["accession"], "form": row["form"],
         "published_on": row["filing_date"], "amendment_type": row["amendment_type"],

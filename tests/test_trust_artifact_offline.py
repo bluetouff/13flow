@@ -90,7 +90,7 @@ def test_artifact_does_not_scan_historical_holdings(tmp_path, monkeypatch):
                 )
                 s.conn.executemany(
                     "INSERT INTO holdings(accession,cusip,value_usd,shares,weight) VALUES(?,?,100,1,?)",
-                    ((accession, f"{n:09d}", 1 / 300) for n in range(300)),
+                    ((accession, f"{n+1:09d}", 1 / 300) for n in range(300)),
                 )
 
     # Measure work, not wall time. Count all connections on a cold API request.
@@ -110,5 +110,5 @@ def test_artifact_does_not_scan_historical_holdings(tmp_path, monkeypatch):
     artifact = _client(path, monkeypatch, ciks).get("/api/trust-artifact").get_json()
     assert 0 < steps <= 200_000
     assert artifact["ticker_count"] == artifact["sample_limit"] == 250
-    assert [r["symbol"] for r in artifact["rows"]] == [f"{n:09d}" for n in range(250)]
+    assert [r["symbol"] for r in artifact["rows"]] == [f"{n+1:09d}" for n in range(250)]
     assert all(r["value_usd"] == 200 and r["fund_count"] == 2 for r in artifact["rows"])

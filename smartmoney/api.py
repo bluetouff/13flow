@@ -50,7 +50,7 @@ from flask import (
 from werkzeug.exceptions import HTTPException
 
 from .analytics import consensus_moves
-from .registry import Fund, active_ciks
+from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
 from .diff import Move, diff_portfolios
 from .netsec import AddressError, validate_email_recipient
@@ -82,10 +82,17 @@ def _public_active_ciks(store: Store) -> set[str]:
     rows = store.conn.execute("SELECT cik FROM funds").fetchall()
     db_ciks = {r["cik"] for r in rows}
     active = active_ciks() & db_ciks
+    if db_ciks.intersection(ARCHIVES):
+        # Preserve the registry of a snapshot predating a reporting change.
+        period = store.conn.execute("SELECT MAX(report_date) FROM filings").fetchone()[0]
+        return active | {c for c in db_ciks.intersection(ARCHIVES)
+                         if period and period < ARCHIVES[c]["since"]}
     return active if active else db_ciks
 
 
 def _fund_rows(store: Store, ciks: set[str] | None = None) -> list[dict]:
+    if ciks == set():
+        return []
     if ciks:
         values = tuple(sorted(ciks))
         rows = store.conn.execute(
@@ -99,7 +106,9 @@ def _fund_rows(store: Store, ciks: set[str] | None = None) -> list[dict]:
 
 
 def _latest_filings_count(store: Store, ciks: set[str] | None = None) -> int:
-    if not ciks:
+    if ciks == set():
+        return 0
+    if ciks is None:
         return store.conn.execute("SELECT COUNT(*) c FROM latest_filings").fetchone()["c"] or 0
     values = tuple(sorted(ciks))
     return store.conn.execute(
@@ -109,7 +118,9 @@ def _latest_filings_count(store: Store, ciks: set[str] | None = None) -> int:
 
 
 def _latest_filings_date(store: Store, fn: str, ciks: set[str] | None = None):
-    if not ciks:
+    if ciks == set():
+        return None
+    if ciks is None:
         return store.conn.execute(f"SELECT {fn}(report_date) d FROM latest_filings").fetchone()["d"]
     values = tuple(sorted(ciks))
     return store.conn.execute(
@@ -222,22 +233,20 @@ class _StoreConfluence:
         return self._issuer_ciks
 
     def _institutional(self, issuer_index: dict | None = None):
+        from .confluence_cache import input_sha256, scan_min_funds
         from .crosssignal import InstitutionalSignal
         s = Store(self._db_path, read_only=True)
         try:
             s.conn.execute("BEGIN")
-            row = s.conn.execute("SELECT MAX(report_date) d FROM filings").fetchone()
-            rd = row["d"] if row else None
-            if not rd:
+            trusted, gate = _trusted_active_ciks(s)
+            rd = gate["current_quarter"]
+            if not rd or not trusted:
                 return {}
-            trusted, _gate = _trusted_active_ciks(s)
             ciks = sorted(trusted)
             # Only scan Form 4s for tickers with meaningful institutional accumulation.
             # min_funds=1 means "any single fund bought" -> ~1000 tickers -> hours of Form 4
             # fetches. The conviction quadrant needs multiple funds anyway, so gate here.
-            import os as _os
-            _scan_min = int(_os.environ.get("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "3"))
-            adds = consensus_moves(s, ciks, rd, kinds=(Move.NEW, Move.ADD), min_funds=_scan_min)
+            adds = consensus_moves(s, ciks, rd, kinds=(Move.NEW, Move.ADD), min_funds=scan_min_funds())
             # trims still computed at min_funds=1 (cheap, DB-only, no network)
             trims = consensus_moves(s, ciks, rd, kinds=(Move.EXIT, Move.TRIM), min_funds=1)
             trim_by_ticker = {m.ticker.upper(): m.n_funds for m in trims if m.ticker}
@@ -260,16 +269,15 @@ class _StoreConfluence:
                 eligible.append(m)
             # Materialize the composed holdings once, rather than rebuilding the
             # portfolio view for every ticker. Keep the same per-fund calculation.
-            labels = sorted({label for m in eligible for label in m.funds})
             holdings_by_ticker = {}
-            if labels:
+            if eligible:
                 rows = s.conn.execute(
                     f"""SELECT fn.label, UPPER(h.ticker) AS ticker, h.value_usd, h.weight
                         FROM latest_filings lf
                         JOIN portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
                         JOIN funds fn ON fn.cik=lf.cik
-                        WHERE lf.report_date=? AND fn.label IN ({_placeholders(labels)})""",
-                    (rd, *labels),
+                        WHERE lf.report_date=? AND lf.cik IN ({_placeholders(ciks)})""",
+                    (rd, *ciks),
                 )
                 eligible_tickers = {m.ticker.upper() for m in eligible}
                 for row in rows:
@@ -292,6 +300,7 @@ class _StoreConfluence:
             if issuer_index is not None:
                 self._edgar_refresh.scope = {
                     "report_date": rd,
+                    "input_sha256": input_sha256(s, trusted, rd),
                     "candidate_tickers": len(candidate_tickers),
                     "eligible_tickers": len(out),
                     "excluded_tickers": sorted(excluded.values(), key=lambda item: item["ticker"]),
@@ -324,7 +333,8 @@ class _StoreConfluence:
 
     def confluence_metadata(self) -> dict:
         import os as _os
-        scan_min = int(_os.environ.get("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "3"))
+        from .confluence_cache import scan_min_funds
+        scan_min = scan_min_funds()
         refresh = getattr(self._edgar_refresh, "result", None)
         return {
             "provider": "live_store_confluence",
@@ -522,8 +532,8 @@ def _enrich_confluence_cache_payload(db_path: str, payload: dict) -> dict:
         # portfolio_holdings per ticker used to rebuild the composed view hundreds
         # of times, exceeding the web worker's timeout even with a cached response.
         store.conn.execute("BEGIN")
-        row = store.conn.execute("SELECT MAX(report_date) d FROM filings").fetchone()
-        report_date = row["d"] if row else None
+        scope = (out.get("metadata") or {}).get("universe_coverage") or {}
+        report_date = scope.get("report_date") or store.conn.execute("SELECT MAX(report_date) FROM filings").fetchone()[0]
         if not report_date:
             return out
 
@@ -669,7 +679,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     # Confluence (13F × Form 4) signals endpoint. Resolution order at request time:
     #   1) a precomputed cache file in SMARTMONEY_CACHE_DIR (run.py --confluence) — instant, no network
-    #   2) live provider if SMARTMONEY_CONFLUENCE_LIVE=1 + SEC_UA (fetches Form 4 from EDGAR per request)
+    #   2) optional local provider if SMARTMONEY_CONFLUENCE_LIVE=1 + SEC_UA (never on read-only workers)
     #   3) explicit demo provider only when SMARTMONEY_CONFLUENCE_DEMO=1
     # Without cache/live/demo the endpoint returns a 503 JSON error. No silent samples.
     from .api_signals import (
@@ -677,7 +687,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         SampleConfluenceProvider,
         UnconfiguredConfluenceProvider,
     )
-    if _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_LIVE")) and os.environ.get("SEC_UA"):
+    if not read_only and _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_LIVE")) and os.environ.get("SEC_UA"):
         confluence_provider = _StoreConfluence(db_path, os.environ["SEC_UA"])
     elif demo_mode or _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
         confluence_provider = SampleConfluenceProvider()
@@ -687,6 +697,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     app.register_blueprint(make_signals_blueprint(
         confluence_provider,
         cache_dir=_cache_dir,
+        db_path=db_path,
         cache_enricher=lambda payload: _enrich_confluence_cache_payload(db_path, payload),
     ))
 
@@ -1668,7 +1679,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 cik=cik, fund_label=pf.fund_label, report_date="", form="")
             rep = diff_portfolios(prev, pf)
 
-            positions = sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True)
+            available = pf.availability == "available"
+            positions = sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True) if available else []
             pos_json = [{
                 "cusip": p.cusip, "ticker": p.ticker, "issuer": p.issuer,
                 "put_call": p.put_call, "shares": p.shares,
@@ -1698,7 +1710,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             payload = {
                 "cik": cik, "label": pf.fund_label, "manager": frow.get("manager"),
                 "report_date": pf.report_date, "prev_report_date": prev_q,
-                "form": pf.form, "aum": pf.total_value, "n_positions": len(pf.positions),
+                "form": pf.form, "aum": pf.total_value if available else None,
+                "n_positions": len(positions) if available else None,
+                "portfolio_status": pf.availability,
+                "archive": ARCHIVES.get(cik) if cik in ARCHIVES and cik not in _public_active_ciks(s) else None,
                 "quarters": s.quarters(cik),
                 "positions": pos_json, "moves": moves, "conviction": conviction,
                 "moves_status": rep.status,
@@ -1706,7 +1721,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "source_accessions": pf.source_accessions,
             }
 
-            if do_value and provider is not None:
+            if available and do_value and provider is not None:
                 vp = value_portfolio(pf, provider)
                 vmap = {(p.cusip, p.put_call): p for p in vp.positions}
                 for pj in pos_json:
@@ -1774,7 +1789,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             pfs = {}
             for cik in ciks:
                 pf = s.load_portfolio(cik, date)
-                if pf is None:
+                if pf is None or pf.availability != "available":
                     continue
                 pfs[cik] = pf
                 funds_meta.append({"cik": cik, "label": pf.fund_label,
@@ -1815,6 +1830,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     @app.get("/api/data-quality")
     def data_quality_ep():
+        from .confluence_cache import cache_statuses
         threshold = clean_float(request.args.get("threshold"), 100.0, 2.0, 10000.0)
         limit = clean_int(request.args.get("limit"), 100, 1, 500)
         s = store()
@@ -1823,6 +1839,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 s, aum_jump_threshold=threshold, limit=limit,
                 active_ciks=_public_active_ciks(s), include_gate=True,
             )
+            report["confluence_caches"] = cache_statuses(db_path, _cache_dir)
+            known = {r[0] for r in s.conn.execute("SELECT cik FROM funds")}
+            active = {f["cik"] for f in report["quality_gate"]["funds"]}
+            report["reporting_changes"] = [
+                {"cik": cik, **record} for cik, record in ARCHIVES.items()
+                if cik in known and cik not in active
+            ]
             return jsonify(report)
         finally:
             s.close()
@@ -2124,7 +2147,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     affected_by_ticker[row["ticker"]].add(row["cik"])
 
         excluded_funds = [d for d in gate["funds"] if not d["signal_eligible"]]
-        trusted = sorted(gate["trusted_ciks"])
+        trusted = sorted(gate["comparable_ciks"])
         results = []
         for t in tickers:
             rows = holders[t]
@@ -2170,7 +2193,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     quality_flags.append({"type": "excluded_holder", "fund": {
                         "cik": decision["cik"], "label": decision["label"]},
                         "reasons": decision["reasons"]})
-            for bucket in ("warnings", "freshness_warnings", "amendment_warnings"):
+            for bucket in ("warnings", "freshness_warnings", "amendment_warnings", "portfolio_warnings"):
                 for w in quality.get(bucket, []):
                     if w.get("affects_current_quarter") is False:
                         continue
@@ -2370,7 +2393,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             trusted, gate = _trusted_active_ciks(s)
             if not trusted:
                 return [], None, gate
-            latest = _latest_filings_date(s, "MAX", trusted)
+            latest = gate["current_quarter"]
             if not latest:
                 return [], None, gate
             values = tuple(sorted(trusted))
@@ -2619,7 +2642,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             movements = []
             current = current_by_fund[ticker]
             previous = previous_by_fund[ticker]
-            for cik in sorted(current.keys() | previous.keys()):
+            for cik in sorted((current.keys() | previous.keys()).intersection(gate["comparable_ciks"])):
                 curr = current.get(cik)
                 prev = previous.get(cik)
                 move = _stock_move(prev, curr)
@@ -3654,7 +3677,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 return {
                     "fund": {"cik": cik, "label": pf.fund_label},
                     "filing": filing_payload(frow),
-                    "positions": [position_payload(p) for p in pf.positions.values()],
+                    "portfolio_status": pf.availability,
+                    "positions": [position_payload(p) for p in pf.positions.values()]
+                    if pf.availability == "available" else [],
                 }
             finally:
                 s.close()
@@ -3915,8 +3940,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 quality = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
                 gate = quality["quality_gate"]
                 warnings_by_cik = {}
-                for w in quality["warnings"]:
-                    warnings_by_cik.setdefault(w["fund"]["cik"], []).append(w)
+                for key in ("warnings", "amendment_warnings", "portfolio_warnings"):
+                    for w in quality[key]:
+                        warnings_by_cik.setdefault(w["fund"]["cik"], []).append(w)
                 for w in quality.get("freshness_warnings", []):
                     warnings_by_cik.setdefault(w["fund"]["cik"], []).append(w)
                 for w in quality.get("duplicate_label_warnings", []):
@@ -3982,6 +4008,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     w for w in quality.get("amendment_warnings", []) if w["fund"]["cik"] == cik
                 )
                 fund_warnings.extend(
+                    w for w in quality["portfolio_warnings"] if w["fund"]["cik"] == cik
+                )
+                fund_warnings.extend(
                     w for w in quality.get("freshness_warnings", [])
                     if w["fund"]["cik"] == cik
                 )
@@ -3990,7 +4019,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     if any(f["cik"] == cik for f in w.get("funds", []))
                 )
                 frow = s.fund_row(cik) or {}
-                positions = sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True)
+                available = pf.availability == "available"
+                positions = sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True) if available else []
                 changes = sorted(
                     diff.changes,
                     key=lambda c: (c.move.value == Move.HOLD.value,
@@ -4022,8 +4052,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "portfolio": {
                         "report_date": pf.report_date,
                         "form": pf.form,
-                        "aum": pf.total_value,
-                        "n_positions": len(pf.positions),
+                        "status": pf.availability,
+                        "aum": pf.total_value if available else None,
+                        "n_positions": len(positions) if available else None,
                         "positions_total": len(positions),
                         "positions_returned": min(len(positions), limit_positions),
                         "positions": [position_payload(p) for p in positions[:limit_positions]],
@@ -4938,9 +4969,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 accession_filter = f"WHERE f.cik IN ({placeholders})"
                 accession_args = active_values
             else:
-                filings = s.conn.execute("SELECT COUNT(*) c FROM filings").fetchone()["c"] or 0
-                latest_filing_date = s.conn.execute("SELECT MAX(filing_date) d FROM filings").fetchone()["d"]
-                accession_filter = ""
+                filings = 0
+                latest_filing_date = None
+                accession_filter = "WHERE 0"
                 accession_args = ()
             latest_rows = _latest_filings_count(s, active)
             latest = _latest_filings_date(s, "MAX", active)
@@ -5012,6 +5043,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "unit_scale_candidates": quality["unit_scale_candidates"],
                 "current_unit_scale_candidates": quality["current_unit_scale_candidates"],
                 "historical_unit_scale_candidates": quality["historical_unit_scale_candidates"],
+                "amendment_warnings": quality["amendment_warnings"],
+                "portfolio_warnings": quality["portfolio_warnings"],
                 "current_review_items": quality["current_review_items"],
                 "historical_review_items": quality["historical_review_items"],
                 "outside_current_quarter_review_items": quality["outside_current_quarter_review_items"],
@@ -6975,6 +7008,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                COUNT(*) AS position_count
                         FROM portfolio_holdings
                         WHERE accession IN ({_placeholders(accessions)})
+                          AND accession NOT IN (SELECT accession FROM filing_unit_flags)
+                          AND cusip NOT IN ('','000000000') AND shares>0 AND value_usd>0
                           AND COALESCE(NULLIF(ticker, ''), cusip) IS NOT NULL
                         GROUP BY symbol
                         ORDER BY value_usd DESC, fund_count DESC, symbol ASC
@@ -7448,17 +7483,22 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
 
     def _page_signals(ticker: str | None = None) -> list[dict]:
-        path = os.path.join(_cache_dir, "confluence-90.json")
+        from pathlib import Path
+        from .confluence_cache import cache_health, read_cache
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                signals = json.load(fh).get("signals") or []
+            data = read_cache(Path(_cache_dir) / "confluence-90.json")
+            if not cache_health(db_path, 90, payload=data)["edgar_refresh_verified"]:
+                return []
+            signals = data["signals"]
             # The list renders only the original score, issuer and rationale.
             if ticker is None:
                 return signals
             for signal in signals:
                 if str(signal.get("ticker") or "").upper() == ticker:
-                    return _enrich_confluence_cache_payload(db_path, {"signals": [signal]})["signals"]
-        except (OSError, ValueError):
+                    if data["metadata"].get("institutional_enrichment"):
+                        return [signal]
+                    return _enrich_confluence_cache_payload(db_path, {**data, "signals": [signal]})["signals"]
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             return []
         return []
 
@@ -7479,10 +7519,22 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             if pf is None:
                 abort(404)
             frow = filing_row_for(s, cik, pf.report_date)
-            positions = sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True)
+            positions = (sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True)
+                         if pf.availability == "available" else [])
+            archive = ARCHIVES.get(cik) if cik not in _public_active_ciks(s) else None
         finally:
             s.close()
         sec = sec_accession_url(cik, frow["accession"]) if frow else "#"
+        notice = ""
+        if archive:
+            notice = f'<p class="lede">Archived since {html_escape(archive["since"])}. '
+            if archive.get("successor_cik"):
+                notice += (f'<a href="/funds/{html_escape(archive["successor_cik"])}">'
+                           f'{html_escape(archive["reporting_managers"][0])}</a> reports separately. ')
+            notice += '<a href="/app#quality">Reporting changes</a></p>'
+        if pf.availability != "available":
+            notice += ('<p class="lede">Holdings and valuation unavailable pending review. '
+                       '<a href="/app#quality">Data quality</a></p>')
         rows = "".join(
             f"<tr><td><a href=\"/stocks/{html_escape(p.ticker or p.cusip)}\">{html_escape(p.ticker or '-')}</a>"
             f"<div class=\"meta\">{html_escape(p.cusip)}</div></td>"
@@ -7494,8 +7546,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             '<a class="trail" href="/funds">← All funds</a>'
             f'<header class="directory-heading"><h1>{html_escape(pf.fund_label)}</h1>'
             '<a class="pill" href="/app#compare">Compare funds →</a></header>'
+            f'{notice}'
             f"<p class=\"lede\">Latest 13F portfolio for {html_escape(pf.report_date)}. "
             f"<a class=\"sec\" href=\"{html_escape(sec)}\" rel=\"noopener\" target=\"_blank\">SEC filing {html_escape(frow['accession'] if frow else '')}</a></p>"
+        )
+        if not positions:
+            return _html_response(pf.fund_label, body)
+        body += (
             f"<div class=\"sheet holdings\"><div class=\"sheet-h\"><h2>Reported holdings</h2>"
             f"<span class=\"meta\">{min(80, len(positions))} of {len(positions)} · USD</span></div>"
             f"<table><thead><tr><th>Ticker</th><th>Issuer</th><th>Weight</th><th>Value</th></tr></thead><tbody>{rows}</tbody></table></div>"

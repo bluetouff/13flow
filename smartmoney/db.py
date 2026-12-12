@@ -23,7 +23,7 @@ from typing import Optional
 
 from .edgar import Filing
 from .portfolio import Portfolio, Position
-from . import amendments, filing_events
+from . import amendments, filing_checks, filing_events
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS funds (
@@ -111,12 +111,18 @@ class Store:
                 "SELECT 1 FROM sqlite_master WHERE type='view' AND name='portfolio_filings'"
             ).fetchone():
                 amendments.install_legacy_read_views(self.conn)
+            if not self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='filing_unit_flags'"
+            ).fetchone():
+                self.conn.execute("""CREATE TEMP VIEW filing_unit_flags AS
+                    SELECT NULL AS accession, NULL AS direction, NULL AS divergent,
+                           NULL AS comparable WHERE 0""")
             return
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
-        self.conn.executescript(SCHEMA)
+        self.conn.executescript(SCHEMA + filing_checks.SCHEMA)
         self._migrate()
         self.conn.executescript("BEGIN IMMEDIATE;\n" + amendments.SCHEMA + filing_events.SCHEMA + "\nCOMMIT;")
         self.conn.commit()
@@ -172,43 +178,49 @@ class Store:
         self.upsert_fund(cik, pf.fund_label, manager)
         with self.conn:  # transaction
             filing_events.capture(self.conn, cik, filing.report_date, baseline=True)
-            self.conn.execute(
-                """INSERT INTO filings(accession, cik, form, filing_date, report_date,
-                                       total_value, n_positions, fetched_at)
-                   VALUES (?,?,?,?,?,?,?,?)
-                   ON CONFLICT(accession) DO UPDATE SET
-                       form=excluded.form, filing_date=excluded.filing_date,
-                       report_date=excluded.report_date, total_value=excluded.total_value,
-                       n_positions=excluded.n_positions, fetched_at=excluded.fetched_at""",
-                (
-                    filing.accession, cik, filing.form, filing.filing_date,
-                    filing.report_date, pf.total_value, len(pf.positions),
-                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                ),
-            )
-            # Replace holdings for this accession (idempotent re-save).
-            self.conn.execute("DELETE FROM holdings WHERE accession=?", (filing.accession,))
-            self.conn.executemany(
-                """INSERT INTO holdings(accession, cusip, put_call, issuer, title_of_class,
-                                        ticker, figi_name, ticker_source, ticker_confidence,
-                                        value_usd, shares, weight)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                [
-                    (filing.accession, p.cusip, p.put_call, p.issuer, p.title_of_class,
-                     p.ticker, p.figi_name, p.ticker_source, p.ticker_confidence,
-                     p.value_usd, p.shares, p.weight)
-                    for p in pf.positions.values()
-                ],
-            )
-            self.conn.execute(
-                """INSERT INTO filing_revisions(accession,amendment_type,amendment_number,status)
-                   VALUES (?,?,?,'pending') ON CONFLICT(accession) DO UPDATE SET
-                   amendment_type=excluded.amendment_type,
-                   amendment_number=excluded.amendment_number""",
-                (filing.accession, filing.amendment_type, filing.amendment_number),
-            )
+            self._write_filing(pf, filing)
             amendments.rebuild_quarter(self.conn, cik, filing.report_date)
+            filing_checks.refresh_units(self, {filing.report_date})
             filing_events.capture(self.conn, cik, filing.report_date)
+
+    def _write_filing(self, pf: Portfolio, filing: Filing) -> None:
+        """Write one accession inside the caller’s quarter transaction."""
+        cik = filing.cik.zfill(10)
+        self.conn.execute(
+            """INSERT INTO filings(accession, cik, form, filing_date, report_date,
+                                   total_value, n_positions, fetched_at)
+               VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(accession) DO UPDATE SET
+                   form=excluded.form, filing_date=excluded.filing_date,
+                   report_date=excluded.report_date, total_value=excluded.total_value,
+                   n_positions=excluded.n_positions, fetched_at=excluded.fetched_at""",
+            (
+                filing.accession, cik, filing.form, filing.filing_date,
+                filing.report_date, pf.total_value, len(pf.positions),
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            ),
+        )
+        # Replace holdings for this accession (idempotent re-save).
+        self.conn.execute("DELETE FROM holdings WHERE accession=?", (filing.accession,))
+        self.conn.executemany(
+            """INSERT INTO holdings(accession, cusip, put_call, issuer, title_of_class,
+                                    ticker, figi_name, ticker_source, ticker_confidence,
+                                    value_usd, shares, weight)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [
+                (filing.accession, p.cusip, p.put_call, p.issuer, p.title_of_class,
+                 p.ticker, p.figi_name, p.ticker_source, p.ticker_confidence,
+                 p.value_usd, p.shares, p.weight)
+                for p in pf.positions.values()
+            ],
+        )
+        self.conn.execute(
+            """INSERT INTO filing_revisions(accession,amendment_type,amendment_number,status)
+               VALUES (?,?,?,'pending') ON CONFLICT(accession) DO UPDATE SET
+               amendment_type=excluded.amendment_type,
+               amendment_number=excluded.amendment_number""",
+            (filing.accession, filing.amendment_type, filing.amendment_number),
+        )
 
     # --- read --------------------------------------------------------------
     def _fund_label(self, cik: str) -> str:
@@ -251,7 +263,9 @@ class Store:
     def load_filing_portfolio(self, accession: str) -> Optional[Portfolio]:
         """Load the composition belonging to this exact filing, including older revisions."""
         finfo = self.conn.execute(
-            "SELECT * FROM portfolio_filings WHERE accession=?", (accession,)
+            """SELECT f.*, u.direction FROM portfolio_filings f
+               LEFT JOIN filing_unit_flags u ON u.accession=f.accession WHERE f.accession=?""",
+            (accession,)
         ).fetchone()
         if finfo is None:
             return None
@@ -259,8 +273,14 @@ class Store:
         pf = Portfolio(cik=cik, fund_label=self._fund_label(cik),
                        report_date=finfo["report_date"], form=finfo["form"],
                        composition_status=finfo["composition_status"],
+                       unit_mismatch=finfo["direction"] is not None,
                        source_accessions=finfo["source_accessions"].split(","))
-        for h in self.conn.execute("SELECT * FROM portfolio_holdings WHERE accession=?", (accession,)):
+        # A single-source filing does not need the aggregate/window view.
+        query = ("SELECT * FROM portfolio_holdings WHERE accession=?" if len(pf.source_accessions) > 1
+                 else "SELECT * FROM holdings WHERE accession=?")
+        for h in self.conn.execute(query, (accession,)):
+            if h["cusip"] == "000000000":  # legacy placeholder; preserve the raw SQLite row
+                continue
             pos = Position(
                 cusip=h["cusip"], issuer=h["issuer"], title_of_class=h["title_of_class"],
                 put_call=h["put_call"], value_usd=h["value_usd"], shares=h["shares"],
@@ -294,8 +314,12 @@ class Store:
                    GROUP_CONCAT(DISTINCT fn.label) AS funds
             FROM latest_filings lf
             JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN portfolio_filings pf ON pf.accession = lf.accession
             JOIN funds fn   ON fn.cik = lf.cik
             WHERE lf.report_date = ? {cik_sql}
+              AND pf.composition_status = 'complete' AND pf.total_value > 0
+              AND NOT EXISTS (SELECT 1 FROM filing_unit_flags u WHERE u.accession=lf.accession)
+              AND h.cusip NOT IN ('','000000000') AND h.shares > 0 AND h.value_usd > 0
             GROUP BY h.cusip
             HAVING n_funds >= ?
             ORDER BY n_funds DESC, total_value DESC
@@ -312,7 +336,10 @@ class Store:
                    h.value_usd AS value_usd, h.weight AS weight
             FROM latest_filings lf
             JOIN portfolio_holdings h ON h.accession = lf.accession
+            JOIN portfolio_filings p ON p.accession=lf.accession
             WHERE lf.cik = ? AND h.cusip = ? AND h.put_call = ''
+              AND p.composition_status='complete' AND h.shares>0 AND h.value_usd>0
+              AND lf.accession NOT IN (SELECT accession FROM filing_unit_flags)
             ORDER BY lf.report_date
             """,
             (cik.zfill(10), cusip.upper()),
@@ -451,8 +478,13 @@ class Store:
             return {}
         cik_sql, cik_args = _cik_filter(ciks)
         cur = self.conn.execute(
-            f"""SELECT lf.cik, lf.report_date, f.total_value, f.n_positions
+            f"""SELECT lf.cik, lf.report_date,
+                       CASE WHEN f.composition_status='complete' AND f.total_value>0
+                            AND u.accession IS NULL THEN f.total_value END AS total_value,
+                       CASE WHEN f.composition_status='complete' AND f.total_value>0
+                            THEN f.n_positions END AS n_positions
                 FROM latest_filings lf JOIN portfolio_filings f ON f.accession = lf.accession
+                LEFT JOIN filing_unit_flags u ON u.accession=lf.accession
                 WHERE 1=1 {cik_sql} ORDER BY lf.cik, lf.report_date""",
             cik_args,
         )

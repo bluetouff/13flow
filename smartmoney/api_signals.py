@@ -218,7 +218,8 @@ def merge_methodology_metadata(payload: dict, provider_metadata: dict | None = N
     return out
 
 
-def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_enricher=None) -> Blueprint:
+def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_enricher=None,
+                           *, db_path=None) -> Blueprint:
     bp = Blueprint("signals", __name__)
 
     @bp.get("/api/signals/confluence")
@@ -234,19 +235,33 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
 
         # Fast path: serve a precomputed cache file if present (`run.py --confluence` writes it).
         # Keeps the public tier off EDGAR entirely and makes the page instant.
-        if cache_dir and min_score == 0.0:
-            import json, os
-            cpath = os.path.join(cache_dir, f"confluence-{window}.json")
+        if cache_dir:
+            from pathlib import Path
+            from .confluence_cache import cache_health, read_cache
             try:
-                with open(cpath, "r", encoding="utf-8") as fh:
-                    payload = json.load(fh)
-                    if cache_enricher:
+                payload = read_cache(Path(cache_dir) / f"confluence-{window}.json")
+                health = cache_health(db_path, window, payload=payload)
+                if health["cache_status"] in {"fresh", "stale"}:
+                    # Modern snapshots contain their original institutional
+                    # values. Never combine a new portfolio with an old score.
+                    if min_score:
+                        payload["signals"] = [s for s in payload["signals"] if s["score"] >= min_score]
+                        payload["kpis"]["n_signals"] = len(payload["signals"])
+                    if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
                         payload = cache_enricher(payload)
-                    return jsonify(merge_methodology_metadata(
-                        payload, confluence_cache_metadata(payload)
-                    ))
-            except (FileNotFoundError, OSError, ValueError):
-                pass  # no/invalid cache -> fall back to the provider
+                    return jsonify(merge_methodology_metadata(payload, health))
+            except FileNotFoundError:
+                health = None
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                health = {"cache_status": "unverified", "edgar_refresh_verified": False}
+            if health is not None:
+                # Never turn invalidation into a visitor-triggered SEC crawl.
+                return jsonify({
+                    "error": "confluence_unavailable",
+                    "message": "Confluence needs a verified refresh for the current 13F universe.",
+                    "metadata": {**health, "served_from_cache": False},
+                    "parameters": {"window_days": window, "min_score": min_score},
+                }), 503
 
         try:
             signals = provider.confluence(window)

@@ -3,6 +3,7 @@ import json
 
 from smartmoney.api import create_app
 from smartmoney.db import Store
+from tests.confluence_fixtures import dated_cache
 from tests.test_db_offline import AAPL, _save
 
 
@@ -73,10 +74,10 @@ def test_navigation_links_to_support_in_the_page_language(tmp_path, monkeypatch)
 
 def test_signal_directory_keeps_zero_distinct_from_missing(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
-    (tmp_path / "confluence-90.json").write_text(json.dumps({"signals": [
+    (tmp_path / "confluence-90.json").write_text(json.dumps(dated_cache(tmp_path / "ui.db", {"signals": [
         {"ticker": "AAPL", "score": 0, "issuer_name": "A&B"},
         {"ticker": "MSFT", "rationale": "Review <tag>"},
-    ]}), encoding="utf-8")
+    ]})), encoding="utf-8")
     page = client.get("/signals").get_data(as_text=True)
     assert 'href="/signals/AAPL"' in page and "A&amp;B" in page
     assert 'class="amount">0<' in page and 'class="amount">—<' in page

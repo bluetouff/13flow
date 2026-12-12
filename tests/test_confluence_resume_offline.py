@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_process_kill_resumes_completed_issuers_then_new_batch_checks_new_filings(tmp_path):
+    from tests.test_watch_panel_offline import seed
+    seed(tmp_path / "market.db")
     # Each call really starts another interpreter, losing ALL in-memory state.
     program = '''
 import json, os, sys
@@ -27,14 +29,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 import run
 from smartmoney.api import _StoreConfluence
+from smartmoney.confluence_cache import current_inputs
 from smartmoney.crosssignal import InstitutionalSignal
 from smartmoney.forms4 import Form4Client
 from tests.test_forms4_offline import CEO_BUY_XML
 root, phase = Path(sys.argv[1]), sys.argv[2]
 issuers = {"FIRST": "0001234567", "SECOND": "0001234568", "THIRD": "0001234569"}
 _StoreConfluence._issuer_index = lambda self: issuers
-_StoreConfluence._institutional = lambda self, **kw: {
-    t: InstitutionalSignal(ticker=t, funds_accumulating=3) for t in issuers}
+def institutional(self, **kw):
+    quarter, digest = current_inputs(self._db_path)
+    self._edgar_refresh.scope = {"report_date": quarter, "input_sha256": digest,
+                                 "eligible_tickers": len(issuers)}
+    return {t: InstitutionalSignal(ticker=t, funds_accumulating=3) for t in issuers}
+_StoreConfluence._institutional = institutional
 def listed(self, cik, **kw):
     with (root / "requests.jsonl").open("a") as log:
         log.write(json.dumps([phase, cik]) + "\\n")
@@ -194,11 +201,13 @@ def test_cache_freshness_uses_oldest_listing_not_new_calculation_time(age, statu
 
 
 def test_scheduled_worker_does_not_contact_sec_while_sources_are_current(tmp_path, monkeypatch):
-    now = datetime.now(timezone.utc).isoformat()
+    from tests.confluence_fixtures import dated_cache
+    from tests.test_watch_panel_offline import seed
+    path = tmp_path / "market.db"
+    seed(path)
     for window in (30, 90, 180):
-        (tmp_path / f"confluence-{window}.json").write_text(json.dumps({
-            "generated_at": now, "metadata": {"edgar_refresh_verified": True,
-            "edgar_refresh": {"oldest_source_checked_at": now}}}))
+        payload = dated_cache(path, {"signals": [{"ticker": "AAPL"}]}, window)
+        (tmp_path / f"confluence-{window}.json").write_text(json.dumps(payload))
     monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(run, "_precompute_confluence", lambda *a, **kw: pytest.fail("unnecessary SEC request"))
     assert run.cmd_confluence(str(tmp_path / "market.db"), "fixture test@example.com", [30, 90, 180], if_due=True) == 0

@@ -411,7 +411,7 @@ async function vFunds(){
     name.append(node("strong","",f.label),node("small","",f.manager));
     label.append(avatar,name);
     const value=node("span","portfolio-size");
-    value.append(node("b","",fmtUSD(f.aum)));
+    value.append(node("b","",f.aum==null?"Unavailable":fmtUSD(f.aum)));
     const graph=node("span","fund-trace");
     graph.innerHTML=sparkline(f.aum_series,130,38,"aum");
     graph.setAttribute("aria-hidden","true");
@@ -443,17 +443,17 @@ async function fundDetail(cik,revision){
     <div class="fund-hd"><div><div class="mgr" style="font-family:var(--mono);font-size:11px;color:var(--faint);letter-spacing:.14em;text-transform:uppercase">${esc(d.manager)||""}</div>
       <h2>${esc(d.label)}</h2></div>
       <div style="text-align:right">
-        <div class="num" style="color:var(--muted);font-size:12px">${esc(d.report_date)} · ${fmtUSD(d.aum)} AUM</div>
+        <div class="num" style="color:var(--muted);font-size:12px">${esc(d.report_date)} · ${d.aum==null?"Value unavailable":fmtUSD(d.aum)+" AUM"}</div>
         ${val?`<div class="pnl ${cls(val.pnl_pct)}">${signpct(val.pnl_pct)}</div>
           <div class="num" style="font-size:11px;color:var(--faint)">implied since filing</div>`:""}
       </div></div>
-    ${d.moves_status && d.moves_status !== "available" ? '<p role="status" class="view-title">Changes unavailable: the current filing or its comparison baseline has an incomplete amendment chain. Holdings below are retained for source review.</p>' : ""}
+    ${d.moves_status && d.moves_status !== "available" ? '<p role="status" class="view-title">Changes unavailable: '+esc(qualityReason({code:d.moves_status}))+'.</p>' : ""}
     <div class="movechips">${["NEW","EXIT","ADD","TRIM"].map(m=>{
         const n=(d.moves[m]||[]).length; if(!n)return"";
         const ex=(d.moves[m][0]); return `<span class="mc"><span class="tag ${esc(m)}">${esc(m)}</span> ${n} · <span class="gold">${esc(ex.ticker||ex.issuer)}</span>${m==='NEW'||m==='EXIT'?' '+fmtUSD(ex.value):(ex.pct!=null?' '+signpct(ex.pct):'')}</span>`;
       }).join("")}</div>
     <div class="panel"><div class="panel-h"><h3>Holdings</h3>
-    <span class="hint">${Math.min(d.positions.length,40)} of ${esc(d.n_positions)} · ${esc(d.report_date)}</span>
+    <span class="hint">${d.n_positions==null?"Unavailable":Math.min(d.positions.length,40)+" of "+esc(d.n_positions)} · ${esc(d.report_date)}</span>
     <a href="/funds/${encodeURIComponent(cik)}">Portfolio &amp; SEC source</a></div>
     <div class="position-list" tabindex="0"><table><thead><tr>
       <th class="l">Ticker</th><th class="l">Issuer</th><th>Weight</th><th></th><th>Value</th>
@@ -598,6 +598,36 @@ async function vCompare(revision){
 }
 
 //---- Data quality ----
+function qualityReason(r){
+  const reason=r.code||r.type;
+  switch(reason){
+    case "incomplete_amendment_chain": return "Incomplete 13F amendment chain";
+    case "missing_comparison_quarter": return "No consecutive comparison quarter"+(r.previous_available?" (previous: "+r.previous_available+")":"");
+    case "no_usable_holdings": return "No usable holdings in the filing";
+    case "unit_mismatch": return "Possible 1,000× unit error"+(r.comparable?" · "+r.divergent+" of "+r.comparable+" comparable securities diverge":"");
+    case "current_aum_jump":
+    case "aum_jump": return "Reported value "+r.direction+" "+Math.round(r.ratio).toLocaleString("en-US")+"×";
+    case "unit_scale_candidate": return "Possible 1,000× unit error vs adjacent quarters";
+    case "stale_fund": return r.latest_fund_quarter?"Last report: "+r.latest_fund_quarter:"No current report";
+    case "duplicate_label": return "Manager label matches several CIKs";
+    case "missing_latest_filing": return "Latest filing unavailable";
+    default: return "Data under review";
+  }
+}
+
+function qualitySource(cik,accession,caption){
+  if(!/^\d{10}$/.test(cik)||!/^\d{10}-\d{2}-\d{6}$/.test(accession))return node("span","",caption);
+  const a=node("a","",caption);
+  a.href="https://www.sec.gov/Archives/edgar/data/"+Number(cik)+"/"+accession.replaceAll("-","")+"/"+accession+"-index.html";
+  return a;
+}
+
+function qualityName(fund){
+  const a=node("a","qfund",fund.label);
+  a.href="/funds/"+encodeURIComponent(fund.cik);
+  return a;
+}
+
 async function vQuality(revision){
   V.innerHTML=`<div class="section-bar"><h2>Data quality</h2><a href="/coverage">Coverage policy →</a></div>
     <div class="stats" id="qstats"></div>
@@ -605,63 +635,88 @@ async function vQuality(revision){
       <div class="sheet-h"><h3>Signal eligibility</h3><span class="meta" id="qeligibility"></span></div>
       <div id="qexcluded"></div>
     </section>
-    <p class="fineprint">Current-quarter issues are separated from historical anomalies. Historical findings alone do not exclude a fund.</p>
-    <div class="panel">
-      <div class="panel-h"><h3>AUM discontinuities</h3><span class="hint" id="qhint">THRESHOLD 100X</span></div>
-      <div id="qrows"></div>
-    </div>
-    <div class="panel" style="margin-top:20px">
-      <div class="panel-h"><h3>Strict unit-scale candidates</h3><span class="hint">OPERATOR REVIEW</span></div>
-      <div id="qcands"></div>
-    </div>`;
-  const q=await api("/api/data-quality?threshold=100&limit=50");
+    <p class="fineprint">Current-quarter issues are separated from historical anomalies. Changes require two consecutive, usable reports from the same manager. Suspect values are never rescaled automatically.</p>
+    <section class="sheet qsection" id="qcaches"><div class="sheet-h"><h3>Confluence snapshots</h3></div></section>
+    <section class="sheet qsection" id="qmanagers" hidden><div class="sheet-h"><h3>Reporting changes &amp; archives</h3></div></section>
+    <div id="qhistory"></div>`;
+  const q=await api("/api/data-quality?threshold=100&limit=500");
   if(revision!==viewRevision) return;
-  const s=q.summary||{};
+  const s=q.summary||{}, gate=q.quality_gate, decisions=gate?.funds;
+  const excluded=decisions?.filter(f=>!f.signal_eligible);
   renderStats("qstats",[
-    ["Current status", (s.current_status||"unknown").toUpperCase()],
-    ["Current quarter",s.current_quarter],
-    ["Current issues",s.current_review_items],
-    ["Historical anomalies",s.historical_review_items],
+    ["Signal quarter",s.current_quarter],
+    ["Excluded funds",excluded?.length,s.current_review_items!=null?s.current_review_items+" current findings":null],
+    ["Comparable funds",gate?.summary?.comparable_funds,"Quarter over quarter"],
+    ["Historical anomalies",s.historical_review_items,"No current impact"],
   ]);
-  const gate=q.quality_gate;
-  const decisions=gate?.funds;
-  const info=document.getElementById("qeligibility");
+  const info=document.getElementById("qeligibility"), results=document.getElementById("qexcluded");
   info.textContent="Eligibility data unavailable";
   if(Array.isArray(decisions)){
-    const excluded=decisions.filter(f=>!f.signal_eligible);
-    info.textContent=(decisions.length-excluded.length)+" / "+decisions.length+" eligible";
-    const results=document.getElementById("qexcluded");
+    info.textContent=(decisions.length-excluded.length)+" / "+decisions.length+" eligible for holdings";
     for(const f of excluded){
-      const line=node("div","excluded");
-      const name=node("a","",f.label);
-      name.href="/funds/"+encodeURIComponent(f.cik);
-      const reason=f.reasons.map(r=>Number.isFinite(r.quarters_behind)
-        ? r.quarters_behind+" quarter"+(r.quarters_behind===1?"":"s")+" behind"
-        : r.code.replaceAll("_"," ")).join(" · ");
-      line.append(name,node("span","pill",f.status), node("span","meta",reason),
-        node("span","meta","Last 13F: "+(f.latest_filing?.report_date||"—")));
+      const line=node("div","excluded"), reasons=node("div","qreasons");
+      for(const r of f.reasons){
+        const item=node("div"), date=r.report_date||r.anomaly_quarter||f.latest_filing?.report_date;
+        const evidence=r.accession||f.latest_filing?.accession;
+        if(date){
+          const baseline=date<s.current_quarter&&r.code!=="stale_fund";
+          item.append(qualitySource(f.cik,evidence,(baseline?"Baseline ":"")+date)," · ");
+        }
+        item.append(qualityReason(r));
+        reasons.append(item);
+      }
+      line.append(qualityName(f),node("span","pill",f.status),reasons);
       results.append(line);
     }
-    if(!excluded.length) results.append(node("p","no-data",decisions.length?"All tracked funds are eligible.":"No tracked funds."));
+    if(!excluded.length) results.append(node("p","no-data",decisions.length?"All tracked funds are eligible for holdings.":"No tracked funds."));
+    const first=decisions.filter(f=>f.signal_eligible&&f.moves_eligible===false);
+    if(first.length) results.append(node("p","no-data","Holdings only, no comparable prior filing: "+first.map(f=>f.label).join(", ")+"."));
   }
-  const warnings=q.warnings||[];
-  document.getElementById("qrows").innerHTML=warnings.length?warnings.map(w=>`
-    <div class="qrow fade">
-      <div><div class="qfund">${esc(w.fund.label)}</div><div class="qmeta">${esc(w.fund.cik)}</div></div>
-      <div><span class="qsev ${esc(w.severity)}">${esc(w.severity)}</span><span class="qscope ${w.affects_current_quarter?'current':(w.temporal_scope==='historical'?'historical':'')}">${w.affects_current_quarter?'current impact':(w.temporal_scope==='historical'?'historical':'other quarter')}</span></div>
-      <div><div class="qval">${esc(w.from.report_date)} · ${fmtUSD(w.from.total_value)}</div><div class="qmeta">${esc(w.from.form)} · ${esc(w.from.n_positions)} pos.</div></div>
-      <div><div class="qval">${esc(w.to.report_date)} · ${fmtUSD(w.to.total_value)}</div><div class="qmeta">${esc(w.to.form)} · ${esc(w.to.n_positions)} pos.</div></div>
-      <div class="count" style="font-size:20px;text-align:right">${(+w.ratio).toFixed(0)}<small>x ${esc(w.direction)}</small></div>
-    </div>`).join(""):`<div class="empty">No AUM jumps above threshold.</div>`;
-  const cands=q.unit_scale_candidates||[];
-  document.getElementById("qcands").innerHTML=cands.length?cands.map(c=>`
-    <div class="qrow fade">
-      <div><div class="qfund">${esc(c.fund.label)}</div><div class="qmeta">${esc(c.fund.cik)}</div></div>
-      <div><span class="qsev high">${esc(c.action)}</span><span class="qscope ${c.affects_current_quarter?'current':(c.temporal_scope==='historical'?'historical':'')}">${c.affects_current_quarter?'current impact':(c.temporal_scope==='historical'?'historical':'other quarter')}</span></div>
-      <div class="qval">${esc(c.previous.report_date)} · ${fmtUSD(c.previous.total_value)}</div>
-      <div class="qval">${esc(c.current.report_date)} · ${fmtUSD(c.current.total_value)}</div>
-      <div class="num" style="text-align:right">${(+c.ratio_to_neighbor_geomean).toFixed(6)}</div>
-    </div>`).join(""):`<div class="empty">No strict x1000 correction candidate.</div>`;
+
+  const caches=document.getElementById("qcaches");
+  const snapshots=node("div","qsnapshots");
+  const statuses={fresh:"Up to date",stale:"Out of date",scope_changed:"Scope changed · withheld",unverified:"Not verified · withheld"};
+  for(const c of q.confluence_caches||[]){
+    const card=node("div",c.status==="fresh"?"":"qwarning");
+    card.append(node("strong","",c.window_days+" days"),node("span","",statuses[c.status]||"Unavailable"));
+    if(c.generated_at) card.append(node("time","meta",c.generated_at));
+    snapshots.append(card);
+  }
+  caches.append(snapshots.childElementCount?snapshots:node("p","no-data","Snapshot status unavailable."));
+  const managers=document.getElementById("qmanagers");
+  for(const f of q.reporting_changes||[]){
+    managers.hidden=false;
+    const line=node("div","qrecord");
+    const detail=node("div","", "Archived since "+f.since+". ");
+    if(f.successor_cik) detail.append("Now reported by ",qualityName({label:f.reporting_managers[0],cik:f.successor_cik}),". Separate series.");
+    else if(f.reporting_managers) detail.append("Reported by "+f.reporting_managers.join("; ")+". No combined portfolio.");
+    else detail.append("Last available portfolio retained for reference.");
+    line.append(qualityName(f),qualitySource(f.cik,f.accession,"SEC "+f.form),detail);
+    managers.append(line);
+  }
+
+  const findings=[...q.warnings||[],...q.unit_scale_candidates||[],...q.amendment_warnings||[],...q.portfolio_warnings||[]];
+  const filing=w=>w.filing||w.to||w.current;
+  for(const [scope,title,total] of [
+      ["historical","Historical anomalies",s.historical_review_items],
+      ["outside_current_quarter","Outside the signal quarter",s.outside_current_quarter_review_items]]){
+    if(!total) continue;
+    const items=findings.filter(w=>w.temporal_scope===scope);
+    items.sort((a,b)=>filing(b).report_date.localeCompare(filing(a).report_date));
+    const section=node("details","sheet qsection");
+    section.append(node("summary","",title+" ("+total+")"));
+    if(items.length<total) section.append(node("p","no-data","Showing "+items.length+" of "+total+" findings."));
+    for(const w of items){
+      const f=filing(w);
+      const detail=node("div","",qualityReason(w));
+      if(w.from) detail.append(" · "+w.from.report_date+" "+fmtUSD(w.from.total_value)+" to "+fmtUSD(f.total_value));
+      if(w.previous) detail.append(" · "+[w.previous,f,w.next].map(p=>fmtUSD(p.total_value)).join(" → "));
+      const line=node("div","qrecord");
+      line.append(qualityName(w.fund),qualitySource(w.fund.cik,f.accession,f.report_date),detail);
+      section.append(line);
+    }
+    document.getElementById("qhistory").append(section);
+  }
 }
 
 //=================== auth UI ===================

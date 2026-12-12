@@ -6,14 +6,13 @@ but agents are inconsistent about prefixes, so we strip namespaces and match on
 local tag names — the robust, battle-tested approach.
 
 IMPORTANT — the value-units gotcha:
-  For periods BEFORE 2023-01-03, the <value> field is in THOUSANDS of dollars.
-  For periods on/after the 2022 rule amendments, <value> is in WHOLE DOLLARS.
-  We do NOT normalize here (the parser stays dumb); portfolio.py applies the
-  correct multiplier based on the filing's report_date.
+  Filings submitted before 2023-01-03 use thousands; later submissions use
+  whole dollars. portfolio.py applies the multiplier using the filing date.
 """
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -66,6 +65,13 @@ def _text(el, tag: str, default: str = "") -> str:
     return found.text.strip() if found is not None and found.text else default
 
 
+def _quantity(text: str) -> float:
+    # Never turn a malformed or absent number into a sale or a zero balance.
+    if len(text) > 40 or not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?", text):
+        raise ValueError("Invalid 13F quantity")
+    return float(text.replace(",", ""))
+
+
 def parse_info_table(xml: str) -> list[RawHolding]:
     root = _parse_xml(xml)
     _strip_ns(root)
@@ -73,16 +79,12 @@ def parse_info_table(xml: str) -> list[RawHolding]:
     holdings: list[RawHolding] = []
     for it in root.iter("infoTable"):
         shrs = it.find("shrsOrPrnAmt")
-        shares = _text(shrs, "sshPrnamt", "0") if shrs is not None else "0"
+        shares = _text(shrs, "sshPrnamt") if shrs is not None else ""
         sh_type = _text(shrs, "sshPrnamtType", "SH") if shrs is not None else "SH"
-        try:
-            value = float(_text(it, "value", "0").replace(",", ""))
-        except ValueError:
-            value = 0.0
-        try:
-            shares_f = float(shares.replace(",", ""))
-        except ValueError:
-            shares_f = 0.0
+        value = _quantity(_text(it, "value"))
+        shares_f = _quantity(shares)
+        if not _text(it, "cusip"):
+            raise ValueError("Missing 13F security identifier")
 
         holdings.append(
             RawHolding(

@@ -255,7 +255,18 @@ tr:hover td{background:var(--panel-2)}
 .pick.choose{border-style:dashed;font-weight:600;order:1}
 .pick[aria-pressed=false]:not(.choose){order:2}
 .section-bar>a{margin-left:auto;font-size:14px;font-weight:600}
-.excluded{display:grid;grid-template-columns:1fr 120px 1.5fr auto;align-items:center;gap:12px;padding:13px var(--pad);border-top:1px solid var(--line-soft)}
+.excluded,.qrecord{display:grid;grid-template-columns:1fr 120px 2fr;align-items:center;gap:12px;padding:13px var(--pad);border-top:1px solid var(--line-soft);overflow-wrap:anywhere}
+.qsection{margin-bottom:16px}
+.qsection summary{cursor:pointer;font:600 16px var(--sans);padding:16px var(--pad)}
+.qsection summary:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.qrecord,.qreasons,.qsnapshots{color:var(--muted);font:400 14px/1.5 var(--sans)}
+.qreasons div+div{margin-top:5px}
+.qrecord a:not(.qfund),.excluded .qreasons a{color:var(--accent);font-variant-numeric:tabular-nums}
+.qrecord a:hover,.excluded a:hover{text-decoration:underline}
+.qsnapshots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:0 var(--pad) 16px}
+.qsnapshots>div{display:grid;gap:3px;overflow-wrap:anywhere}
+.qsnapshots strong{color:var(--text)}
+.qsnapshots .qwarning span{color:var(--amber)}
 .excluded .pill{justify-self:start;color:var(--amber);text-transform:capitalize}
 .excluded a{color:var(--text);font-weight:600}
 .excluded a:hover{color:var(--accent)}
@@ -285,7 +296,11 @@ tr:hover td{background:var(--panel-2)}
   #holds .flow-row summary{grid-template-columns:minmax(0,1fr) 24px 70px 10px}
   #holds .mini-bar{display:none}
   .matrix :is(th,td){padding:9px 7px;min-width:99px}
-  .excluded{grid-template-columns:1fr auto;gap:5px}
+  .excluded,.qrecord{grid-template-columns:1fr auto;gap:5px}
+  .excluded>:last-child,.qrecord>:last-child{grid-column:1/-1}
+  .qsnapshots{grid-template-columns:1fr}
+  .qsnapshots>div{grid-template-columns:1fr auto}
+  .qsnapshots time{grid-column:1/-1}
   .excluded .pill{justify-self:end}
   .qrow{gap:7px;grid-template-columns:repeat(2,minmax(0,1fr));padding:14px var(--pad)}
   .qrow>:first-child{grid-column:auto}

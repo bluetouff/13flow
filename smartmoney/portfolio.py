@@ -10,13 +10,25 @@ distinct — they're very different bets.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
+import math
 
 from .parser import RawHolding
 
 # The SEC switched 13F <value> reporting from thousands to whole dollars with the
 # 2022 amendments, first effective for filings submitted on/after this date.
 DOLLARS_EFFECTIVE = date(2023, 1, 3)
+
+
+def adjacent_quarters(previous: str, current: str) -> bool:
+    """Only compare consecutive calendar quarter ends, including the year boundary."""
+    try:
+        end = date.fromisoformat(current)
+        start = date(end.year, end.month - 2, 1)
+        return (end.month % 3 == 0 and (end + timedelta(days=1)).day == 1
+                and (start - timedelta(days=1)).isoformat() == previous)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 @dataclass
@@ -47,10 +59,26 @@ class Portfolio:
     positions: dict[tuple[str, str], Position] = field(default_factory=dict)
     composition_status: str = "complete"
     source_accessions: list[str] = field(default_factory=list)
+    unit_mismatch: bool = False
+
+    @property
+    def availability(self) -> str:
+        if self.composition_status != "complete":
+            return "incomplete_amendment_chain"
+        if not self.has_holdings:
+            return "no_usable_holdings"
+        return "unit_mismatch" if self.unit_mismatch else "available"
 
     @property
     def total_value(self) -> float:
         return sum(p.value_usd for p in self.positions.values())
+
+    @property
+    def has_holdings(self) -> bool:
+        return any(p.cusip and p.cusip != "000000000" and
+                   math.isfinite(p.shares) and p.shares > 0 and
+                   math.isfinite(p.value_usd) and p.value_usd > 0
+                   for p in self.positions.values())
 
     def top(self, n: int = 20) -> list[Position]:
         return sorted(self.positions.values(), key=lambda p: p.value_usd, reverse=True)[:n]
@@ -87,7 +115,7 @@ def build_portfolio(
     pf = Portfolio(cik=cik, fund_label=fund_label, report_date=report_date, form=form)
 
     for h in raw:
-        if not h.cusip:
+        if not h.cusip or h.cusip == "000000000":
             continue
         key = (h.cusip, h.put_call)
         pos = pf.positions.get(key)

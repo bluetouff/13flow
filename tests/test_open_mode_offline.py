@@ -19,6 +19,7 @@ from pathlib import Path
 
 from smartmoney.db import Store
 from smartmoney.api import create_app
+from tests.confluence_fixtures import dated_cache
 from tests.test_db_offline import AAPL, MSFT, _save
 
 
@@ -458,14 +459,14 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch):
         s.close()
 
         cache = Path(d)
-        (cache / "confluence-90.json").write_text(json.dumps({
+        (cache / "confluence-90.json").write_text(json.dumps(dated_cache(db, {
             "kpis": {"n_signals": 1, "window_days": 90},
             "signals": [{"ticker": "AAPL", "issuer_name": "Apple Inc.",
                          "score": 71.2, "quadrant": "conviction",
                          "rationale": "test signal",
                          "institutional": {"fund_labels": ["Berkshire Hathaway"]},
                          "insider": {}}],
-        }), encoding="utf-8")
+        })), encoding="utf-8")
         monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(cache))
         c = create_app(db, secure_cookies=False, open_mode=True).test_client()
 
@@ -1154,6 +1155,9 @@ def test_ticker_flow_payload_explains_quarter_moves_and_confidence():
               "GL-Q1", "13F-HR", "2026-02-14", "2025-12-31",
               [("APPLE INC", AAPL, 800, 80, "")])
         # Q2: Berkshire adds, Pershing opens, Greenlight exits AAPL.
+        _save(s, "0001336528", "Pershing Square", "Bill Ackman",
+              "PS-Q1", "13F-HR", "2026-02-14", "2025-12-31",
+              [("MICROSOFT", MSFT, 700, 35, "")])
         _save(s, "0001067983", "Berkshire Hathaway", "Warren Buffett",
               "BRK-Q2", "13F-HR", "2026-05-15", "2026-03-31",
               [("APPLE INC", AAPL, 1500, 130, "")])
@@ -1233,9 +1237,9 @@ def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, mon
     path = str(tmp_path / "watchlist.db")
     one, two, excluded = "0000000001", "0000000002", "0000000003"
     with Store(path) as s:
-        # One skipped Q4, then supplemented its Q1 filing. Its AAPL exit
+        # One supplemented its Q1 filing. Its AAPL exit
         # must cite the complete current filing, not the last AAPL holding.
-        _save(s, one, "One", "PM", "A1", "13F-HR", "2025-11-14", "2025-09-30",
+        _save(s, one, "One", "PM", "A1", "13F-HR", "2026-02-14", "2025-12-31",
               [("Apple", AAPL, 500, 50, ""), ("Microsoft", MSFT, 200, 20, "PUT")])
         _save(s, one, "One", "PM", "A2", "13F-HR", "2026-05-14", "2026-03-31",
               [("Microsoft", MSFT, 600, 60, "")])
@@ -1266,7 +1270,7 @@ def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, mon
     moves = {m["cik"]: m for m in single["movements"]}
     assert moves[two]["previous_quarter"] == "2025-12-31"
     assert moves[one]["move"] == "EXIT"
-    assert moves[one]["previous_quarter"] == "2025-09-30"
+    assert moves[one]["previous_quarter"] == "2025-12-31"
     assert moves[one]["filing"]["source_accessions"] == ["A2", "A3"]
     assert moves[one]["filing"]["total_value"] == 700
     count = len(queries)
@@ -1289,6 +1293,9 @@ def test_ticker_flow_stable_order_for_equal_values_and_multiple_cusips(tmp_path,
     one, two = "0000000001", "0000000002"
     with Store(path) as s:
         # Reverse accession and insertion order relative to CIK and CUSIP.
+        for cik in (one, two):
+            _save(s, cik, "Fund " + cik, "PM", cik + "-0", "13F-HR", "2026-02-14", "2025-12-31",
+                  [("Class A", AAPL, 50, 5, "")])
         _save(s, one, "One", "PM", "Z1", "13F-HR", "2026-05-14", "2026-03-31",
               [("Class B", MSFT, 100, 25, ""), ("Class A", AAPL, 100, 10, "")])
         _save(s, two, "Two", "PM", "A1", "13F-HR", "2026-05-14", "2026-03-31",
@@ -1401,14 +1408,18 @@ def test_confluence_cache_served_when_present(monkeypatch):
     from smartmoney.api_signals import confluence_payload
     from smartmoney.sample_confluence import sample_signals
     with tempfile.TemporaryDirectory() as d:
-        db = str(Path(d) / "c.db"); _seed(db)
+        db = str(Path(d) / "c.db")
+        with Store(db) as store:
+            _save(store, "0001067983", "Berkshire Hathaway", "Warren Buffett",
+                  "0001-26-000001", "13F-HR", "2026-05-15", "2026-03-31",
+                  [("APPLE INC", AAPL, 1000, 100, "")])
         cache_dir = Path(d)
         fake = {"kpis": {"n_signals": 1, "n_conviction": 1, "n_csuite_clusters": 0,
                          "top_ticker": "CACHED", "top_score": 88.8,
                          "insider_buy_usd": 1234.0, "window_days": 90},
                 "signals": [{"ticker": "CACHED", "issuer_name": "Cache Co",
                              "score": 88.8, "quadrant": "conviction"}]}
-        (cache_dir / "confluence-90.json").write_text(json.dumps(fake))
+        (cache_dir / "confluence-90.json").write_text(json.dumps(dated_cache(db, fake)))
         monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(cache_dir))
         c = create_app(db, secure_cookies=False, open_mode=True).test_client()
         # cached window -> served straight from the file
@@ -1487,7 +1498,7 @@ def test_confluence_cache_institutional_fields_are_repaired_from_db(monkeypatch)
                 },
             }],
         }
-        (cache_dir / "confluence-90.json").write_text(json.dumps(stale))
+        (cache_dir / "confluence-90.json").write_text(json.dumps(dated_cache(db, stale)))
         monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(cache_dir))
 
         c = create_app(db, secure_cookies=False, open_mode=True).test_client()

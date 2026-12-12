@@ -9,6 +9,7 @@ import pytest
 
 from smartmoney.api import create_app
 from smartmoney.api_signals import confluence_payload
+from smartmoney.confluence_cache import current_inputs
 from smartmoney.db import Store
 from smartmoney.forms4 import parse_form4
 from smartmoney.sample_confluence import sample_signals
@@ -148,7 +149,8 @@ def test_compact_full_universe_preserves_legacy(tmp_path, monkeypatch):
         "generated_at": stamp.isoformat(), "edgar_refresh_verified": True, "provider": "live_store_confluence",
         "edgar_refresh": {"oldest_source_checked_at": stamp.isoformat(), "completed_at": stamp.isoformat(),
                           "issuers_checked": 2519, "issuers_requested": 2519, "issuer_failures": 0},
-        "universe_coverage": {"report_date": PERIODS[0], "eligible_tickers": 2519}})
+        "universe_coverage": {"report_date": PERIODS[0], "eligible_tickers": 2519,
+                              "input_sha256": current_inputs(path)[1]}})
     cache = tmp_path / "confluence-90.json"
     payload["signals"][0]["insider"]["other_details"] = "excluded"
     cache.write_text(json.dumps(payload))
@@ -256,7 +258,8 @@ def test_confirmations_reuse_checked_forms_and_new_timestamps_are_not_new_events
     refresh(path, tmp_path, now=start)
     forms = [form(i, (start + timedelta(days=i)).date().isoformat()) for i in [3, 5]]
     provider = SimpleNamespace(_prepared_filings={}, _issuer_ciks={"AAPL": CIK}, _as_of=now.date())
-    payload = {"metadata": {"universe_coverage": {"report_date": PERIODS[0]}},
+    payload = {"metadata": {"universe_coverage": {"report_date": PERIODS[0],
+                                                   "input_sha256": current_inputs(path)[1]}},
                "signals": [{"ticker": "AAPL", "quadrant": "conviction", "score": 65}]}
     for hours in [1, 0]:
         checked = now - timedelta(hours=hours)

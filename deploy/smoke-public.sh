@@ -851,6 +851,7 @@ msg = 'Cockpit needs non-demo cached signals for the requested window.'
 from datetime import datetime, timezone
 meta = data.get('metadata') or {}
 receipt = meta.get('edgar_refresh') or {}
+scope = meta.get('universe_coverage') or {}
 generated = datetime.fromisoformat(str(data.get('generated_at')).replace('Z', '+00:00'))
 age = (datetime.now(timezone.utc) - generated).total_seconds()
 oldest = datetime.fromisoformat(str(receipt.get('oldest_source_checked_at')).replace('Z', '+00:00'))
@@ -858,6 +859,8 @@ source_age = (datetime.now(timezone.utc) - oldest).total_seconds()
 ok = (
     meta.get('cache_status') == 'fresh'
     and meta.get('edgar_refresh_verified') is True
+    and len(scope.get('input_sha256') or '') == 64
+    and scope.get('eligible_tickers') == len(data['signals'])
     and 0 <= age <= 26 * 3600
     and age <= source_age <= 26 * 3600
     and receipt.get('issuers_checked', 0) > 0
@@ -977,6 +980,27 @@ for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/open
     bad "$path fetch" "curl failed"
   fi
 done
+
+quality="$tmpdir/_api_data-quality.json"
+if [[ -s "$quality" ]]; then
+  json_check "Quality gate, comparison scope and snapshots" "$quality" "
+gate = data['quality_gate']
+trusted = set(gate['trusted_ciks'])
+excluded = set(gate['excluded_ciks'])
+comparable = set(gate['comparable_ciks'])
+windows = {r['window_days']:r['status'] for r in data['confluence_caches']}
+ok = (
+    gate['current_quarter'] == data['summary']['current_quarter']
+    and bool(comparable) and comparable <= trusted and not trusted & excluded
+    and len(trusted | excluded) == gate['summary']['active_funds']
+    and not {r['cik'] for r in data['reporting_changes']} & (trusted | excluded)
+    and all(r['fund']['cik'] in excluded for r in data['portfolio_warnings'] + data['amendment_warnings']
+            if r['affects_current_quarter'])
+    and windows == {30:'fresh', 90:'fresh', 180:'fresh'}
+)
+msg = 'Invalid 13F quality perimeter or Confluence snapshots.'
+"
+fi
 
 openapi="$tmpdir/_api_openapi.json"
 if [[ -s "$openapi" ]]; then

@@ -10,11 +10,14 @@ import pwd
 import grp
 import shlex
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import urllib.request
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -55,12 +58,112 @@ def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True, help="exact release commit")
     parser.add_argument("--previous-sha", required=True, help="expected currently served commit")
+    parser.add_argument("--quality-release", action="store_true",
+                        help="stage the 13F quality repair and its dependent caches on a database copy")
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Git checkout containing the release (default: this script's checkout)")
     args = parser.parse_args(argv)
     if not all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (args.sha, args.previous_sha)):
         parser.error("Both revisions must be exact 40-character hexadecimal commits.")
     return args
+
+
+@contextmanager
+def ingest_lock():
+    # This file belongs to the ingest user. Never create a root-owned lock
+    # that would prevent the ordinary refresh units from running afterwards.
+    fd = os.open(DATA / "edgar-ingest.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError("Invalid ingestion lock")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("SEC ingestion is busy; no changes made.") from None
+        yield
+
+
+def snapshot_stamp(path):
+    """Observe closed snapshots only, including absence. Reject dangling sidecar links."""
+    for suffix in ("-wal", "-shm", "-journal"):
+        if os.path.lexists(str(path) + suffix):
+            raise RuntimeError(f"Unclosed SQLite snapshot: {path.name}")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise RuntimeError(f"Unsafe snapshot: {path.name}")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def check_snapshot(path):
+    if not snapshot_stamp(path):
+        raise RuntimeError(f"Missing SQLite snapshot: {path.name}")
+    with path.open("rb") as f:
+        header = f.read(20)
+    # Do not let a privileged connection create WAL/SHM files in a directory
+    # owned by the ingest user. Both Store.close and refresh-data use DELETE.
+    if not header.startswith(b"SQLite format 3\0") or header[18:20] != b"\x01\x01":
+        raise RuntimeError(f"Expected rollback journal SQLite snapshot: {path.name}")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise RuntimeError(f"Invalid SQLite snapshot: {path.name}")
+
+
+def backup_market(saved, candidate, uid, gid):
+    check_snapshot(DB)
+    backup = saved / DB.name
+    with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as src, \
+            closing(sqlite3.connect(backup)) as dst:
+        src.backup(dst)
+    backup.chmod(0o640)
+    check_snapshot(backup)
+    with backup.open("rb") as src, (candidate / DB.name).open("xb") as dest:
+        shutil.copyfileobj(src, dest)
+        os.fchown(dest.fileno(), uid, gid)
+        os.fchmod(dest.fileno(), 0o640)
+    return backup
+
+
+def release_workdir(sha, quality):
+    # Never run the root deployment script out of an ingest-writable parent.
+    parent = DATA.parent if quality else DATA
+    if quality and (DATA.is_symlink() or parent.resolve() != parent
+                    or parent.stat().st_uid != 0 or parent.stat().st_mode & 0o022
+                    or parent.stat().st_dev != DATA.stat().st_dev):
+        raise RuntimeError("Release requires a protected staging parent on the same filesystem")
+    return Path(tempfile.mkdtemp(prefix=f"13flow-cache-{sha[:7]}-", dir=parent))
+
+
+def driver_body(source, candidate, preflight, sha, quality):
+    db = candidate / DB.name if quality else DB
+    python = shlex.quote(str(APP / ".venv/bin/python"))
+    setup = (
+        "#!/bin/bash\nset -euo pipefail\numask 027\n"
+        f'[[ "${{SMARTMONEY_DB:-{DB}}}" == {shlex.quote(str(DB))} ]] || exit 3\n'
+        f"export SMARTMONEY_DB={shlex.quote(str(db))}\n"
+        f"export SMARTMONEY_CACHE_DIR={shlex.quote(str(candidate))}\n"
+        f"export SMARTMONEY_GIT_SHA={sha}\n"
+        'export SMARTMONEY_EDGAR_RATE_PER_SEC=${SMARTMONEY_EDGAR_RATE_PER_SEC:-1.0}\n'
+        f"cd {shlex.quote(str(source))}\n"
+    )
+    probe = f"{python} {shlex.quote(str(preflight))}\n"
+    compute = f'{python} -u run.py --db "$SMARTMONEY_DB" --confluence --confluence-budget-seconds 3000'
+    if not quality:
+        return setup + probe + "exec " + compute + "\n"
+    # Only the staged DB is mutable. On a planned exit 75 the next invocation
+    # resumes the same issuer batch without repeating the 13F import.
+    return (
+        setup
+        + 'if [[ ! -f "$SMARTMONEY_CACHE_DIR/.quality-ready" ]]; then\n'
+        + probe
+        + f'{python} -u -m smartmoney.quality_release --db "$SMARTMONEY_DB" || exit 1\n'
+        + 'touch "$SMARTMONEY_CACHE_DIR/.quality-ready"\nfi\n'
+        + compute + f" --form4-cache-dir {shlex.quote(str(DATA / 'form4-filings'))}\n"
+        + f'exec {python} -I deploy/verify-quality-candidate.py\n'
+    )
 
 
 def precompute_with_progress():
@@ -98,6 +201,15 @@ def precompute_slices():
 
 
 def activate(args):
+    if getattr(args, "quality_release", False):
+        if os.geteuid() != 0:
+            raise SystemExit("Run this activation personally with sudo.")
+        with ingest_lock():
+            return _activate(args, quality=True)
+    return _activate(args, quality=False)
+
+
+def _activate(args, *, quality):
     SHA, PREVIOUS_SHA = args.sha, args.previous_sha
     CHECKOUT = args.source.resolve()
     if os.geteuid() != 0:
@@ -109,7 +221,7 @@ def activate(args):
     if public("/api/version").get("git_sha") != PREVIOUS_SHA:
         raise SystemExit("Unexpected production revision; no changes made.")
     run(["flock", "--version"], stdout=subprocess.DEVNULL)
-    work = Path(tempfile.mkdtemp(prefix=f"13flow-cache-{SHA[:7]}-", dir=DATA))
+    work = release_workdir(SHA, quality)
     gid = grp.getgrnam("flowapp").gr_gid
     uid = pwd.getpwnam("flowingest").pw_uid
     os.chown(work, 0, gid)
@@ -132,6 +244,11 @@ def activate(args):
     candidate = work / "candidate"
     candidate.mkdir(mode=0o750)
     os.chown(candidate, uid, gid)
+    candidate.chmod(0o750)
+    watch_db = DATA / "watch-v1.db"
+    watch_target = candidate / watch_db.name
+    inputs = [DB, watch_db, DATA / "watch-reference.json", *(DATA / name for name in CACHES)]
+    stamps = {path: snapshot_stamp(path) for path in inputs} if quality else {}
     existing = {}
     for index, target in enumerate([*(DATA / name for name in CACHES), *TARGETS, *STAMPED_FILES,
                                     *CONFLUENCE_UNITS, WORKER_ENV]):
@@ -155,7 +272,7 @@ def activate(args):
         "ua = os.environ.get('SEC_UA', '')\n"
         "if not ua or 'you@example.com' in ua:\n"
         "    raise SystemExit('A configured SEC contact is required; no cache changes made.')\n"
-        f"provider = _StoreConfluence({str(DB)!r}, ua)\n"
+        "provider = _StoreConfluence(os.environ['SMARTMONEY_DB'], ua)\n"
         "index = provider._issuer_index()\n"
         "if not index:\n"
         "    raise SystemExit('SEC company index unavailable; no cache changes made.')\n"
@@ -166,16 +283,7 @@ def activate(args):
     os.chown(preflight, 0, gid)
     preflight.chmod(0o640)
     driver = work / "precompute.sh"
-    driver.write_text(
-        "#!/bin/bash\nset -euo pipefail\n"
-        f'[[ "${{SMARTMONEY_DB:-{DB}}}" == {shlex.quote(str(DB))} ]] || exit 3\n'
-        f"export SMARTMONEY_CACHE_DIR={shlex.quote(str(candidate))}\n"
-        f"export SMARTMONEY_GIT_SHA={SHA}\n"
-        'export SMARTMONEY_EDGAR_RATE_PER_SEC=${SMARTMONEY_EDGAR_RATE_PER_SEC:-1.0}\n'
-        f"cd {shlex.quote(str(source))}\n"
-        f"{APP}/.venv/bin/python {preflight}\n"
-        f"exec {APP}/.venv/bin/python -u run.py --db {DB} --confluence --confluence-budget-seconds 3000\n"
-    )
+    driver.write_text(driver_body(source, candidate, preflight, SHA, quality))
     os.chown(driver, 0, gid)
     driver.chmod(0o750)
     timer_was_active = active("13flow-refresh.timer")
@@ -183,6 +291,8 @@ def activate(args):
     changed = False
     deployed = False
     attempted_deploy = False
+    readers_stopped = False
+    readers = ["13flow-mcp", "13flow-pro", "13flow"]
     phase = "precompute"
     try:
         run(["systemctl", "stop", "13flow-refresh.timer"])
@@ -192,8 +302,9 @@ def activate(args):
             raise RuntimeError("Ingestion started during preparation; refusing to overlap it.")
         # Only the ingest user writes the optional Watch database. Copy its
         # closed snapshot after both writers have stopped, preserving history.
-        watch_db = DATA / "watch-v1.db"
-        watch_target = candidate / watch_db.name
+        if quality:
+            existing[DB] = backup_market(saved, candidate, uid, gid)
+            print(f"SQLite backup verified: {existing[DB]}", flush=True)
         for item in (watch_db, DATA / "watch-reference.json"):
             if item.is_symlink() or (item.exists() and not item.is_file()):
                 raise RuntimeError("Unexpected Watch cache target")
@@ -208,14 +319,29 @@ def activate(args):
                     os.fchown(dest.fileno(), uid, gid)
                     os.fchmod(dest.fileno(), 0o640)
         existing.setdefault(watch_db, None)
+        protections = ""
+        if quality:
+            protections = (f"User=flowingest\nGroup=flowapp\nReadWritePaths={candidate}\n"
+                           f"ReadOnlyPaths={DB} -{watch_db}\n")
         TEMP_UNIT.write_text(
             "[Service]\nTimeoutStartSec=2h\nSuccessExitStatus=75\nExecStart=\n"
-            f"ExecStart=/bin/bash {driver}\n"
+            f"{protections}ExecStart=/bin/bash {driver}\n"
         )
         TEMP_UNIT.chmod(0o644)
         run(["systemctl", "daemon-reload"])
         print("Precomputing complete SEC caches; existing production caches stay served.", flush=True)
         precompute_slices()
+        if quality:
+            # Freeze names in the staging directory now that the unit has exited.
+            os.chown(candidate, 0, gid)
+            candidate.chmod(0o750)
+            for name in [DB.name, watch_db.name, *CACHES]:
+                staged = candidate / name
+                if not snapshot_stamp(staged) or staged.stat().st_uid != uid:
+                    raise RuntimeError(f"Missing or unsafe candidate output: {name}")
+                staged.chmod(0o640)
+            check_snapshot(candidate / DB.name)
+            check_snapshot(watch_target)
         for window in (30, 90, 180):
             payload = json.loads((candidate / f"confluence-{window}.json").read_text())
             meta = payload.get("metadata") or {}
@@ -250,8 +376,20 @@ def activate(args):
                               f"SMARTMONEY_GIT_SHA={SHA}\n"
                               f"SMARTMONEY_CACHE_DIR={DATA}\n")
         worker_env.chmod(0o600)
+        if quality:
+            # A second deployment, an operator import, or a stale WAL must
+            # never be overwritten by a batch calculated from an old snapshot.
+            if public("/api/version").get("git_sha") != PREVIOUS_SHA:
+                raise RuntimeError("Served revision changed during staging")
+            phase = "publication"
+            readers_stopped = True
+            run(["systemctl", "stop", *readers])
+            if any(snapshot_stamp(path) != stamp for path, stamp in stamps.items()):
+                raise RuntimeError("Data changed during staging")
         phase = "publication"
         changed = True
+        if quality:
+            os.replace(candidate / DB.name, DB)
         for name in CACHES:
             os.replace(candidate / name, DATA / name)
         if watch_target.is_file() and not watch_target.is_symlink():
@@ -287,6 +425,10 @@ def activate(args):
         if active("13flow-refresh.service"):
             subprocess.run(["systemctl", "stop", "13flow-refresh.service"])
         if changed:
+            if quality:
+                run(["systemctl", "stop", *readers])
+                snapshot_stamp(DB)
+                snapshot_stamp(watch_db)
             for target, backup in existing.items():
                 if backup is None:
                     target.unlink(missing_ok=True)
@@ -306,9 +448,11 @@ def activate(args):
                     run(["bash", previous / "deploy/deploy-code-safe.sh"],
                         env={**os.environ, "SHA": PREVIOUS_SHA, "SRC": str(previous),
                              "BACKUP_DIR": str(rollback_dir)}, stdout=output, stderr=subprocess.STDOUT)
-            elif attempted_deploy:
+            elif attempted_deploy or readers_stopped:
                 run(["systemctl", "daemon-reload"])
                 run(["systemctl", "restart", "13flow", "13flow-pro", "13flow-mcp"])
+        elif readers_stopped:
+            run(["systemctl", "start", *readers])
         print(f"Activation failed during {phase}; previous caches retained/restored. Logs: {work}", file=sys.stderr)
         if phase == "precompute":
             print("Completed issuer checkpoints and validated Form 4 documents remain cached. "
@@ -321,6 +465,8 @@ def activate(args):
             run(["systemctl", "start", "13flow-refresh.timer"])
         if confluence_timer_was_active:
             run(["systemctl", "start", "13flow-confluence.timer"])
+    if quality:
+        return
     run(["systemctl", "enable", "--now", "13flow-confluence.timer"])
     # Reuse the existing aggregator job; unrelated producer warnings do not undo 13FLOW.
     result = subprocess.run(["systemctl", "start", "l0g-risk.service"])

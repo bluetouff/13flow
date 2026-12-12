@@ -5,8 +5,10 @@ import io
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import tarfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,8 +81,24 @@ def test_pending_slices_have_a_finite_total_budget(release, monkeypatch):
     assert len(calls) == 24
 
 
-@pytest.mark.parametrize("failure_phase", ["precompute", "smoke", None])
-def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpoints(release, tmp_path, monkeypatch, failure_phase):
+def _insert(db, value):
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS history (message TEXT)")
+        conn.execute("INSERT INTO history VALUES (?)", (value,))
+
+
+def _messages(db):
+    with closing(sqlite3.connect(db)) as conn:
+        return [r[0] for r in conn.execute("SELECT message FROM history ORDER BY rowid")]
+
+
+@pytest.mark.parametrize("quality,failure_phase", [
+    (False, "precompute"), (False, "smoke"), (False, None),
+    (True, "precompute"), (True, "smoke"), (True, "concurrent"), (True, "sidecar"),
+    (True, "publish"), (True, "version"), (True, None),
+])
+def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpoints(
+        release, tmp_path, monkeypatch, quality, failure_phase):
     data, app, dropins = (tmp_path / name for name in ("data", "app", "dropins"))
     for path in (data, app, dropins):
         path.mkdir()
@@ -96,6 +114,16 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
                       *release.CONFLUENCE_UNITS, release.WORKER_ENV]
     for path in previous_files:
         path.write_text("previous content")
+    watch = data / "watch-v1.db"
+    if quality:
+        (data / "edgar-ingest.lock").touch()
+        _insert(release.DB, "live market")
+        previous_files.remove(watch)
+        watch.unlink()
+        _insert(watch, "live watch")
+        # Local test path need not be owned by root.
+        monkeypatch.setattr(release, "release_workdir",
+                            lambda sha, quality: Path(release.tempfile.mkdtemp(prefix="13flow-cache-", dir=data)))
     monkeypatch.setattr(release.os, "geteuid", lambda: 0)
     monkeypatch.setattr(release.os, "chown", lambda *args: None)
     monkeypatch.setattr(release.os, "fchown", lambda *args: None)
@@ -132,14 +160,30 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
 
     def precompute():
         assert release.TEMP_UNIT.exists()
+        if quality:
+            with pytest.raises(SystemExit, match="busy"), release.ingest_lock():
+                pytest.fail("ingest lock released during staging")
+            unit = release.TEMP_UNIT.read_text()
+            assert "ReadOnlyPaths=" in unit and "User=flowingest" in unit
         checkpoint = data / "form4-filings"
         checkpoint.mkdir()
         (checkpoint / "validated-fixture.json").write_text("checkpoint retained")
         if failure_phase == "precompute":
             raise subprocess.CalledProcessError(1, ["systemctl", "start"])
         candidate = next(data.glob("13flow-cache-*/candidate"))
-        assert (candidate / "watch-v1.db").read_text() == "previous content"
-        (candidate / "watch-v1.db").write_text("candidate Watch history")
+        if quality:
+            _insert(candidate / release.DB.name, "new market")
+            _insert(candidate / watch.name, "new watch")
+            assert _messages(release.DB) == ["live market"]
+            if failure_phase == "concurrent":
+                _insert(release.DB, "other writer")
+            if failure_phase == "sidecar":
+                (candidate / (release.DB.name + "-wal")).touch()
+            if failure_phase == "version":
+                monkeypatch.setattr(release, "public", lambda path: {"git_sha": "c" * 40})
+        else:
+            assert (candidate / "watch-v1.db").read_text() == "previous content"
+            (candidate / "watch-v1.db").write_text("candidate Watch history")
         generated = datetime.now(timezone.utc).isoformat()
         for window in (30, 90, 180):
             payload = {"generated_at": generated, "signals": [{"score": 10}], "kpis": {"n_signals": 1},
@@ -151,15 +195,27 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         (candidate / "confluence-history.jsonl").write_text("candidate history")
 
     monkeypatch.setattr(release, "precompute_with_progress", precompute)
-    args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout")
+    if failure_phase == "publish":
+        replace = os.replace
+
+        def fail_partial(src, dst):
+            if src.name == "confluence-90.json" and src.parent.name == "candidate":
+                raise OSError("publication interrupted")
+            return replace(src, dst)
+
+        monkeypatch.setattr(release.os, "replace", fail_partial)
+    args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout", quality_release=quality)
     if failure_phase:
-        with pytest.raises(subprocess.CalledProcessError):
+        error = {"concurrent": RuntimeError, "sidecar": RuntimeError, "version": RuntimeError,
+                 "publish": OSError}.get(failure_phase, subprocess.CalledProcessError)
+        with pytest.raises(error):
             release.activate(args)
         assert all(path.read_text() == "previous content" for path in previous_files)
     else:
         release.activate(args)
         assert json.loads((data / "confluence-90.json").read_text())["kpis"]["n_signals"] == 1
-        assert (data / "watch-v1.db").read_text() == "candidate Watch history"
+        if not quality:
+            assert (data / "watch-v1.db").read_text() == "candidate Watch history"
         assert "SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS=1" in release.WORKER_ENV.read_text()
         assert "SMARTMONEY_EDGAR_RATE_PER_SEC=1.0" in release.WORKER_ENV.read_text()
         assert f"SMARTMONEY_GIT_SHA={SHA}" in release.WORKER_ENV.read_text()
@@ -167,13 +223,25 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     assert ["systemctl", "start", "13flow-refresh.timer"] in commands
     assert (data / "form4-filings" / "validated-fixture.json").read_text() == "checkpoint retained"
     deploys = [cmd for cmd in commands if cmd[0] == "bash" and cmd[1].endswith("deploy-code-safe.sh")]
-    assert len(deploys) == {"precompute": 0, "smoke": 2, None: 1}[failure_phase]
+    assert len(deploys) == {"smoke": 2, None: 1}.get(failure_phase, 0)
+    if quality:
+        assert _messages(next(data.glob("13flow-cache-*/saved/market.db"))) == ["live market"]
+        added = ["other writer"] if failure_phase == "concurrent" else []
+        assert _messages(release.DB) == ["live market"] + (added if failure_phase else ["new market"])
+        assert _messages(watch) == ["live watch"] + ([] if failure_phase else ["new watch"])
+        assert not any("l0g-risk.service" in cmd for cmd in commands)
+        if failure_phase == "concurrent":
+            assert ["systemctl", "start", "13flow-mcp", "13flow-pro", "13flow"] in commands
+        if failure_phase == "publish":
+            assert ["systemctl", "restart", "13flow", "13flow-pro", "13flow-mcp"] in commands
+        with release.ingest_lock():
+            pass
 
 
 def test_generated_preflight_and_driver_are_valid_and_bounded(release):
     scope = {"source": Path("/var/lib/13flow/fixture/source"), "candidate": Path("/var/lib/13flow/fixture/candidate"),
              "preflight": Path("/var/lib/13flow/fixture/preflight.py"), "APP": release.APP, "DB": release.DB,
-             "SHA": SHA, "shlex": shlex}
+             "SHA": SHA, "shlex": shlex, "driver_body": release.driver_body, "quality": False}
     checked = set()
     for node in ast.walk(ast.parse(SCRIPT.read_text())):
         if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute)
@@ -188,5 +256,80 @@ def test_generated_preflight_and_driver_are_valid_and_bounded(release):
             assert "max_filings=1, strict=True" in body
         else:
             subprocess.run(["bash", "-n"], input=body, text=True, check=True)
+            scope["quality"] = True
+            staged = eval(compile(ast.Expression(node.args[0]), "<release-body>", "eval"), scope)
+            subprocess.run(["bash", "-n"], input=staged, text=True, check=True)
+            assert "SMARTMONEY_DB=/var/lib/13flow/fixture/candidate/13flow.db" in staged
+            assert "source " not in staged and ".env" not in staged
+            assert staged.index("smartmoney.quality_release") < staged.index("--confluence")
+            assert staged.index("--confluence") < staged.index("verify-quality-candidate.py")
         checked.add(name)
     assert checked == {"preflight", "driver"}
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_quality_backup_refuses_unclosed_live_snapshot(release, tmp_path, monkeypatch, suffix):
+    db = tmp_path / "live.db"
+    monkeypatch.setattr(release, "DB", db)
+    _insert(db, "live market")
+    (tmp_path / (db.name + suffix)).symlink_to(tmp_path / "missing")
+    with pytest.raises(RuntimeError, match="Unclosed"):
+        release.backup_market(tmp_path / "saved", tmp_path / "candidate", os.getuid(), os.getgid())
+    assert not (tmp_path / "saved").exists()
+
+
+def test_quality_driver_stages_once_when_confluence_yields(release, tmp_path, monkeypatch):
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    monkeypatch.setattr(release, "DATA", tmp_path)
+    monkeypatch.setattr(release, "DB", tmp_path / "market.db")
+    monkeypatch.setattr(release, "APP", tmp_path)
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        '#!/bin/bash\nset -eu\n'
+        '[[ "$SMARTMONEY_DB" == "$SMARTMONEY_CACHE_DIR/market.db" ]] || exit 3\n'
+        'echo "$*" >> "$SMARTMONEY_CACHE_DIR/commands"\n'
+        'if [[ "$*" == *"run.py"* && ! -e "$SMARTMONEY_CACHE_DIR/checkpoint" ]]; then\n'
+        '    touch "$SMARTMONEY_CACHE_DIR/checkpoint"\n'
+        '    exit 75\n'
+        'fi\n'
+    )
+    python.chmod(0o750)
+    driver = release.driver_body(tmp_path, candidate, tmp_path / "probe.py", SHA, True)
+    for status in (75, 0):
+        run = subprocess.run(["bash"], env={"PATH": os.defpath}, input=driver, text=True)
+        assert run.returncode == status
+    cmds = (candidate / "commands").read_text()
+    assert cmds.count("smartmoney.quality_release") == cmds.count("probe.py") == 1
+    assert cmds.count("verify-quality-candidate.py") == 1
+    assert cmds.count("--form4-cache-dir") == cmds.count("run.py") == 2
+
+
+def test_staged_candidate_uses_the_real_read_only_api(release, tmp_path, monkeypatch):
+    from smartmoney.api_signals import confluence_payload
+    from smartmoney.sample_confluence import sample_signals
+    from tests.confluence_fixtures import dated_cache
+    from tests.test_watch_panel_offline import client, refresh, seed
+    spec = importlib.util.spec_from_file_location("verify", SCRIPT.with_name("verify-quality-candidate.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("SMARTMONEY_GIT_SHA", SHA)
+    monkeypatch.setattr("requests.sessions.Session.request", lambda *a, **k: pytest.fail("unexpected request"))
+    db = tmp_path / "market.db"
+    seed(db)
+    api = client(tmp_path, monkeypatch)
+    for days in (30, 90, 180):
+        payload = confluence_payload(sample_signals(days), days)
+        cache = tmp_path / f"confluence-{days}.json"
+        cache.write_text(json.dumps(dated_cache(db, payload, days)))
+    with pytest.raises(RuntimeError, match="watch/v1/panel"):
+        module.verify(api, SHA)
+    refresh(db, tmp_path)
+    module.verify(api, SHA)
+    with pytest.raises(RuntimeError, match="revision"):
+        module.verify(api, PREVIOUS)
+    payload["metadata"]["universe_coverage"]["input_sha256"] = "0" * 64
+    cache.write_text(json.dumps(payload))
+    with pytest.raises(RuntimeError, match="window=180"):
+        module.verify(api, SHA)

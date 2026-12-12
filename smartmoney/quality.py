@@ -10,6 +10,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .portfolio import adjacent_quarters
+from .registry import ARCHIVES
+
 PARTIAL_SIGNAL_QUARTER_MIN_FUNDS = 5
 PARTIAL_SIGNAL_QUARTER_MIN_SHARE = 0.10
 _UNIT_SCALE_LOW = 800.0
@@ -24,8 +27,10 @@ STATUS_RANK = {
 
 
 def _active_clause(active_ciks: set[str] | None, prefix: str = "") -> tuple[str, tuple[str, ...]]:
-    if not active_ciks:
+    if active_ciks is None:
         return "", ()
+    if not active_ciks:
+        return " AND 0", ()
     column = f"{prefix}cik" if prefix else "cik"
     placeholders = ",".join("?" for _ in active_ciks)
     return f" AND {column} IN ({placeholders})", tuple(sorted(active_ciks))
@@ -36,10 +41,17 @@ def _latest_rows_by_fund(store, active_ciks: set[str] | None = None) -> dict[str
     rows = store.conn.execute(
         f"""
         SELECT f.cik, fn.label, f.accession, f.report_date, f.filing_date,
-               f.form, f.total_value, f.n_positions, f.composition_status, f.amendment_type
+               f.form, f.total_value, f.n_positions, f.composition_status, f.amendment_type,
+               u.direction, u.divergent, u.comparable,
+               (EXISTS (SELECT 1 FROM holdings h WHERE h.accession=lf.accession
+                        AND h.cusip NOT IN ('','000000000') AND h.value_usd>0 AND h.shares>0)
+                OR EXISTS (SELECT 1 FROM filing_components c JOIN holdings h ON h.accession=c.source_accession
+                           WHERE c.accession=lf.accession AND h.cusip NOT IN ('','000000000')
+                           AND h.value_usd>0 AND h.shares>0)) AS has_holdings
         FROM latest_filings lf
         JOIN portfolio_filings f ON f.accession = lf.accession
         JOIN funds fn ON fn.cik = f.cik
+        LEFT JOIN filing_unit_flags u ON u.accession=lf.accession
         WHERE 1=1 {active_sql}
         ORDER BY fn.label, f.report_date
         """,
@@ -174,6 +186,23 @@ def aum_jump_warnings(
     return _aum_jump_warnings(_latest_rows_by_fund(store, active_ciks), threshold)
 
 
+def _issue(row):
+    if row["composition_status"] != "complete":
+        return "incomplete_amendment_chain"
+    if not row["has_holdings"] or not row["n_positions"] or not (
+        row["total_value"] and math.isfinite(row["total_value"]) and row["total_value"] > 0
+    ):
+        return "no_usable_holdings"
+    if row["direction"]:
+        return "unit_mismatch"
+    return None
+
+
+def _comparable(previous, current):
+    return (not _issue(previous) and not _issue(current)
+            and adjacent_quarters(previous["report_date"], current["report_date"]))
+
+
 def _aum_jump_warnings(by_fund, threshold: float) -> list[dict[str, Any]]:
     threshold = max(float(threshold), 1.0)
     warnings: list[dict[str, Any]] = []
@@ -181,6 +210,8 @@ def _aum_jump_warnings(by_fund, threshold: float) -> list[dict[str, Any]]:
         if len(seq) < 2:
             continue
         for prev, curr in zip(seq, seq[1:]):
+            if not _comparable(prev, curr):
+                continue
             pv = prev["total_value"] or 0
             cv = curr["total_value"] or 0
             if pv <= 0 or cv <= 0:
@@ -324,6 +355,8 @@ def _unit_scale_candidates(by_fund, low: float, high: float, max_neighbor_ratio:
             continue
         for i in range(1, len(seq) - 1):
             prev, curr, nxt = seq[i - 1], seq[i], seq[i + 1]
+            if not _comparable(prev, curr) or not _comparable(curr, nxt):
+                continue
             pv = prev["total_value"] or 0
             cv = curr["total_value"] or 0
             nv = nxt["total_value"] or 0
@@ -363,6 +396,36 @@ class _QualityReview:
         self.current = _current_rows_by_fund(self.by_fund)
         self.funds = _fund_rows(store, active_ciks)
         self.current_quarter = _signal_quarter(self.current)
+        self.issues = []
+        self.comparable_ciks = set()
+        for cik, sequence in self.by_fund.items():
+            for index, row in enumerate(sequence):
+                quarter = row["report_date"]
+                previous = sequence[index - 1] if index else None
+                gap = previous and not adjacent_quarters(previous["report_date"], quarter)
+                if quarter == self.current_quarter and previous and _comparable(previous, row):
+                    self.comparable_ciks.add(cik)
+                issue = _issue(row)
+                if not issue and not gap:
+                    continue
+                baseline = (issue and index + 1 < len(sequence)
+                            and sequence[index + 1]["report_date"] == self.current_quarter
+                            and adjacent_quarters(quarter, self.current_quarter))
+                scope = "current_quarter" if baseline else _temporal_scope(quarter, self.current_quarter)
+                finding = {
+                    "type": issue or "missing_comparison_quarter", "severity": "high",
+                    "fund": {"cik": cik, "label": row["label"]},
+                    "filing": _filing_payload(row),
+                    "event_quarter": quarter, "temporal_scope": scope,
+                    "affects_current_quarter": scope == "current_quarter",
+                }
+                if row["direction"]:
+                    finding.update({key: row[key] for key in ("direction", "divergent", "comparable")})
+                if gap:
+                    finding["previous_available"] = previous["report_date"]
+                self.issues.append(finding)
+        self.issues.sort(key=lambda i: (i["affects_current_quarter"], i["event_quarter"]), reverse=True)
+        self.threshold = threshold
         self.warnings = _aum_jump_warnings(self.by_fund, threshold)
         self.stale = _stale_fund_warnings(store, self.current, self.funds, self.current_quarter)
         self.duplicates = _duplicate_label_warnings(self.current, self.funds)
@@ -382,25 +445,12 @@ def data_quality_report(
 ) -> dict[str, Any]:
     review = _QualityReview(store, active_ciks, aum_jump_threshold)
     # Eligibility uses every finding, before the public sort and display limit.
-    gate = _quality_gate(review) if include_gate else None
+    gate = _quality_gate(review, policy_threshold=100.0) if include_gate else None
     by_fund, current_quarter = review.by_fund, review.current_quarter
     warnings, candidates = review.warnings, review.candidates
     stale, duplicates = review.stale, review.duplicates
-    amendment_warnings = []
-    for cik, sequence in by_fund.items():
-        for index, filing in enumerate(sequence):
-            if filing.get("composition_status") == "complete":
-                continue
-            next_quarter = sequence[index + 1]["report_date"] if index + 1 < len(sequence) else None
-            affects_current = current_quarter in {filing["report_date"], next_quarter}
-            amendment_warnings.append({
-                "type": "incomplete_amendment_chain", "severity": "high",
-                "fund": {"cik": cik, "label": filing["label"]},
-                "filing": _filing_payload(filing),
-                "event_quarter": filing["report_date"],
-                "affects_current_quarter": affects_current,
-                "temporal_scope": "current_quarter" if affects_current else _temporal_scope(filing["report_date"], current_quarter),
-            })
+    amendment_warnings = [i for i in review.issues if i["type"] == "incomplete_amendment_chain"]
+    portfolio_warnings = [i for i in review.issues if i["type"] != "incomplete_amendment_chain"]
     limit = max(1, min(int(limit), 500))
     current_warnings = [w for w in warnings if w["affects_current_quarter"]]
     historical_warnings = [w for w in warnings if w["temporal_scope"] == "historical"]
@@ -423,11 +473,11 @@ def data_quality_report(
     )
     current_review_items = (
         len(current_warnings) + len(stale) + len(duplicates) + len(current_candidates)
-        + sum(w["affects_current_quarter"] for w in amendment_warnings)
+        + sum(w["affects_current_quarter"] for w in review.issues)
     )
     historical_review_items = len(historical_warnings) + len(historical_candidates) + sum(
-        w["temporal_scope"] == "historical" for w in amendment_warnings)
-    review_items = len(warnings) + len(stale) + len(duplicates) + len(candidates) + len(amendment_warnings)
+        w["temporal_scope"] == "historical" for w in review.issues)
+    review_items = len(warnings) + len(stale) + len(duplicates) + len(candidates) + len(review.issues)
     return {
         **({"quality_gate": gate} if include_gate else {}),
         "summary": {
@@ -443,6 +493,7 @@ def data_quality_report(
             "duplicate_labels": len(duplicates),
             "unit_scale_candidates": len(candidates),
             "amendment_warnings": len(amendment_warnings),
+            "portfolio_warnings": len(portfolio_warnings),
             "current_unit_scale_candidates": len(current_candidates),
             "historical_unit_scale_candidates": len(historical_candidates),
             "current_review_items": current_review_items,
@@ -450,7 +501,7 @@ def data_quality_report(
             "outside_current_quarter_review_items": (
                 len(outside_warnings) + len(outside_candidates)
                 + sum(w["temporal_scope"] not in {"current_quarter", "historical"}
-                      for w in amendment_warnings)
+                      for w in review.issues)
             ),
             "review_items": review_items,
         },
@@ -463,6 +514,7 @@ def data_quality_report(
         "duplicate_label_warnings": duplicates[:limit],
         "unit_scale_candidates": candidates[:limit],
         "amendment_warnings": amendment_warnings[:limit],
+        "portfolio_warnings": portfolio_warnings[:limit],
         "notes": [
             "Warnings are read-only data-quality signals, not automatic corrections.",
             "Historical findings remain visible for audit but do not by themselves fail the current-quarter signal gate.",
@@ -486,9 +538,13 @@ def quality_gate_report(
     return _quality_gate(_QualityReview(store, active_ciks, aum_jump_threshold))
 
 
-def _quality_gate(review: _QualityReview) -> dict[str, Any]:
+def _quality_gate(review: _QualityReview, *, policy_threshold: float | None = None) -> dict[str, Any]:
     by_fund, current_quarter = review.by_fund, review.current_quarter
     warnings, candidates = review.warnings, review.candidates
+    # Display filters must never change published signal eligibility.
+    if policy_threshold is not None and policy_threshold != review.threshold:
+        warnings = _aum_jump_warnings(by_fund, policy_threshold)
+        _annotate_temporal_scope(current_quarter, warnings, [])
     stale, duplicates = review.stale, review.duplicates
 
     decisions: dict[str, dict[str, Any]] = {}
@@ -509,17 +565,19 @@ def _quality_gate(review: _QualityReview) -> dict[str, Any]:
             decisions[cik]["status"] = "quarantined"
             _add_reason(decisions[cik], "missing_latest_filing")
             continue
-        # Both the current holdings and their comparison baseline must be complete.
-        comparison = [f for f in by_fund.get(cik, [])
-                      if current_quarter and f["report_date"] <= current_quarter]
-        for filing in comparison[-2:]:
-            if filing.get("composition_status") != "complete":
-                decisions[cik]["status"] = "quarantined"
-                _add_reason(decisions[cik], "incomplete_amendment_chain", {
-                    "accession": filing["accession"],
-                    "report_date": filing["report_date"],
-                    "composition_status": filing.get("composition_status"),
-                })
+        if cik in ARCHIVES and current_quarter and current_quarter >= ARCHIVES[cik]["since"]:
+            decisions[cik]["status"] = "quarantined"
+            _add_reason(decisions[cik], ARCHIVES[cik]["reason"])
+
+    for issue in review.issues:
+        if not issue["affects_current_quarter"]:
+            continue
+        decision = decisions[issue["fund"]["cik"]]
+        decision["status"] = "quarantined"
+        detail = {k: issue["filing"][k] for k in ("accession", "report_date", "composition_status")}
+        detail.update({k: issue[k] for k in ("direction", "divergent", "comparable", "previous_available")
+                       if k in issue})
+        _add_reason(decision, issue["type"], detail)
 
     for warning in stale:
         fund = warning.get("fund") or {}
@@ -572,6 +630,7 @@ def _quality_gate(review: _QualityReview) -> dict[str, Any]:
     for decision in decisions.values():
         if decision["status"] != "trusted":
             decision["signal_eligible"] = False
+        decision["moves_eligible"] = decision["signal_eligible"] and decision["cik"] in review.comparable_ciks
         if not decision["reasons"]:
             _add_reason(decision, "passed_automated_quality_gate")
 
@@ -584,17 +643,20 @@ def _quality_gate(review: _QualityReview) -> dict[str, Any]:
         "stale_funds": len([d for d in ordered if d["status"] == "stale"]),
         "quarantined_funds": len([d for d in ordered if d["status"] == "quarantined"]),
         "signal_eligible_funds": len([d for d in ordered if d["signal_eligible"]]),
+        "comparable_funds": sum(d["moves_eligible"] for d in ordered),
     }
     return {
         "summary": summary,
         "current_quarter": current_quarter,
         "trusted_ciks": [d["cik"] for d in ordered if d["signal_eligible"]],
+        "comparable_ciks": [d["cik"] for d in ordered if d["moves_eligible"]],
         "excluded_ciks": [d["cik"] for d in ordered if not d["signal_eligible"]],
         "funds": ordered,
         "policy": {
             "mode": "automated_fail_closed",
             "human_review_required_for_routine_publication": False,
             "signal_rule": "Only trusted funds are eligible for scores, consensus and watchlist signals.",
+            "movement_rule": "Changes require two usable consecutive quarter ends for the same CIK.",
             "historical_rule": "Historical findings remain auditable but do not exclude a fund unless they affect the current quarter-over-quarter signal window.",
             "statuses": {
                 "trusted": "eligible for product signals",

@@ -1,5 +1,4 @@
 """Read-only, bounded Watch views. Never trigger a provider call on a GET."""
-import json
 import re
 import sqlite3
 from contextlib import closing
@@ -9,6 +8,7 @@ from pathlib import Path
 from flask import Blueprint, Response, jsonify, request
 
 from .api_signals import confluence_cache_metadata
+from .confluence_cache import cache_health, current_inputs, read_cache
 from .crosssignal import QUADRANTS
 from .db import Store
 from .watch_metrics import INDEX_SYMBOL, SYMBOL
@@ -86,6 +86,8 @@ def _reading(directory, market_path, page):
                                              coalesce(max(sequence),0) FROM filing_events""").fetchone()
         if not meta["stream"] or tuple(stamp) != (meta["stream"], meta["head"]):
             return None
+        if (meta["periods"][0], meta.get("input_sha256")) != current_inputs(market_path):
+            return None
         if page:
             if page not in meta["pages"]:
                 return None
@@ -102,17 +104,16 @@ def blueprint(directory, market_path, demo):
     def confluence():
         path = directory / "confluence-90.json"
         try:
-            if demo or path.is_symlink():
+            if demo:
                 raise ValueError
-            with path.open("rb") as f:
-                data = f.read(32_000_001)
-            if len(data) > 32_000_000:
+            data = read_cache(path)
+            if not cache_health(market_path, 90, payload=data)["edgar_refresh_verified"]:
                 raise ValueError
-            result = jsonify(compact(json.loads(data)))
+            result = jsonify(compact(data))
             if result.calculate_content_length() > 2_000_000:
                 raise ValueError
             return result
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return jsonify(error="watch_confluence_unavailable"), 503
 
     @bp.get("/panel")

@@ -141,6 +141,8 @@ def test_alert_uses_exact_revision_and_waits_for_complete_chain(tmp_path):
     from smartmoney.tracker import Tier
 
     with Store(str(tmp_path / "alerts.db")) as s:
+        _save(s, "1", "Test Fund", "Manager", "OLD", "13F-HR", "2026-02-14",
+              "2025-12-31", [("Other", "123456789", 100, 10, "")])
         save(s, "F1", [("Apple", AAPL, 100, 10, "")])
         save(s, "F3", [("Coca Cola", KO, 30, 3, "")], "NEW HOLDINGS", 2)
         assert build_alert(s, "1", "F1").counts["NEW"] == 1

@@ -401,11 +401,7 @@ def build_validation_rows(
                 prev = store.load_portfolio(cik, prev_q) if prev_q else None
                 meta = _latest_filing_meta(store, cik, report_date)
                 if prev is None:
-                    changes = []
-                    for p in curr.positions.values():
-                        if not p.put_call:
-                            changes.append((Move.NEW, p.cusip, p.ticker, p.issuer,
-                                            p.title_of_class, p.value_usd, p.weight))
+                    continue
                 else:
                     diff = diff_portfolios(prev, curr)
                     curr_by_cusip = {p.cusip: p for p in curr.positions.values()}

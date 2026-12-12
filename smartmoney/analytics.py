@@ -48,13 +48,7 @@ def consensus_moves(
         prev_q = store.previous_quarter(cik, report_date)
         prev = store.load_portfolio(cik, prev_q) if prev_q else None
         if prev is None:
-            # No prior quarter to diff against: treat every holding as effectively NEW.
-            if Move.NEW not in kinds:
-                continue
-            for p in curr.positions.values():
-                if p.put_call:
-                    continue
-                _bump(agg, p.cusip, p.ticker, p.issuer, curr.fund_label, Move.NEW)
+            # A first observation is not evidence that the fund opened positions.
             continue
 
         report = diff_portfolios(prev, curr)

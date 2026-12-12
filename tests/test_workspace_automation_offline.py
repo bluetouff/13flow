@@ -18,6 +18,9 @@ def _workspace_data_db(path: str) -> None:
           "BRK-Q2", "13F-HR", "2026-05-15", "2026-03-31",
           [("APPLE INC", AAPL, 1_300, 120, ""), ("MICROSOFT", MSFT, 500, 10, "")])
     _save(s, "0001336528", "Pershing Square", "Bill Ackman",
+          "PS-Q1", "13F-HR", "2026-02-14", "2025-12-31",
+          [("MICROSOFT", MSFT, 700, 35, "")])
+    _save(s, "0001336528", "Pershing Square", "Bill Ackman",
           "PS-Q2", "13F-HR", "2026-05-15", "2026-03-31",
           [("APPLE INC", AAPL, 700, 35, "")])
     s.conn.execute("UPDATE holdings SET ticker='AAPL' WHERE cusip=?", (AAPL,))

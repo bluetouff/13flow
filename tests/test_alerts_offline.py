@@ -104,6 +104,8 @@ def test_free_tier_cannot_subscribe():
 def test_failure_is_recorded_and_retried():
     with tempfile.TemporaryDirectory() as d:
         store = Store(str(Path(d) / "s.db"))
+        _save(store, "acc-q4", "13F-HR", "2024-02-14", "2023-12-31",
+              [("APPLE INC", AAPL, 500, 50, "")])
         _save(store, "acc-q1", "13F-HR", "2024-05-15", "2024-03-31",
               [("APPLE INC", AAPL, 1000, 100, "")])
 

@@ -55,6 +55,7 @@ def _journal(conn, prior, active):
 
 def _panel(source, cache, prior, today):
     from .api import _public_active_ciks
+    from .confluence_cache import input_sha256
     active = _public_active_ciks(source)
     journal, dirty, reset = _journal(source.conn, prior, active)
     if journal["status"] != "ok":
@@ -64,9 +65,15 @@ def _panel(source, cache, prior, today):
     periods = quarters(gate["current_quarter"])
     if periods[0] > today or not gate["trusted_ciks"]:
         raise ValueError("No current trusted panel")
+    digest = input_sha256(source, gate["trusted_ciks"], periods[0])
+    # A change in the comparison pair with no new filing event can be a
+    # re-resolution of an existing ticker. Do not retain obsolete positions.
+    if not dirty and digest != prior.get("input_sha256"):
+        reset = True
     bad = {(x["fund"]["cik"], x["event_quarter"]) for x in review["warnings"]}
     bad.update((x["fund"]["cik"], x["anomaly_quarter"]) for x in review["unit_scale_candidates"])
-    if max(review["summary"][k] for k in ("aum_jump_warnings", "unit_scale_candidates")) > 500:
+    bad.update((x["fund"]["cik"], x["event_quarter"]) for x in review["portfolio_warnings"])
+    if max(review["summary"][k] for k in ("aum_jump_warnings", "unit_scale_candidates", "portfolio_warnings")) > 500:
         raise ValueError("Truncated quality review")
     if reset:
         cache.execute("DELETE FROM portfolios")
@@ -120,6 +127,7 @@ def _panel(source, cache, prior, today):
     if not eligible:
         raise ValueError("No comparable filings")
     return panel, {"stream": journal["stream_id"], "head": journal["head"], "periods": periods,
+                   "input_sha256": digest,
                    "funds": eligible, "active": len(active)}, len(missing)
 
 
@@ -286,7 +294,8 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
         quarter = meta["periods"][0]
         cohort = hashlib.sha256(encode(meta["funds"]).encode()).hexdigest()[:16]
         signals = {}
-        if confluence and confluence["metadata"]["universe_coverage"]["report_date"] == quarter:
+        scope = (confluence or {}).get("metadata", {}).get("universe_coverage", {})
+        if scope.get("report_date") == quarter and scope.get("input_sha256") == meta["input_sha256"]:
             signals = {s["ticker"]: [s["quadrant"], s["score"]] for s in confluence["signals"]}
         else:
             provider = None
@@ -299,7 +308,12 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
                 if same and old["managers"] != new["managers"]:
                     # Do not backdate an accumulation revised by an amended filing.
                     same = False
-                _insiders(new, old if same else {}, ticker, provider, signals, observed)
+                previous = old if same else {}
+                if not provider and prior.get("input_sha256") != meta["input_sha256"]:
+                    # Preserve the observation date, never copy a score or
+                    # coverage-dependent evidence from a different universe.
+                    previous = {"anchor": previous.get("anchor")}
+                _insiders(new, previous, ticker, provider, signals, observed)
             if _stable(old) != _stable(new):
                 db.execute("INSERT INTO observations(ticker,observed,reasons,payload) VALUES(?,?,?,?)",
                            (ticker, observed, encode(_reasons(old, new)), encode(new)))

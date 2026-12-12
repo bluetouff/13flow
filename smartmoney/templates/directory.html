@@ -50,7 +50,7 @@
             data-positions="{{ fund.n_positions if fund.n_positions is not none else -1 }}">
           <td><a class="entity" href="/funds/{{ fund.cik }}">{{ fund_name(fund) }}</a></td>
           <td>{{ fund.latest_quarter or '—' }}</td>
-          <td class="amount">{{ usd(fund.aum) }}<small>{{ fund.n_positions if fund.n_positions is not none else '—' }} positions</small></td>
+          <td class="amount">{{ usd(fund.aum) if fund.aum is not none else 'Unavailable' }}<small>{{ fund.n_positions if fund.n_positions is not none else '—' }} positions</small></td>
           <td class="series">{{ history(fund, sparkline) }}</td>
         </tr>
       {% endfor %}

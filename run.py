@@ -194,8 +194,10 @@ def cmd_coverage(db_path, basis) -> None:
 
 
 def cmd_quality(db_path, threshold, top) -> None:
-    with Store(db_path) as store:
-        report = data_quality_report(store, aum_jump_threshold=threshold, limit=top)
+    from smartmoney.api import _public_active_ciks
+    with Store(db_path, read_only=True) as store:
+        report = data_quality_report(store, aum_jump_threshold=threshold, limit=top,
+                                     active_ciks=_public_active_ciks(store), include_gate=True)
     s = report["summary"]
     print("\nData quality report:")
     print(f"  status: {s['status']}")
@@ -203,6 +205,12 @@ def cmd_quality(db_path, threshold, top) -> None:
     print(f"  series points: {s['series_points']}")
     print(f"  AUM jump warnings: {s['aum_jump_warnings']}")
     print(f"  unit-scale candidates: {s['unit_scale_candidates']}")
+    print(f"  current: {s['current_quarter']} ({s['current_review_items']} findings)")
+    print(f"  historical findings: {s['historical_review_items']}")
+    for decision in report["quality_gate"]["funds"]:
+        if not decision["signal_eligible"]:
+            reasons = ", ".join(sorted({r["code"] for r in decision["reasons"]}))
+            print(f"  excluded: {decision['label']} ({reasons})")
     if report["warnings"]:
         print(f"\nTop AUM jumps (threshold {threshold:g}x):")
         for w in report["warnings"][:top]:
@@ -353,8 +361,9 @@ def cmd_resolve_sweep(client, db_path) -> None:
 
 
 def cmd_buys(db_path, report_date, min_funds) -> None:
-    with Store(db_path) as store:
-        ciks = [r["cik"] for r in store.conn.execute("SELECT cik FROM funds")]
+    from smartmoney.api import _trusted_active_ciks
+    with Store(db_path, read_only=True) as store:
+        ciks = sorted(_trusted_active_ciks(store)[0])
         rows = consensus_moves(store, ciks, report_date, min_funds=min_funds)
     if not rows:
         print(f"No consensus buys at {report_date} with >= {min_funds} funds "
@@ -367,8 +376,10 @@ def cmd_buys(db_path, report_date, min_funds) -> None:
 
 
 def cmd_consensus(db_path, report_date, min_funds) -> None:
-    with Store(db_path) as store:
-        rows = store.consensus_holdings(report_date, min_funds=min_funds)
+    from smartmoney.api import _trusted_active_ciks
+    with Store(db_path, read_only=True) as store:
+        trusted, _ = _trusted_active_ciks(store)
+        rows = store.consensus_holdings(report_date, min_funds=min_funds, ciks=trusted)
     if not rows:
         print(f"No consensus holdings at {report_date} with >= {min_funds} funds.")
         return
@@ -521,9 +532,8 @@ def cmd_alerts(client, db_path, dispatch_only) -> None:
 
 def cmd_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=None,
                    budget_seconds=3000, if_due=False) -> int:
-    import json
     from pathlib import Path
-    from smartmoney.api_signals import confluence_cache_metadata
+    from smartmoney.confluence_cache import cache_health
     from smartmoney.confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending
     directory = Path(db_path).resolve().parent
     outdir = Path(os.environ.get("SMARTMONEY_CACHE_DIR") or directory)
@@ -536,15 +546,11 @@ def cmd_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=None,
             print("SEC ingestion is busy; Confluence will resume on the next timer tick.")
             return 0
         if if_due:
-            try:
-                health = [confluence_cache_metadata(json.loads((outdir / f"confluence-{w}.json").read_text()))
-                          for w in windows]
-                if all(h["edgar_refresh_verified"] and h["source_age_seconds"] is not None
-                       and h["source_age_seconds"] < 20 * 3600 for h in health):
-                    print("Confluence sources are current; no SEC requests needed.")
-                    return 0
-            except (OSError, ValueError, TypeError):
-                pass
+            health = [cache_health(db_path, w, directory=outdir) for w in windows]
+            if all(h["edgar_refresh_verified"] and h["source_age_seconds"] is not None
+                   and h["source_age_seconds"] < 20 * 3600 for h in health):
+                print("Confluence sources are current; no SEC requests needed.")
+                return 0
         try:
             _precompute_confluence(db_path, ua, windows, filing_cache_dir=filing_cache_dir,
                                    checkpoint=checkpoint)
@@ -563,6 +569,7 @@ def _precompute_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=N
     import tempfile
     from smartmoney.api import _StoreConfluence
     from smartmoney.api_signals import ConfluenceUnavailable, confluence_payload
+    from smartmoney.confluence_cache import cache_health
     from smartmoney.research import HISTORY_FILENAME, append_signal_history, current_git_sha
     outdir = os.environ.get("SMARTMONEY_CACHE_DIR") or os.path.dirname(os.path.abspath(db_path)) or "."
     # Source documents survive failed releases and candidate output directories.
@@ -582,13 +589,17 @@ def _precompute_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=N
         path = os.path.join(outdir, f"confluence-{w}.json")
         history_payloads.append((w, path, payload))
     # Build every window before publication; failed fetches preserve the last good cache.
+    # A long SEC crawl may span a corrected filing or a changed ticker mapping.
+    if not all(cache_health(db_path, w, payload=payload)["edgar_refresh_verified"]
+               for w, _, payload in history_payloads):
+        raise ConfluenceUnavailable("Confluence inputs changed or are unverified; existing caches preserved.")
     for w, path, payload in history_payloads:
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=outdir,
                                              prefix=".confluence-", delete=False) as fh:
                 temporary = fh.name
-                json.dump(payload, fh)
+                json.dump(payload, fh, allow_nan=False)
                 fh.flush()
                 os.fsync(fh.fileno())
             os.chmod(temporary, 0o640)
@@ -1029,7 +1040,7 @@ def main() -> None:
     ap.add_argument("--confluence-budget-seconds", type=int, default=3000,
                     help="bounded work slice (1..6000 seconds); exit 75 means checkpointed work remains")
     ap.add_argument("--confluence-if-due", action="store_true",
-                    help="skip refresh while all published source checks are less than 20 hours old")
+                    help="skip refresh if the 13F inputs still match and source checks are under 20 hours old")
     ap.add_argument("--freeze-confluence-v1", metavar="PATH",
                     help="write the frozen machine-readable Confluence v1 spec to PATH")
     ap.add_argument("--append-signal-history", action="store_true",

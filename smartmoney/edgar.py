@@ -129,14 +129,14 @@ class EdgarClient:
         return data.get("name", "")
 
     # --- filings -----------------------------------------------------------
-    def list_13f_filings(self, cik: str, include_amendments: bool = True) -> list[Filing]:
+    def list_13f_filings(self, cik: str, include_amendments: bool = True, *,
+                         since: str | None = None) -> list[Filing]:
         """
         Return 13F-HR (and optionally /A amendments) filings, newest first.
 
         Note: the submissions feed returns the ~1000 most recent filings inline.
         Deeper history lives in data['filings']['files'][*]['name'] shards; we
-        page into those only if needed. For active 13F filers the recent block
-        almost always covers years of quarters.
+        skip shards ending before an explicit lower bound on filing dates.
         """
         cik = cik.zfill(10)
         data = self.get_json(f"{DATA_HOST}/submissions/CIK{cik}.json")
@@ -153,6 +153,8 @@ class EdgarClient:
                     continue
                 if form.endswith("/A") and not include_amendments:
                     continue
+                if since and i < len(fdates) and fdates[i] and fdates[i] < since:
+                    continue
                 out.append(
                     Filing(
                         cik=cik,
@@ -168,6 +170,8 @@ class EdgarClient:
 
         # Page into older shards only when the recent block looks exhausted.
         for shard in data.get("filings", {}).get("files", []):
+            if since and shard.get("filingTo") and shard["filingTo"] < since:
+                continue
             name = shard.get("name")
             if not name:
                 continue

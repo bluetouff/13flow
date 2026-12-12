@@ -665,9 +665,18 @@ See **`SECURITY.md`** for the threat model, the audit findings, and deployment h
 **Handled:**
 - Mandatory `User-Agent` + 10 req/s limit on EDGAR.
 - **Value units changed in 2023**: pre-2023-01-03 `<value>` is in *thousands*, after it's
-  *whole dollars*. Normalized by report date in `portfolio.py`.
+  *whole dollars*. Normalized by submission date (report date only if unavailable).
+  Same-quarter discrepancies near 1,000× are quarantined, never silently rescaled.
+  At least three matching peer funds within 5% of the median and three divergent
+  securities covering at least 80% of comparable names are required.
 - Multiple rows per issuer aggregated; puts/calls kept distinct from long stock.
-- Amendments (13F-HR/A) skipped for the headline diff (they restate, not re-trade).
+- A 13F-HR/A restatement replaces the earlier disclosure. Additional holdings
+  require a base and consecutive amendments. Audit missing chains without writing
+  or contacting EDGAR: `python -m smartmoney.repair --db smartmoney.db`.
+- Movements require two usable consecutive quarter ends for one CIK. Empty
+  disclosures and changes of reporting manager are not purchases or exits.
+  `/api/data-quality` separates current exclusions, history and reporting changes.
+  Confluence and Watch check the active 13F input fingerprint before serving scores.
 - **CUSIP → ticker** via OpenFIGI: batch 100 jobs/req with key (5 without), v3 `warning`
   = no-match handled, 429 backoff, results cached to disk so steady-state cost ≈ only new CUSIPs.
 

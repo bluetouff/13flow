@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .portfolio import Portfolio, Position
+from .portfolio import Portfolio, Position, adjacent_quarters
 
 
 class Move(str, Enum):
@@ -65,15 +65,21 @@ def diff_portfolios(prev: Portfolio, curr: Portfolio, hold_epsilon: float = 0.00
     hold_epsilon: relative share change below which we treat a position as HOLD,
     to swallow rounding noise (e.g. 0.5%).
     """
-    if prev.composition_status != "complete" or curr.composition_status != "complete":
+    for pf in (curr, prev):
+        if pf.report_date and pf.availability != "available":
+            return DiffReport(curr.fund_label, prev.report_date, curr.report_date, [],
+                              status=pf.availability)
+    if prev.cik.zfill(10) != curr.cik.zfill(10) or not adjacent_quarters(prev.report_date, curr.report_date):
         return DiffReport(curr.fund_label, prev.report_date, curr.report_date, [],
-                          status="incomplete_amendment_chain")
+                          status="missing_comparison_quarter")
     keys = set(prev.positions) | set(curr.positions)
     changes: list[Change] = []
 
     for key in keys:
         p: Position | None = prev.positions.get(key)
         c: Position | None = curr.positions.get(key)
+        if key[0] == "000000000" or any(row is not None and row.shares <= 0 for row in (p, c)):
+            continue
 
         prev_sh = p.shares if p else 0.0
         curr_sh = c.shares if c else 0.0

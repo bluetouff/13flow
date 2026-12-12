@@ -7,6 +7,7 @@ from smartmoney import api
 from smartmoney.db import Store
 from smartmoney.analytics import ConsensusMove
 from smartmoney.diff import Move
+from tests.confluence_fixtures import dated_cache
 from tests.test_db_offline import _save, AAPL, MSFT
 
 
@@ -19,10 +20,10 @@ def test_html_signals_only_enrich_the_requested_ticker(tmp_path, monkeypatch):
         store.conn.execute("UPDATE holdings SET ticker='aapl' WHERE cusip=?", (AAPL,))
         store.conn.execute("UPDATE holdings SET ticker='MSFT' WHERE cusip=?", (MSFT,))
     cache = tmp_path / "confluence-90.json"
-    cache.write_text(json.dumps({"signals": [
+    cache.write_text(json.dumps(dated_cache(path, {"signals": [
         {"ticker": t, "institutional": {"fund_labels": ["One"]}}
         for t in ("MSFT", "AAPL")
-    ]}))
+    ]})))
     calls = []
     enrich = api._enrich_confluence_cache_payload
 
@@ -143,7 +144,8 @@ def test_precompute_enrichment_has_a_bounded_database_work_budget(tmp_path, monk
                                        [(accession, f'{ticker:09d}', f'T{ticker}') for ticker in range(80)])
     # Isolate enrichment cost, leaving consensus and quality semantics to their own tests.
     moves = [ConsensusMove(f'{n:09d}', f'T{n}', 'Fixture', 24, labels, ['ADD'] * 24) for n in range(80)]
-    monkeypatch.setattr(api, '_trusted_active_ciks', lambda store: (set(), {}))
+    ciks = {f'{i + 1:010d}' for i in range(len(labels))}
+    monkeypatch.setattr(api, '_trusted_active_ciks', lambda store: (ciks, {"current_quarter": quarters[-1]}))
     monkeypatch.setattr(api, 'consensus_moves', lambda *args, kinds, **kwargs: moves if Move.ADD in kinds else [])
     steps = 0
 

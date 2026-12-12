@@ -54,23 +54,24 @@ WHERE NOT EXISTS (SELECT 1 FROM filing_components c WHERE c.accession=h.accessio
 UNION ALL SELECT * FROM composed_holdings;
 
 DROP VIEW IF EXISTS portfolio_filings;
+-- Correlate with the selected accession. A global aggregate would materialize
+-- every repaired quarter for each individual fund read in a consensus scan.
 CREATE VIEW portfolio_filings AS
 SELECT f.accession, f.cik, f.form, f.filing_date, f.report_date,
-       COALESCE(p.total_value, f.total_value) AS total_value,
-       COALESCE(p.n_positions, f.n_positions) AS n_positions, f.fetched_at,
+       COALESCE((SELECT SUM(h.value_usd)
+                 FROM filing_components c JOIN holdings h ON h.accession=c.source_accession
+                 WHERE c.accession=f.accession), f.total_value) AS total_value,
+       COALESCE((SELECT NULLIF(COUNT(*),0) FROM (
+           SELECT h.cusip, h.put_call
+           FROM filing_components c JOIN holdings h ON h.accession=c.source_accession
+           WHERE c.accession=f.accession GROUP BY h.cusip, h.put_call
+       )), f.n_positions) AS n_positions, f.fetched_at,
        r.amendment_type, r.amendment_number,
        {COMPOSITION_STATUS_SQL} AS composition_status,
        COALESCE((SELECT GROUP_CONCAT(source_accession) FROM (
            SELECT source_accession FROM filing_components WHERE accession=f.accession
            ORDER BY source_accession)), f.accession) AS source_accessions
-FROM filings f LEFT JOIN filing_revisions r ON r.accession=f.accession
-LEFT JOIN (
-    SELECT accession, SUM(value_usd) AS total_value, COUNT(*) AS n_positions FROM (
-        SELECT c.accession, h.cusip, h.put_call, SUM(h.value_usd) AS value_usd
-        FROM filing_components c JOIN holdings h ON h.accession=c.source_accession
-        GROUP BY c.accession, h.cusip, h.put_call
-    ) GROUP BY accession
-) p ON p.accession=f.accession;
+FROM filings f LEFT JOIN filing_revisions r ON r.accession=f.accession;
 """
 
 
@@ -126,6 +127,8 @@ def install_legacy_read_views(conn) -> None:
             ) AS rn FROM main.filings
         ) WHERE rn=1;
         CREATE TEMP VIEW portfolio_holdings AS SELECT * FROM main.holdings;
+        CREATE TEMP VIEW filing_components AS
+        SELECT NULL AS accession, NULL AS source_accession WHERE 0;
         CREATE TEMP VIEW filing_revisions AS
         SELECT NULL AS accession, NULL AS amendment_type, NULL AS amendment_number,
                NULL AS status WHERE 0;

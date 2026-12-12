@@ -24,8 +24,7 @@ class Fund:
 
 SUPERINVESTORS: list[Fund] = [
     Fund("Berkshire Hathaway", "Warren Buffett", "1067983", "Berkshire Hathaway"),
-    Fund("Scion Asset Mgmt", "Michael Burry", "1649339", "Scion Asset Management"),
-    Fund("Pershing Square", "Bill Ackman", "1336528", "Pershing Square Capital Management"),
+    Fund("Pershing Square Inc.", "Bill Ackman", "2026053", "Pershing Square Inc."),
     Fund("Bridgewater", "Ray Dalio (firm)", "1350694", "Bridgewater Associates"),
     Fund("Baupost Group", "Seth Klarman", "1061768", "Baupost Group"),
     Fund("Duquesne FO", "Stanley Druckenmiller", "1536411", "Duquesne Family Office"),
@@ -48,7 +47,6 @@ SUPERINVESTORS: list[Fund] = [
     Fund("Soros",            "Soros (FO)",          "1029160", "Soros Fund Management"),
     # --- value / deep value ---
     Fund("Fairholme",        "Bruce Berkowitz",     "1056831", "Fairholme Capital"),
-    Fund("Oaktree",          "Howard Marks",        "949509",  "Oaktree Capital Management"),
     Fund("FPA / Romick",     "Steven Romick",       "1377581", "First Pacific Advisors"),
     Fund("Dodge & Cox",      "Dodge & Cox",         "200217",  "Dodge & Cox"),
     Fund("Davis Advisors",   "Chris Davis",         "1036325", "Davis Selected Advisers"),
@@ -85,7 +83,29 @@ SUPERINVESTORS: list[Fund] = [
 ]
 
 
+# These records stay addressable for historical research, but are never
+# concatenated with another CIK or collected by the routine --sync-all job.
+ARCHIVES = {
+    "0001336528": {
+        "label": "Pershing Square", "since": "2026-06-30", "reason": "consolidated",
+        "successor_cik": "0002026053", "reporting_managers": ["Pershing Square Inc."],
+        "accession": "0001172661-26-003777", "form": "13F-NT",
+    },
+    "0000949509": {
+        "label": "Oaktree", "since": "2026-09-30", "reason": "multiple_managers",
+        "reporting_managers": ["Brookfield Corp", "Russell Investments Group, Ltd.", "Hartree Partners, LP"],
+        "accession": "0001193125-26-464327", "form": "13F-NT",
+    },
+    "0001649339": {
+        "label": "Scion Asset Mgmt", "since": "2025-12-31", "reason": "archived",
+        "accession": "0001649339-25-000007", "form": "13F-HR",
+    },
+}
+
+
 def by_label(label: str) -> Fund | None:
+    if label.casefold() == "pershing square":
+        label = "Pershing Square Inc."
     for f in SUPERINVESTORS:
         if f.label.lower() == label.lower():
             return f
