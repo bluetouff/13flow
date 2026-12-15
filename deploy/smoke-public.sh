@@ -975,7 +975,7 @@ fi
 
 for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/openapi.json \
     /app /assets/ui/site.js /assets/ui/confluence.js /api/trust-artifact /api/commercial-readiness \
-    /api/pro/v1/openapi.json '/api/signals/confluence/history?limit=1'; do
+    /api/pro/v1/openapi.json; do
   out="$tmpdir/${path//\//_}.json"
   if fetch "$path" "$out"; then
     ok "$path fetch"
@@ -983,6 +983,24 @@ for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/open
     bad "$path fetch" "curl failed"
   fi
 done
+
+# Time the real request within the MCP client's default timeout. A fast empty
+# history must not pass just because the HTTP status is 200.
+history_file="$tmpdir/confluence-history.json"
+history_url='/api/signals/confluence/history?limit=1'
+if history_time=$(curl -fsS --max-time 10 -o "$history_file" -w '%{time_total}' "$SITE$history_url"); then
+  json_check "$history_url (${history_time}s)" "$history_file" "
+rows = data.get('history')
+ok = (
+    data.get('count') == 1 and isinstance(rows, list) and len(rows) == 1
+    and (data.get('metadata') or {}).get('append_only') is True
+    and rows[0].get('source') == '13FLOW Confluence'
+    and bool(rows[0].get('revision_hash'))
+)
+"
+else
+  bad "$history_url" "fetch failed or exceeded 10s"
+fi
 
 quality="$tmpdir/_api_data-quality.json"
 if [[ -s "$quality" ]]; then

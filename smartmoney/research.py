@@ -11,11 +11,10 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import sha256
-from typing import Any, Iterable
+from typing import Any, BinaryIO, Iterable, Iterator
 
 from .crosssignal import DEFAULT_FEATURES, DEFAULT_WEIGHTS
 
@@ -203,29 +202,65 @@ def _public_history_entry(row: dict) -> dict:
     return public
 
 
+def _reverse_history_lines(fh: BinaryIO, block_size: int = 64 * 1024) -> Iterator[bytes]:
+    """Read from a fixed EOF. Reassemble split lines before decoding UTF-8."""
+    end = fh.seek(0, os.SEEK_END)
+    fragments = []
+    while end:
+        size = min(block_size, end)
+        end -= size
+        fh.seek(end)
+        block = fh.read(size)
+        if len(block) != size:
+            raise OSError("History changed during read")
+        # CRLF yields an extra blank line, ignored by the reader.
+        lines = block.replace(b"\r", b"\n").split(b"\n")
+        fragments.append(lines.pop())
+        if not lines:
+            continue
+        yield b"".join(reversed(fragments))
+        fragments = [lines[0]]
+        for i in range(len(lines) - 1, 0, -1):
+            yield lines[i]
+    if fragments:
+        yield b"".join(reversed(fragments))
+
+
 def read_signal_history(history_path: str, *, limit: int = 100,
                         ticker: str | None = None,
                         window_days: int | None = None) -> list[dict[str, Any]]:
     limit = max(1, min(1000, int(limit)))
     want_ticker = ticker.upper() if ticker else None
-    out = deque(maxlen=limit)
+    token = json.dumps(want_ticker).encode("ascii") if want_ticker and want_ticker.isascii() else None
+    out = []
     try:
-        with open(history_path, "r", encoding="utf-8") as fh:
-            for line in fh:
+        with open(history_path, "rb") as fh:
+            for line in _reverse_history_lines(fh):
                 line = line.strip()
                 if not line:
                     continue
+                # Only rule out impossible matches. Escaped JSON can spell the
+                # same ticker differently, and nested tickers are not authoritative.
+                if token and token not in line and b"\\" not in line:
+                    continue
                 try:
-                    row = json.loads(line)
-                except ValueError:
+                    row = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(row, dict):
                     continue
                 if want_ticker and row.get("ticker") != want_ticker:
                     continue
-                if window_days is not None and int(row.get("window_days") or 0) != window_days:
-                    continue
-                out.append(row)
+                if window_days is not None:
+                    try:
+                        if int(row.get("window_days") or 0) != window_days:
+                            continue
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                out.append(_public_history_entry(row))
+                if len(out) == limit:
+                    break
     except OSError:
         return []
-    return [_public_history_entry(row) for row in out]
+    out.reverse()
+    return out
