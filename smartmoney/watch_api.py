@@ -71,7 +71,7 @@ def compact(data):
             "kpis": totals, "signals": selected, "index": index}
 
 
-def _reading(directory, market_path, page):
+def _reading(directory, market_path, page, *, project=None):
     path = directory / "watch-v1.db"
     if path.is_symlink() or not path.is_file():
         return None
@@ -89,6 +89,9 @@ def _reading(directory, market_path, page):
             return None
         if (meta["periods"][0], meta.get("input_sha256")) != current_inputs(market_path):
             return None
+        if project is not None:
+            # Keep derived views on the same verified snapshot as the public reader.
+            return project(db, meta)
         if page:
             if page not in meta["pages"]:
                 return None

@@ -1,0 +1,208 @@
+{% set named = level == 'people' %}
+{% set roles = {
+  'isDirector': 'Conseil d’administration' if fr else 'Director',
+  'isOfficer': 'Direction' if fr else 'Officer',
+  'isTenPercentOwner': 'Actionnaire à 10 %' if fr else '10% owner',
+  'isOther': 'Autre lien déclaré' if fr else 'Other relationship'
+} %}
+{% set codes = {
+  'P': 'Achat' if fr else 'Purchase', 'S': 'Vente' if fr else 'Sale',
+  'A': 'Attribution' if fr else 'Award', 'M': 'Exercice / conversion' if fr else 'Exercise / conversion',
+  'F': 'Paiement en titres' if fr else 'Share withholding', 'G': 'Don' if fr else 'Gift',
+  'C': 'Conversion', 'D': 'Cession à l’émetteur' if fr else 'Transfer to issuer',
+  'J': 'Autre' if fr else 'Other'
+} %}
+{% macro params(page) -%}
+  ?level={{ level }}&amp;fund={{ fund }}{% if named %}&amp;person={{ person }}{% endif %}&amp;kind={{ kind }}&amp;q={{ query|urlencode }}&amp;page={{ page }}
+{%- endmacro %}
+{% macro date_label(date) -%}
+  {{ date[8:10] ~ '/' ~ date[5:7] ~ '/' ~ date[:4] if fr else date[:10] }}
+{%- endmacro %}
+{% macro value(v) -%}
+  {%- if v is none -%}·{%- else -%}
+  {% set parts = v.split('.') -%}
+  {{ "{:,}".format(parts[0]|int)|replace(',', ' ' if fr else ',') }}{% if parts|length == 2 %}{{ ',' if fr else '.' }}{{ parts[1] }}{% endif %}
+  {%- endif -%}
+{%- endmacro %}
+{% macro person_link(cik) -%}
+  {{ path }}?level=people&amp;person={{ cik }}{% if kind %}&amp;kind={{ kind }}{% endif %}{% if query %}&amp;q={{ query|urlencode }}{% endif %}#cockpit
+{%- endmacro %}
+<section class="sheet comparison activity" data-activity="{{ level }}" data-panel="{{ 'ready' if data else 'unavailable' }}" id="moves">
+  {% if named %}
+  <div class="filing-pulse">
+    <div>
+      <div class="pulse-caption">{{ icon('files') }} {{ 'Dépôts SEC' if fr else 'SEC filings' }} · 365 {{ 'jours' if fr else 'days' }}</div>
+      {% if data and data.checked %}
+      <div class="pulse-count"><b>{{ data.matched }}</b> Form 4 / 4/A</div>
+      <div class="pulse-totals">
+        <span><b>{{ data.active }} / {{ data.checked }}</b> {{ ('personne avec dépôt' if fr else 'person with filings') if data.checked == 1 else ('personnes avec dépôt' if fr else 'people with filings') }}</span>
+        <span><b>{{ data.issuers }}</b> {{ ('émetteur' if fr else 'issuer') if data.issuers == 1 else ('émetteurs' if fr else 'issuers') }}</span>
+      </div>
+      {% else %}
+      <h2>{{ 'Suivi nominatif indisponible' if fr else 'Individual filings unavailable' }}</h2>
+      {% endif %}
+    </div>
+    {% if data and data.checked %}
+    {% set months = ['jan','fév','mar','avr','mai','juin','juil','aoû','sep','oct','nov','déc'] if fr else ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] %}
+    {% set top = data.months.values()|max or 1 %}
+    <figure class="month-chart">
+      <figcaption>{{ 'Dépôts par mois' if fr else 'Filings by month' }} <span>{{ date_label(data.since) }} → {{ date_label(data.observed) }}</span></figcaption>
+      <div>
+        {% for month, count in data.months.items() %}
+        <div title="{{ month }} · {{ count }}">
+          <div class="month-track"><i style="height:{{ (80 * count / top)|round(2) }}%"><b>{{ count }}</b></i></div>
+          <span>{{ months[month[5:]|int - 1] }}<span class="sr"> {{ month[:4] }}</span></span>
+        </div>
+        {% endfor %}
+      </div>
+    </figure>
+    {% endif %}
+  </div>
+  <div class="activity-context">
+    <strong>{{ owners|length }} / {{ people|length }} {{ 'identifiants personnels confirmés' if fr else 'confirmed personal identifiers' }}</strong>
+    <a href="#profiles">{{ covered_funds|length }} / {{ profiles|length }} {{ 'structures couvertes' if fr else 'firms covered' }} {{ icon('arrow') }}</a>
+  </div>
+  {% if person %}
+  <div class="named-card">
+    <strong>{{ owners[person].name }}</strong>
+    <span>{{ owners[person][lang] }} · {% for c in owners[person].funds %}<a href="#cik-{{ c }}">{{ profiles[c].name }}</a>{{ ', ' if not loop.last }}{% endfor %}</span>
+    <a href="https://www.sec.gov/edgar/browse/?CIK={{ person }}&amp;owner=only" rel="noreferrer">SEC · {{ person }} ↗</a>
+  </div>
+  {% endif %}
+  {% elif data %}
+  <div class="comparison-summary">
+    <div><small>{{ 'Positions au' if fr else 'Holdings as of' }}</small><strong>{{ date_label(data.report_date) }}</strong></div>
+    <div><small>{{ 'Titres couverts' if fr else 'Securities covered' }}</small><strong>{{ data.covered }} / {{ data.held }}</strong></div>
+    <div><small>{{ 'Avec achats · 90 j' if fr else 'With purchases · 90d' }}</small><strong>{{ data.with_purchases }}</strong></div>
+    <div><small>{{ 'Avec ventes · 90 j' if fr else 'With sales · 90d' }}</small><strong>{{ data.with_sales }}</strong></div>
+  </div>
+  {% endif %}
+  {% if not data %}
+  <p class="no-data">
+    {% if named %}
+    {{ 'Aucun relevé complet de moins de 48 heures. Les fiches et les liens SEC restent disponibles.' if fr else 'No complete snapshot within 48 hours. Profiles and SEC links remain available.' }}
+    {% else %}
+    {{ 'Croisement indisponible. Les données 13F et Confluence doivent être à jour et porter sur le même trimestre.' if fr else 'Unavailable. Holdings and Confluence must be current and cover the same quarter.' }}
+    {% endif %}
+    <a href="{{ '/fr' if fr else '' }}/status">{{ 'État des données' if fr else 'Data status' }}</a>
+  </p>
+  {% else %}
+  <div class="activity-filter">
+    <select name="fund" data-js aria-label="{{ 'Filtrer par fonds' if fr else 'Filter by fund' }}">
+      <option value="">{{ 'Tous les fonds' if fr else 'All funds' }}</option>
+      {% for c, p in profiles.items()|sort(attribute='1.name') %}
+      <option value="{{ c }}"{{ ' selected' if fund == c }}>{{ p.name }}{% if named and c not in covered_funds %} · {{ 'CIK à confirmer' if fr else 'Unknown CIK' }}{% endif %}</option>
+      {% endfor %}
+    </select>
+    {% if named %}
+    <select name="person" data-js aria-label="{{ 'Filtrer par personne' if fr else 'Filter by person' }}">
+      <option value="">{{ 'Dirigeants' if fr else 'All people' }}</option>
+      {% for p in people|sort(attribute='name') if not fund or fund in p.funds %}
+      <option value="{{ p.cik or '' }}"{% if not p.cik %} disabled{% elif p.cik == person %} selected{% endif %}>{{ p.name }}{% if not p.cik %} · {{ 'CIK à confirmer' if fr else 'Unknown CIK' }}{% endif %}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+    <select name="kind" data-js aria-label="{{ 'Type d’opération' if fr else 'Transaction code' }}">
+      <option value="">{{ 'Toutes les opérations' if fr else 'All transactions' }}</option>
+      {% for k, label in codes.items() if named or k in ['P','S'] %}<option value="{{ k }}"{{ ' selected' if kind == k }}>{{ k }} · {{ label }}</option>{% endfor %}
+    </select>
+    <div class="symbol-lookup" data-js>
+      <label class="filter-field">{{ icon('search') }}<input type="search" value="{{ query }}" maxlength="12" aria-label="{{ 'Symbole' if fr else 'Symbol' }}" placeholder="{{ 'Symbole' if fr else 'Symbol' }}"></label>
+      <button type="button" class="pill">{{ 'Chercher' if fr else 'Search' }}</button>
+    </div>
+    {% if fund or person or query or kind %}<a href="{{ path }}?level={{ level }}#cockpit">{{ 'Effacer' if fr else 'Reset' }} ×</a>{% endif %}
+  </div>
+  {% if named %}
+  {% if not data.checked %}
+    <p class="no-data">{{ 'Aucun CIK personnel confirmé pour cette structure.' if fr else 'No confirmed personal CIK for this firm.' }} <a href="#cik-{{ fund }}">{{ profiles[fund].name }}</a></p>
+  {% else %}
+  <div class="owner-layout">
+    <aside class="owner-index">
+      <h2>{{ ('Déclarant' if fr else 'Reporting owner') if data.checked == 1 else ('Déclarants' if fr else 'Reporting owners') }}</h2>
+      <p>{{ 'Nombre de dépôts par personne' if fr else 'Filing count per person' }}</p>
+      {% set ranked = data.people|rejectattr('filings','none')|sort(attribute='filings',reverse=true)|list %}
+      {% for p in ranked %}
+      <a href="{{ person_link(p.cik) }}">
+        <span class="initials">{{ p.name[0] }}{{ p.name.split()[-1][0] }}</span>
+        <span>{{ p.name }}<i style="width:{{ (100 * p.filings / (ranked[0].filings or 1))|round(2) }}%"></i></span>
+        <b>{{ p.filings }}</b>
+      </a>
+      {% endfor %}
+    </aside>
+    <div class="form-stream">
+      <h2>{{ ('Dépôt' if fr else 'Filing') if data.matched == 1 else ('Derniers dépôts' if fr else 'Latest filings') }}</h2>
+      <p>{{ 'Les dépôts conjoints ne permettent pas d’attribuer toutes les opérations à une seule personne.' if fr else 'Joint filings do not assign all transactions to a single person.' }}{% if kind %} {{ 'Le filtre sélectionne les dépôts contenant ce code. Toutes leurs lignes restent visibles.' if fr else 'The filter selects filings containing this code. All their lines remain visible.' }}{% endif %}</p>
+      {% for doc in data.rows %}
+      <article class="owner-filing">
+        <div class="form-meta">
+          <time datetime="{{ doc.filed }}">{{ date_label(doc.filed) }}</time>
+          {% if doc.declarants > 1 %}<span>{{ 'Dépôt conjoint' if fr else 'Joint filing' }} · {{ doc.declarants }} {{ 'déclarants' if fr else 'filers' }}</span>{% endif %}
+          <a href="{{ sec_url(doc.issuer_cik, doc.accession) }}{{ doc.accession }}-index.htm" rel="noreferrer">SEC · {{ doc.form }} {{ icon('outside') }}</a>
+        </div>
+        {% for c in doc.owners %}
+        <div class="filing-person"><a href="{{ person_link(c) }}">{{ owners[c].name }}</a> <span>{% for f in owners[c].funds %}{{ profiles[f].name }}{{ ', ' if not loop.last }}{% endfor %}</span></div>
+        {% endfor %}
+        <div class="form-company">
+          {% if doc.ticker %}<b>{{ doc.ticker }}</b>{% endif %} {{ doc.issuer }}
+          {% for role in doc.roles[doc.owners[0]] if doc.owners|length == 1 %}<small>{{ roles[role] }}</small>{% endfor %}
+          {% for code in doc.lines|map(attribute='code')|unique if code %}
+          <span class="tx-code" data-code="{{ code }}">{{ codes.get(code, code) }}</span>
+          {% endfor %}
+          {% if doc.plan_10b5_1 %}<span class="tx-code">{{ 'Case 10b5-1 cochée' if fr else '10b5-1 box checked' }}</span>{% endif %}
+        </div>
+        {% if doc.form == '4/A' %}<strong>{{ 'Rectificatif' if fr else 'Amendment' }}</strong>{% endif %}
+        {% if doc.lines %}
+        <details{% if loop.first and doc.lines|length <= 4 %} open{% endif %}>
+          <summary>{{ doc.lines|length }} {{ ('ligne déclarée' if fr else 'reported line') if doc.lines|length == 1 else ('lignes déclarées' if fr else 'reported lines') }} {{ icon('chevron') }}</summary>
+          {% for line in doc.lines %}
+          <div class="tx-entry"{% if kind == line.code %} data-match{% endif %}>
+            <div><b>{{ date_label(line.date) if line.date else '·' }} · {{ line.code or '·' }}</b>
+              <small>{{ ('Dérivé' if fr else 'Derivative') if line.table == 'II' else ('Titre non dérivé' if fr else 'Non-derivative') }} · {{ line.title or '·' }}</small>
+            </div>
+            <div><b><span class="sr">{{ 'Quantité' if fr else 'Quantity' }} </span>{{ {'A':'+', 'D':'−'}.get(line.direction, '') if line.shares }}{{ value(line.shares) }}</b>
+              <small>{{ {'D': 'Détention directe' if fr else 'Direct ownership', 'I': 'Détention indirecte' if fr else 'Indirect ownership'}.get(line.ownership,'·') }}</small></div>
+            <div><b>{{ value(line.price) }}</b><small>{{ 'Prix déclaré' if fr else 'Reported price' }}</small></div>
+          </div>
+          {% endfor %}
+        </details>
+        {% endif %}
+      </article>
+      {% else %}<p class="no-data">{{ 'Aucun dépôt pour ces filtres.' if fr else 'No matching filings.' }}</p>
+      {% endfor %}
+      <p>{{ 'Quantités et prix unitaires tels que déclarés. Le point médian indique une valeur absente. Ouvrir le dépôt SEC pour les notes.' if fr else 'Reported quantities and unit prices. A middle dot indicates an unavailable field. Open the SEC filing for footnotes.' }}</p>
+    </div>
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="comparison-caption">{{ 'Achats (P) et ventes (S) des initiés des sociétés détenues, sur 90 jours. Montants en dollars. Les barres indiquent la répartition des deux montants pour chaque titre.' if fr else 'Insider purchases (P) and sales (S) at held companies over 90 days, in USD. Bars show the split for each security.' }}</p>
+  {% if fund and fund not in data.selection_ciks %}
+    <p class="no-data">{{ 'Ce déclarant ne figure pas dans le groupe comparable.' if fr else 'This filer is outside the comparable group.' }}</p>
+  {% else %}
+  <div class="issuer-line issuer-key"><span>{{ 'Société' if fr else 'Company' }}</span><span>{{ 'Fonds' if fr else 'Funds' }}</span><span>{{ 'Achats' if fr else 'Purchases' }}</span><span>P / S</span><span>{{ 'Ventes' if fr else 'Sales' }}</span></div>
+  {% for row in data.rows %}
+  <details class="issuer-item">
+    <summary class="issuer-line">
+      <span><b>{{ row.ticker }}</b><small>{{ row.issuer }}</small></span>
+      <span>{{ row.holders|length }}<small>{{ 'fonds' if fr else 'funds' }}</small></span>
+      <strong>{{ usd(row.buy_usd, lang) }}</strong>
+      {% set total = row.buy_usd + row.sell_usd %}
+      <i{% if total %} class="has-volume"{% endif %}><i style="width:{{ (100 * row.buy_usd / total)|round(2) if total else 0 }}%"></i></i>
+      <strong>{{ usd(row.sell_usd, lang) }}</strong>
+      {{ icon('chevron') }}
+    </summary>
+    <div>{{ row.buyers }} {{ ('acheteur' if fr else 'buyer') if row.buyers == 1 else ('acheteurs' if fr else 'buyers') }} · {% if valid_symbol(row.ticker) %}<a href="/signals/{{ row.ticker }}">Confluence ↗</a>{% endif %}
+      {% for c in row.holders %}<a class="pill" href="#cik-{{ c }}">{{ profiles[c].name }}</a>{% endfor %}
+    </div>
+  </details>
+  {% else %}<p class="no-data">{{ 'Aucun titre pour ces filtres.' if fr else 'No matching securities.' }}</p>{% endfor %}
+  {% endif %}
+  {% endif %}
+  <nav class="compare-pager" aria-label="{{ 'Pages de résultats' if fr else 'Result pages' }}">
+    {% if data.page > 1 %}<a href="{{ path }}{{ params(data.page - 1) }}#moves">← {{ 'Précédent' if fr else 'Previous' }}</a>{% endif %}
+    <span>Page {{ data.page }} / {{ data.pages }}</span>
+    {% if data.page < data.pages %}<a href="{{ path }}{{ params(data.page + 1) }}#moves">{{ 'Suivant' if fr else 'Next' }} →</a>{% endif %}
+  </nav>
+  <p class="sheet-note">{{ 'Observation' if fr else 'Observed' }} · <time datetime="{{ data.observed }}">{{ date_label(data.observed) }} {{ data.observed[11:16] }} UTC</time> ·
+    <a href="/api/trump{{ params(data.page) }}">{{ 'Données' if fr else 'Data' }} JSON</a></p>
+  {% endif %}
+</section>

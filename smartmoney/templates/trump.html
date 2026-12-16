@@ -1,0 +1,213 @@
+{% from "icons.html" import icon %}
+{% set labels = {
+  'entries': 'Entrées' if fr else 'Entries', 'adds': 'Renforcements' if fr else 'Adds',
+  'trims': 'Allègements' if fr else 'Trims', 'exits': 'Sorties' if fr else 'Exits',
+  'holds': 'Stables' if fr else 'Holds'
+} %}
+{% set left = 'Sélection' if fr else 'Selection' %}
+{% set others = 'Autres' if fr else 'Others' %}
+{% set right = others if base == 'others' else '13FLOW' %}
+{% macro number(value) -%}
+  {{ ('%+.2f'|format(value) if value else '0.00')|replace('.', ',' if fr else '.') }}
+{%- endmacro %}
+{% macro link(b, v, q, page=1) -%}
+  {{ path }}?base={{ b }}&amp;view={{ v }}&amp;q={{ q|urlencode }}&amp;page={{ page }}#moves
+{%- endmacro %}
+{% macro measure(counts, n, label, cls) %}
+  {% set width = counts.net_pct|abs / 2 %}
+  <span class="comparison-rate {{ cls }}">
+    <span class="sr">{{ label }}</span>
+    <span class="rate-bar" aria-hidden="true"><i style="width:{{ width }}%;{{ 'left' if counts.net >= 0 else 'right' }}:50%"></i></span>
+    <span>{{ number(counts.net_pct) }} %</span>
+    <small>{{ '%+d'|format(counts.net) if counts.net else 0 }} / {{ n }}</small>
+  </span>
+{% endmacro %}
+<div class="trump-watch">
+  <header class="comparison-intro">
+    <div>
+      <div class="eyebrow">13FLOW &nbsp; / &nbsp; SEC EDGAR &nbsp; / &nbsp; 13F + FORM 4</div>
+      <h1>{{ title }}</h1>
+      {% if fr %}
+      <p>37 fonds, banques et sociétés de gestion liés à l’administration Trump, à la famille Trump ou à ses soutiens. Chaque fiche précise la nature du lien et ses sources.</p>
+      <p>Portefeuilles 13F, sociétés suivies par <a href="/signals">Confluence</a> et Form 4 des dirigeants.</p>
+      {% else %}
+      <p>13FLOW tracks 37 funds, banks and asset managers. Each profile documents direct or indirect ties to the Trump administration, the Trump family or their supporters.</p>
+      <p>Quarterly holdings (13F), companies covered by <a href="/signals">Confluence</a> and individual disclosures (Form 4).</p>
+      {% endif %}
+    </div>
+    <div class="actions">
+      <a class="pill" href="#profiles">{{ 'Les 37 déclarants' if fr else 'All 37 filers' }} {{ icon('arrow') }}</a>
+      <a class="pill" href="#method">{{ 'Méthode' if fr else 'Method' }}</a>
+    </div>
+  </header>
+  <nav id="cockpit" class="watch-levels" aria-label="{{ 'Vues du cockpit' if fr else 'Cockpit views' }}">
+    {% for key, glyph, label, caption in [
+      ('holdings', 'funds', 'Portefeuilles' if fr else 'Holdings', '13F · Écarts' if fr else '13F · Gaps'),
+      ('issuers', 'signals', 'Sociétés détenues' if fr else 'Held companies', 'Form 4 · 90 j' if fr else 'Form 4 · 90d'),
+      ('people', 'person', 'Dirigeants' if fr else 'People', 'Form 4 · 365 j' if fr else 'Form 4 · 365d')] %}
+    <a href="{{ path }}?level={{ key }}#cockpit"{% if level == key %} aria-current="page"{% endif %}>
+      {{ icon(glyph) }}<span><small>{{ caption }}</small>{{ label }}</span><b>0{{ loop.index }}</b>
+    </a>
+    {% endfor %}
+  </nav>
+  <div>
+  {% if level != 'holdings' %}
+    {% include 'trump_activity.html' %}
+  {% elif data %}
+  <section class="sheet comparison" id="moves" data-panel="ready" aria-label="{{ 'Écarts par titre' if fr else 'Gaps by security' }}">
+    <div class="comparison-summary">
+      <div><small>{{ 'Trimestres 13F' if fr else '13F quarters' }}</small>
+        <strong>{{ quarter(data.periods[1]) }} → {{ quarter(data.periods[0]) }}</strong></div>
+      <div><small>{{ 'Déclarants comparables' if fr else 'Comparable filers' }}</small>
+        <strong>{{ data.selection_size }} / {{ profiles|length }}</strong></div>
+      <div><small>{{ 'Autres déclarants' if fr else 'Other filers' }}</small>
+        <strong>{{ data.other_ciks|length }}</strong></div>
+      <a href="{{ link(base, 'opposite', '') }}"><small>{{ 'Sens opposés' if fr else 'Opposite directions' }}</small>
+        <strong>{{ data.opposite_count }} / {{ data.symbols }} {{ 'titres' if fr else 'symbols' }}</strong></a>
+    </div>
+    <div class="compare-tools">
+      <nav class="compare-switch" aria-label="{{ 'Référence' if fr else 'Benchmark' }}">
+        {% for k, label in [('others', 'Les autres' if fr else 'Other filers'), ('global', 'Tout 13FLOW' if fr else 'All 13FLOW')] %}
+        <a href="{{ link(k, view, query) }}"{% if base == k %} aria-current="true"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <div class="symbol-lookup" data-js>
+        <label class="filter-field">
+          {{ icon('search') }}
+          <input type="search" value="{{ query }}" maxlength="12" aria-label="{{ 'Symbole' if fr else 'Symbol' }}" placeholder="{{ 'Symbole' if fr else 'Symbol' }}">
+        </label>
+        <button type="button" class="pill">{{ 'Chercher' if fr else 'Search' }}</button>
+      </div>
+      {% if query %}<a href="{{ link(base, view, '') }}">{{ 'Effacer' if fr else 'Clear' }} {{ query }} ×</a>{% endif %}
+    </div>
+    <nav class="compare-tabs" aria-label="{{ 'Filtrer les écarts' if fr else 'Filter gaps' }}">
+      {% for key, label in [('all', 'Tous les écarts' if fr else 'All gaps'), ('opposite', 'Sens opposés' if fr else 'Opposite directions'), ('higher', 'Écart positif' if fr else 'Positive gap'), ('lower', 'Écart négatif' if fr else 'Negative gap')] %}
+        <a href="{{ link(base, key, query) }}"{% if view == key %} aria-current="true"{% endif %}>{{ label }}{% if view == key %} · {{ data.matched }}{% endif %}</a>
+      {% endfor %}
+    </nav>
+    <p class="comparison-caption">
+      {{ 'Solde net en % des déclarants comparables. Écart en points, du plus grand au plus petit en valeur absolue.' if fr else 'Net balance as a percentage of comparable filers. Gaps ranked by absolute size in percentage points.' }}
+      {{ ('La référence inclut la sélection.' if fr else 'The benchmark includes the selection.') if base == 'global' else ('La référence exclut la sélection.' if fr else 'The benchmark excludes the selection.') }}
+    </p>
+    <div class="compare-line compare-key">
+      <span>{{ 'Titre' if fr else 'Symbol' }}</span>
+      <span class="selection">{{ left }} · {{ data.selection_size }}</span>
+      <span class="benchmark">{{ right }} · {{ data.benchmark_size }}</span>
+      <span>{{ 'Écart' if fr else 'Gap' }}</span>
+    </div>
+    {% for row in data.rows %}
+    <details class="security-moves" id="symbol-{{ row.ticker }}">
+      <summary class="compare-line">
+        <strong>{{ row.ticker }}</strong>
+        {{ measure(row.selection, data.selection_size, left, 'selection') }}
+        {{ measure(row.benchmark, data.benchmark_size, right, 'benchmark') }}
+        <strong>{{ number(row.gap_pp) }} <small>pt</small></strong>
+        {{ icon('chevron') }}
+      </summary>
+      <div class="compare-detail">
+        <div class="compare-totals">
+          {% for move, label in labels.items() %}
+          <div>{{ label }}<b><span class="selection">{{ left }} {{ row.selection[move] }}</span> · <span class="benchmark">{{ right }} {{ row.benchmark[move] }}</span></b></div>
+          {% endfor %}
+        </div>
+        {% for inside, title in [(true, left), (false, others)] %}
+        <div class="move-list">
+          <h3>{{ title }}</h3>
+          {% for f in row.filings if (f.cik in profiles) == inside %}
+          <div>
+            <a href="/funds/{{ f.cik }}">{{ profiles[f.cik].name if inside else funds.get(f.cik, {}).get('label', f.cik) }}</a>
+            <span>{{ labels[f.move] }}</span>
+            <a href="{{ sec_url(f.cik, f.accession) }}{{ f.accession }}-index.htm" rel="noreferrer">13F ↗</a>
+          </div>
+          {% else %}<p>{{ 'Aucune ligne sur les deux trimestres.' if fr else 'No position in either quarter.' }}</p>{% endfor %}
+        </div>
+        {% endfor %}
+        <div class="comparison-caption">
+          {% if valid_symbol(row.ticker) %}<a href="/stocks/{{ row.ticker }}">{{ 'Fiche du titre' if fr else 'Security details' }} ↗</a> · {% endif %}
+          {{ ('Divisions d’actions vérifiées' if fr else 'Stock splits checked') if row.splits_checked else ('Divisions d’actions non vérifiées' if fr else 'Stock splits unverified') }}
+        </div>
+      </div>
+    </details>
+    {% else %}
+    <p class="no-data">{{ 'Aucun titre pour ces filtres.' if fr else 'No symbols match these filters.' }} <a href="{{ path }}#moves">{{ 'Réinitialiser' if fr else 'Reset' }}</a></p>
+    {% endfor %}
+    <nav class="compare-pager" aria-label="{{ 'Pages de résultats' if fr else 'Result pages' }}">
+      {% if data.page > 1 %}<a href="{{ link(base, view, query, data.page - 1) }}">← {{ 'Précédent' if fr else 'Previous' }}</a>{% endif %}
+      <span>Page {{ data.page }} / {{ data.pages }}</span>
+      {% if data.page < data.pages %}<a href="{{ link(base, view, query, data.page + 1) }}">{{ 'Suivant' if fr else 'Next' }} →</a>{% endif %}
+    </nav>
+    <p class="sheet-note">{{ 'Observation' if fr else 'Observed' }} · <time datetime="{{ data.observed }}">{{ data.observed[:10] }} {{ data.observed[11:16] }} UTC</time> ·
+      <a href="/api/trump?base={{ base }}&amp;view={{ view }}&amp;q={{ query|urlencode }}&amp;page={{ data.page }}">{{ 'Données' if fr else 'Data' }} JSON</a></p>
+  </section>
+  {% else %}
+  <p class="sheet no-data" id="moves" data-panel="unavailable">
+    {{ 'Comparaison indisponible. Les fiches et les sources restent consultables.' if fr else 'Comparison unavailable. Profiles and sources remain available.' }}
+    <a href="{{ '/fr' if fr else '' }}/status">{{ 'État des données' if fr else 'Data status' }}</a>
+  </p>
+  {% endif %}
+  </div>
+  <details id="method" class="about-data">
+    <summary>{{ 'Calcul des écarts et périmètre des données' if fr else 'Gap calculation and coverage' }}</summary>
+    {% if fr %}
+    <p>Pour chaque titre, on additionne entrées et renforcements, puis on soustrait allègements et sorties. On divise ce solde par le nombre total de déclarants comparables du groupe, y compris ceux sans position sur le titre. L’écart en points est le taux de la sélection moins celui de la référence, avant arrondi.</p>
+    <p>« Sens opposés » exige un solde strictement positif d’un côté et négatif de l’autre. « Tout 13FLOW » inclut la sélection. Chaque déclarant SEC compte une fois, même si plusieurs appartiennent à un même groupe. La sélection ne modifie aucun score.</p>
+    <p>Deux fins de trimestre consécutives sont requises. Les variations portent sur les quantités d’actions déclarées, hors options et dette. Une variation de 0,5 % ou moins est classée stable. Les symboles ambigus et les divisions d’actions détectées sont exclus. Un 13F ne date pas les transactions. Les Form 4, suivis par société cotée dans <a href="/signals">Confluence</a>, n’entrent pas dans ce calcul.</p>
+    {% else %}
+    <p>For each security, add entries and increases, then subtract trims and exits. Divide by the total number of comparable filers in that group, including those without a position. The gap in percentage points is the selection rate minus the benchmark rate, before rounding.</p>
+    <p>Opposite directions require strictly opposite signs. All 13FLOW includes the selection. Each SEC filer counts once, including affiliates that file separately. Inclusion does not affect scores.</p>
+    <p>Two consecutive quarter ends are required. Changes use reported share counts, excluding options and debt. A change of 0.5% or less counts as a hold. Ambiguous symbols and detected stock splits are excluded. A 13F does not date trades. Form 4 disclosures are tracked by issuer in <a href="/signals">Confluence</a> and do not enter this calculation.</p>
+    {% endif %}
+    {% if fr %}
+    <p>La vue Sociétés croise les titres encore détenus à la fin du trimestre avec les opérations de codes P et S relevées par Confluence sur 90 jours. Les dates de transaction et de détention peuvent différer. Un même titre peut apparaître dans plusieurs fonds.</p>
+    <p>La vue Dirigeants couvre les dépôts des 365 derniers jours des personnes, fondateurs et dirigeants de groupes identifiés sur les fiches. Le CIK est l’identifiant SEC. Le déclarant doit figurer dans le document. Toutes les sociétés déclarées sont incluses. Un dépôt conjoint compte une seule fois dans le total, mais figure pour chaque personne concernée. Les quantités du document ne sont pas réparties entre déclarants. Les rectificatifs 4/A restent distincts. La case 10b5-1 signale qu’au moins une opération relève d’un dispositif déclaré en vertu de cette règle. Les deux mois aux extrémités du graphique peuvent être partiels.</p>
+    {% else %}
+    <p>Held companies matches quarter-end holdings to P and S transactions covered by Confluence over 90 days. Transaction dates and holding dates can differ. The same stock may be held by multiple funds.</p>
+    <p>People covers the last 365 filing days for the named individuals, founders and group executives. Their SEC identifier (CIK) must appear as a reporting owner. All issuers are included. Joint filings count once overall and appear for each matching person. Quantities are not allocated to individuals. Amendments (4/A) are separate documents. The 10b5-1 checkbox refers to at least one reported transaction in the filing. The first and last months may be partial.</p>
+    {% endif %}
+    <a href="https://www.sec.gov/files/form4.pdf" rel="noreferrer">SEC · Form 4 ↗</a> ·
+    <a href="https://www.sec.gov/rules-regulations/staff-guidance/frequently-asked-questions-about-form-13f" rel="noreferrer">SEC · Form 13F ↗</a> · <a href="/api/data-quality">{{ 'Qualité des données' if fr else 'Data quality' }}</a>
+  </details>
+  <section id="profiles" aria-labelledby="profile-title">
+    <h2 id="profile-title">{{ 'Les 37 déclarants' if fr else 'The 37 filers' }}</h2>
+    <p class="lede">{{ 'Liens documentés au 16 décembre 2026. La sélection inclut les fonctions passées, les liens familiaux, les dons personnels et les relations d’affaires.' if fr else 'Connections documented as of December 16, 2026. The selection includes past roles, family ties, personal donations and business relationships.' }}</p>
+    <div class="filters sheet" data-js>
+      <label class="filter-field">{{ icon('search') }}<input type="search" aria-label="{{ 'Rechercher un déclarant' if fr else 'Find a filer' }}" placeholder="{{ 'Fonds, personne, CIK…' if fr else 'Fund, person, CIK…' }}"></label>
+      <output aria-live="polite"></output>
+      <select aria-label="{{ 'Type de lien' if fr else 'Type of link' }}">
+        <option value="">{{ 'Tous les liens' if fr else 'All connections' }}</option>
+        {% for key, label in groups.items() %}<option value="{{ key }}">{{ label[lang] }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="profile-list">
+      {% for cik, profile in profiles.items() %}
+      <article id="cik-{{ cik }}" data-group="{{ profile.group }}" class="card">
+        <div class="eyebrow">{{ '%02d'|format(loop.index) }} · {{ groups[profile.group][lang] }}</div>
+        <h3>{{ profile.name }}</h3>
+        <p>{{ profile[lang] }}</p>
+        <div class="profile-links">
+          {% if data and level != "people" %}<span class="pill">{{ 'Comparable' if cik in data.selection_ciks else ('En observation' if fr else 'Watching') }}</span>{% endif %}
+          {% if cik in funds %}<a href="/funds/{{ cik }}">{{ 'Portefeuille' if fr else 'Portfolio' }} ↗</a>{% endif %}
+          <a href="https://www.sec.gov/edgar/browse/?CIK={{ cik }}" rel="noreferrer">SEC · {{ cik }} ↗</a>
+        </div>
+        <div class="profile-people">
+          {% for p in people if cik in p.funds %}
+          <div>
+            {% if p.cik %}
+            <a href="{{ path }}?level=people&amp;person={{ p.cik }}#cockpit">{{ p.name }} {{ icon('arrow') }}</a>
+            <small>{{ p[lang] }} · Form 4 · {{ p.cik }}</small>
+            {% else %}
+            <strong>{{ p.name }}</strong>
+            <small>{{ p[lang] }} · {{ 'CIK personnel non confirmé' if fr else 'Personal CIK unconfirmed' }}</small>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        <details><summary>Sources · {{ profile.sources|length }}</summary>
+          {% for url in profile.sources %}<a href="{{ url }}" rel="noreferrer">{{ loop.index }}. {{ url.split('/')[2]|replace('www.', '') }} ↗</a>{% endfor %}
+        </details>
+      </article>
+      {% endfor %}
+    </div>
+    <p class="no-data" hidden>{{ 'Aucun déclarant pour ces filtres.' if fr else 'No filers match these filters.' }}</p>
+  </section>
+</div>

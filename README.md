@@ -432,7 +432,7 @@ Source documents and checkpoints are separate from the three public signal files
 which are published only after all requested windows have completed.
 The SEC `primaryDocument` selects the raw XML directly, saving one directory request per
 uncached document. The full institutional universe and SEC request rate are retained.
-CLI work yields normally after a 50-minute budget (`--confluence-budget-seconds`, exit
+The scheduled worker and the CLI default to a 50-minute budget (`--confluence-budget-seconds`, exit
 75), preserving progress before the service timeout. An incomplete issuer retains its
 validated XML but must fetch its list again. A shared ingestion lock prevents concurrent
 13F/Confluence SEC requests and database changes during a Confluence work slice.
@@ -470,9 +470,11 @@ It streams the refresh journal, qualifies candidate caches before publication, d
 code deployment to `deploy-code-safe.sh`, runs public smoke checks, and restores the
 previous release on failure. It reuses the installed ingest unit and its security
 settings, refuses overlapping activation/ingestion, and preserves issuer checkpoints and
-downloaded Form 4 documents after a failed attempt. It continues only planned exit-75
-yields (at most 24 slices); any provider error or killed service stops activation without
-automatic retries. No per-release Python script editing is needed.
+downloaded Form 4 documents after a failed attempt. During activation, the launcher
+continues only planned exit-75 yields, up to 15 slices of 90 minutes (22.5 hours of
+scan time). The temporary service timeout is three hours per invocation to allow for
+imports and snapshot checks. Provider errors or a killed service stop activation.
+Keep the launching terminal connected until final verification completes.
 
 The screen lives as a fifth dashboard tab. Production must use either a precomputed
 `confluence-<window>.json` cache or the live provider. The live provider needs EDGAR access
@@ -505,6 +507,37 @@ Polygon-shaped) with `MASSIVE_API_KEY` set, which also yields market cap and % o
 Each priced line shows a **reconcile ratio** (reported ÷ shares×quarter-end-close): ~1.00×
 means the CUSIP→ticker map is right; far from 1 flags a bad mapping. P&L is *paper* — it
 assumes holdings are unchanged since the filing, which the 45-day lag guarantees they're not.
+
+## 13F comparisons and Form 4 disclosures
+
+The English and French cockpit pages are `/trump` and `/fr/trump`. The same
+`level` filter works on `/api/trump`. Default `holdings` compares the selected
+filers with the other comparable filers or the full panel. `issuers` intersects
+current share positions with the verified 90-day Confluence snapshot for the
+same input fingerprint. These views reuse the published Watch data.
+
+`people` lists distinct Form 4 and 4/A filings in a rolling 365-day window.
+The register separates personal CIKs from institutional CIKs. Only confirmed
+reporting owners present in the filing XML qualify. Joint documents count once,
+even when several tracked people appear. Amounts are decimal strings in the
+reported units. Missing fields are null. A transaction-code filter selects
+documents and retains all their lines for context.
+
+The daily job also updates this separate feed. To refresh **only** the named
+Form 4 feed, run `python -m smartmoney.trump_form4` from the application root
+in the existing ingest environment. It uses the configured SEC contact, the
+shared ingestion lock and a maximum of one request per second. It never opens
+the 13F database. An interrupted attempt keeps validated documents for reuse
+and leaves the previous complete snapshot in place. After 48 hours the API
+reports the feed unavailable until the next successful refresh.
+
+For the first code-only deployment on Zen, let the registry activation finish.
+The deployment checks the installed registry and the presence of filings for
+all 37 managers under the release locks, before stopping any service. A single
+quarter qualifies for this presence check. Comparison eligibility still comes
+from the Watch panel. After the code deployment, run `sudo /opt/13flow/deploy/refresh-owners.sh`
+to load the named filings and check the public page and API against the snapshot.
+If the separate load fails, retry just that command when ingestion is idle.
 
 ## Watch feeds
 

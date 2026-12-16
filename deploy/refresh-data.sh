@@ -66,4 +66,9 @@ else
     exit 1
   fi
 fi
+# Separate owner feed, with its own attempt at the shared SEC lock. Never
+# invalidate a successful 13F refresh when the optional feed is unavailable.
+if ! SMARTMONEY_DB="$DB" "$VENV/bin/python" -m smartmoney.trump_form4; then
+  echo "  (reporting-owner Form 4 refresh deferred; previous snapshot retained)" >&2
+fi
 echo "refresh complete: $DB"

@@ -69,6 +69,21 @@ def verify(client, sha, baseline=None):
         symbols.update(rows)
     if len(symbols) > 20_000 or breadth != panel["segments"]["all"]:
         raise RuntimeError("Incomplete Watch panel")
+    from smartmoney.trump_profiles import PROFILES
+    selected = set(gate["comparable_ciks"]) & PROFILES.keys()
+    if selected:
+        comparison = get("/api/trump")
+        issuers = get("/api/trump?level=issuers")
+        if (set(comparison["selection_ciks"]) != selected or comparison["periods"] != panel["periods"][:2]
+                or comparison["observed"] != panel["observed"] or comparison["symbols"] != len(symbols)
+                or set(issuers["selection_ciks"]) != selected or issuers["report_date"] != panel["periods"][0]
+                or not 0 < issuers["covered"] <= issuers["held"]):
+            raise RuntimeError("Cockpit coverage differs from Watch")
+        for level in ("holdings", "issuers", "people"):
+            response = client.get("/fr/trump", query_string={"level": level})
+            if (response.status_code != 200 or response.data.count(b'data-group="') != len(PROFILES)
+                    or (level != "people" and b'data-panel="ready"' not in response.data)):
+                raise RuntimeError("Incomplete cockpit page")
     print(f"Candidate API checks passed: quality, 30/90/180 days, {len(symbols)} Watch symbols, "
           f"{len(panel['pages'])} pages, journal {journal['head']}.")
 

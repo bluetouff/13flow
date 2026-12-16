@@ -647,19 +647,19 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     if admin_session_secret:
         app.secret_key = admin_session_secret
     admin_login_failures: dict[str, list[int]] = {}
-    public_payload_cache: dict[str, tuple[float, dict | list]] = {}
+    public_payload_cache: dict[str, tuple[float, object, object]] = {}
     sandbox_rate: dict[str, dict[str, int]] = {}
 
-    def _cached_public_payload(name: str, factory):
+    def _cached_public_payload(name: str, factory, *, version=None):
         ttl = _env_int("SMARTMONEY_PUBLIC_PAYLOAD_CACHE_SECONDS", 30, 0, 300)
         now = time.time()
         if ttl > 0:
             cached = public_payload_cache.get(name)
-            if cached and now - cached[0] <= ttl:
+            if cached and now - cached[0] <= ttl and cached[2] == version:
                 return cached[1]
         payload = factory()
         if ttl > 0:
-            public_payload_cache[name] = (now, payload)
+            public_payload_cache[name] = (now, payload, version)
         return payload
 
     # Confluence (13F × Form 4) signals endpoint. Resolution order at request time:
@@ -893,6 +893,21 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                   "responses": {"200": {"description": "Trust artifact"}}}},
                 "/api/funds": {"get": {"summary": "List tracked funds with AUM series",
                                         "responses": {"200": {"description": "Fund list"}}}},
+                "/api/trump": {"get": {
+                    "summary": "13F comparisons, held companies and reporting-owner Form 4 disclosures",
+                    "description": "Holdings compares net movements as a percentage of comparable filers (base, view). Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents.",
+                    "parameters": [
+                        {"name": "level", "in": "query", "schema": {"type": "string", "enum": ["holdings", "issuers", "people"], "default": "holdings"}},
+                        {"name": "fund", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
+                        {"name": "person", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
+                        {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["P", "S", "A", "M", "F", "G", "C", "D", "J"]}},
+                        {"name": "base", "in": "query", "schema": {"type": "string", "enum": ["others", "global"], "default": "others"}},
+                        {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["all", "opposite", "higher", "lower"]}},
+                        {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
+                        {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}],
+                    "responses": {"200": {"description": "Up to 12 securities or filings"},
+                                  "400": {"description": "Invalid filter"},
+                                  "503": {"description": "Requested data unavailable or expired"}}}},
                 "/api/watch/v1/confluence": {"get": {
                     "summary": "Verified 90-day totals, full quadrant index and selected details",
                     "responses": {"200": {"description": "Compact Confluence feed"},
@@ -7001,8 +7016,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return resp
 
     I18N_LANGUAGES = ("en", "fr")
+    TRUMP_TITLE = {
+        "fr": "veille de fonds liés à l'administration Trump",
+        "en": "Tracking funds linked to the Trump administration",
+    }
     I18N_ROUTE_PAIRS = [
         {"id": "home", "en": "/", "fr": "/fr", "en_label": "Home", "fr_label": "Accueil"},
+        {"id": "trump", "en": "/trump", "fr": "/fr/trump", "en_label": TRUMP_TITLE["en"], "fr_label": TRUMP_TITLE["fr"]},
         {"id": "sandbox", "en": "/sandbox", "fr": "/fr/sandbox", "en_label": "Sandbox", "fr_label": "Sandbox"},
         {"id": "developers", "en": "/developers", "fr": "/fr/developers", "en_label": "Developers", "fr_label": "Développeurs"},
         {"id": "agents", "en": "/agents", "fr": "/fr/agents", "en_label": "Agent statistics", "fr_label": "Statistiques agents"},
@@ -7163,6 +7183,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f'<div><h4>{icon_brand}<span>13FLOW</span></h4><p>{html_escape(footer_intro)}</p></div>'
             f'<div><h4>{icon_app}<span>{html_escape(product_title)}</span></h4>{_foot_link("/app", "Cockpit", icon_app)}'
             f'{_foot_link("/signals", footer_labels["signals"], icon_signal)}{_foot_link("/funds", footer_labels["funds"], icon_fund)}'
+            f'{_foot_link("/trump", TRUMP_TITLE[lang], icon_fund)}'
             f'{_foot_link("/stocks", footer_labels["stocks"], icon_stock)}{_foot_link("/sandbox", "Sandbox", icon_api)}'
             f'{_foot_link("/agents", footer_labels["agents"], icon_signal)}'
             f'{_foot_link("/developers", footer_labels["api_docs"], icon_api)}</div>'
@@ -7263,10 +7284,65 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return []
         return []
 
+    @app.get("/trump")
+    @app.get("/fr/trump")
+    @app.get("/api/trump")
+    def trump_watch():
+        from .trump import compare, issuer_activity, read_panel
+        from .trump_form4 import people_activity
+        from .trump_people import OWNERS, PEOPLE
+        from .trump_profiles import GROUPS, PROFILES
+        from .watch_metrics import SYMBOL
+
+        level = request.args.get("level", "holdings")
+        base = request.args.get("base", "others")
+        view = request.args.get("view", "all")
+        query = request.args.get("q", "").strip().upper()
+        page = request.args.get("page", "1")
+        person = request.args.get("person", "")
+        fund = request.args.get("fund", "")
+        kind = request.args.get("kind", "")
+        allowed = {"holdings": {"base", "view"}, "issuers": {"fund", "kind"},
+                   "people": {"fund", "person", "kind"}}
+        if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
+                or any(len(values) != 1 for _, values in request.args.lists())
+                or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower"}
+                or (fund and fund not in PROFILES) or (person and person not in OWNERS)
+                or (person and fund and fund not in OWNERS[person].funds)
+                or (kind and kind not in ({"P", "S"} if level == "issuers" else set("PSAMFGCDJ")))
+                or not re.fullmatch(r"[A-Z0-9./-]{0,12}", query) or not re.fullmatch(r"[1-9][0-9]{0,5}", page)):
+            abort(400)
+        data = None
+        if not demo_mode and not _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
+            if level == "people":
+                data = people_activity(_cache_dir, _cached_public_payload, person, fund, kind, query, int(page))
+            else:
+                panel = read_panel(_cache_dir, db_path, _cached_public_payload)
+                if panel and level == "issuers":
+                    data = issuer_activity(panel, _cache_dir, db_path, _cached_public_payload, fund, kind, query, int(page))
+                elif panel:
+                    data = compare(panel, base, view, query, int(page))
+        if request.path == "/api/trump":
+            error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
+            return jsonify(data) if data else (jsonify(error=error), 503)
+
+        fr = request.path == "/fr/trump"
+        lang = "fr" if fr else "en"
+        funds = {} if demo_mode else {f["cik"]: f for f in _cached_public_payload("overview_funds", _fund_directory)
+                                      if f["latest_quarter"]}
+        body = render_template(
+            "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
+            query=query, view=view, base=base, path=request.path, valid_symbol=SYMBOL.fullmatch,
+            level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
+            covered_funds={c for owner in OWNERS.values() for c in owner.funds},
+            sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),
+        )
+        return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
+
     @app.get("/funds")
     def static_funds():
         return _html_response("Funds", render_template(
-            "directory.html", kind="funds", title="Funds", rows=_fund_directory(),
+            "directory.html", kind="funds", title="Funds", rows=_fund_directory(), trump_title=TRUMP_TITLE["en"],
             description="Each manager’s latest 13F portfolio. Reporting dates may differ. Values are in USD.",
             usd=_fmt_usd_html, sparkline=_fund_trace,
         ))
@@ -9767,7 +9843,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             key=lambda f: -f["aum"],
         )
         body = render_template(
-            "overview.html", fr=lang == "fr", live=live, status=status,
+            "overview.html", fr=lang == "fr", live=live, status=status, trump_title=TRUMP_TITLE[lang],
             funds=ranked[:6], sec_url=sec_accession_url, usd=_fmt_usd_html,
             sparkline=_fund_trace, quarter=_quarter_label(latest, lang),
         )

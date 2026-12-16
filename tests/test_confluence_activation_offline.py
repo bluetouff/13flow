@@ -115,12 +115,14 @@ def test_slices_continue_only_planned_yields_never_failed_ingestion(release, mon
     assert len(calls) == 3
 
 
-def test_pending_slices_have_a_finite_total_budget(release, monkeypatch):
+def test_pending_slices_have_a_finite_total_budget(release, monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(release, "precompute_with_progress", lambda: calls.append(True) or 75)
-    with pytest.raises(RuntimeError, match="24 slices"):
+    with pytest.raises(RuntimeError, match="15 slices"):
         release.precompute_slices()
-    assert len(calls) == 24
+    assert len(calls) == 15
+    assert "15/15 (90 minute budget)" in capsys.readouterr().out
+    assert 20 * 60 < len(calls) * release.SLICE_MINUTES < 24 * 60
 
 
 def _insert(db, value):
@@ -207,6 +209,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
 
     def precompute():
         assert release.TEMP_UNIT.exists()
+        assert "TimeoutStartSec=3h\n" in release.TEMP_UNIT.read_text()
         if quality:
             with pytest.raises(SystemExit, match="busy"), release.ingest_lock():
                 pytest.fail("ingest lock released during staging")
@@ -313,6 +316,8 @@ def test_generated_preflight_and_driver_are_valid_and_bounded(release):
             scope["quality"] = True
             staged = eval(compile(ast.Expression(node.args[0]), "<release-body>", "eval"), scope)
             subprocess.run(["bash", "-n"], input=staged, text=True, check=True)
+            for script in (body, staged):
+                assert "--confluence-budget-seconds 5400" in script
             assert "SMARTMONEY_DB=/var/lib/13flow/fixture/candidate/13flow.db" in staged
             assert "source " not in staged and ".env" not in staged
             assert staged.index("smartmoney.quality_release") < staged.index("--confluence")

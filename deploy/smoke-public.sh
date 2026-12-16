@@ -926,6 +926,64 @@ else
   bad "Watch panel and filing journal" "unavailable or over the response size limit"
 fi
 
+for path in /trump /fr/trump; do
+  out="$tmpdir/${path//\//_}.html"
+  if fetch "$path" "$out" && grep -q 'data-panel="ready"' "$out" \
+      && grep -q 'class="security-moves"' "$out" \
+      && [[ $(grep -c 'data-group="' "$out") == 37 ]]; then
+    ok "$path comparison and 37 profiles"
+  else
+    bad "$path comparison and 37 profiles" "missing comparison or incomplete selection"
+  fi
+done
+
+trump="$tmpdir/trump.json"
+if fetch "/api/trump" "$trump"; then
+  json_check "13F comparison matches Watch" "$trump" "
+import json, pathlib, sys
+panel = json.loads(pathlib.Path(sys.argv[1]).with_name('watch-panel.json').read_text())
+a, b = data['selection_size'], data['benchmark_size']
+ok = (
+    data['schema'] == '13flow/trump/v1' and data['base'] == 'others'
+    and data['periods'] == panel['periods'][:2] and data['observed'] == panel['observed']
+    and 0 < a <= 37 and b > 0 and a + b == panel['funds']
+    and a == len(set(data['selection_ciks'])) and b == len(set(data['other_ciks']))
+    and not set(data['selection_ciks']).intersection(data['other_ciks'])
+    and data['symbols'] == sum(panel['segments']['all']) and data['rows']
+    and all(r['gap_pp'] == round(100 * (r['selection']['net']*b - r['benchmark']['net']*a) / (a*b), 2)
+            for r in data['rows'])
+)
+"
+else
+  bad "13F comparison matches Watch" "comparison unavailable"
+fi
+
+for level in issuers people; do
+  out="$tmpdir/trump-$level.html"
+  feed="$tmpdir/trump-$level.json"
+  if ! fetch "/fr/trump?level=$level" "$out" || ! grep -q "data-activity=\"$level\"" "$out"; then
+    bad "Form 4 $level" "missing cockpit view"
+  elif [[ "$level" == people ]] && grep -q 'data-panel="unavailable"' "$out"; then
+    # Code-only releases may precede the first daily reporting-owner snapshot.
+    echo "Form 4 people: unavailable, no verified snapshot served" >&2
+  elif ! grep -q 'data-panel="ready"' "$out" || ! fetch "/api/trump?level=$level" "$feed"; then
+    bad "Form 4 $level" "activity unavailable"
+  elif [[ "$level" == issuers ]]; then
+    json_check "Form 4 held companies" "$feed" "
+ok = (data['schema'] == '13flow/trump/issuers/v1' and data['window_days'] == 90
+      and 0 < data['covered'] == data['matched'] <= data['held'] and data['rows']
+      and all(r['holders'] and set(r['holders']) <= set(data['selection_ciks']) for r in data['rows']))
+"
+  else
+    json_check "Form 4 reporting owners" "$feed" "
+people = {p['cik'] for p in data['people'] if p['cik']}
+ok = (data['schema'] == '13flow/trump/people/v1' and len(people) == data['checked'] > 0
+      and sum(data['months'].values()) == data['matched'] and len(data['rows']) == min(12,data['matched'])
+      and all(r['owners'] and set(r['owners']) <= people and r['form'] in ('4','4/A') for r in data['rows']))
+"
+  fi
+done
+
 watchlist_discover="$tmpdir/watchlist-discover.json"
 if fetch "/api/watchlist/discover?limit=10" "$watchlist_discover"; then
   json_check "/api/watchlist/discover contract" "$watchlist_discover" "

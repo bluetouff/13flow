@@ -125,6 +125,70 @@
     refresh();
   }
 
+  function setupComparison(container) {
+    document.querySelectorAll(".langlinks a").forEach(link => {
+      const url = new URL(link.href);
+      url.search = location.search;
+      link.href = url.href;
+    });
+    const method = container.querySelector("#method");
+    if (location.hash === "#method") method.open = true;
+    container.querySelector('a[href="#method"]').addEventListener("click", () => { method.open = true; });
+    container.querySelectorAll(".activity-filter select").forEach(select => {
+      select.addEventListener("change", () => {
+        const url = new URL(location.href);
+        url.searchParams.delete("page");
+        if (select.name === "fund") url.searchParams.delete("person");
+        if (select.value) url.searchParams.set(select.name, select.value);
+        else url.searchParams.delete(select.name);
+        url.hash = "cockpit";
+        location.assign(url);
+      });
+    });
+    const lookup = container.querySelector(".symbol-lookup");
+    if (lookup) {
+      const field = lookup.querySelector("input");
+      function search() {
+        const q = field.value.trim().toUpperCase();
+        if (!/^[A-Z0-9./-]{0,12}$/.test(q)) {
+          field.setCustomValidity(root.lang === "fr" ? "Symbole invalide" : "Invalid symbol");
+          field.reportValidity();
+          return;
+        }
+        const url = new URL(location.href);
+        url.searchParams.delete("page");
+        if (q) url.searchParams.set("q", q);
+        else url.searchParams.delete("q");
+        url.hash = "moves";
+        location.assign(url);
+      }
+      lookup.querySelector("button").addEventListener("click", search);
+      field.addEventListener("input", () => field.setCustomValidity(""));
+      field.addEventListener("keydown", event => {
+        if (event.key === "Enter") search();
+      });
+    }
+
+    const profiles = container.querySelector("#profiles");
+    const field = profiles.querySelector("input");
+    const group = profiles.querySelector("select");
+    const normalize = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const items = [...profiles.querySelectorAll("article")].map(el => [el, normalize(el.textContent)]);
+    function filter() {
+      const q = normalize(field.value.trim());
+      let n = 0;
+      for (const [el, text] of items) {
+        el.hidden = (group.value !== "" && el.dataset.group !== group.value) || !text.includes(q);
+        if (!el.hidden) n++;
+      }
+      profiles.querySelector("output").textContent = n + " / " + items.length;
+      profiles.querySelector(".no-data").hidden = n !== 0;
+    }
+    group.addEventListener("change", filter);
+    field.addEventListener("input", filter);
+    filter();
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     const theme = document.querySelector(".theme");
     theme?.setAttribute("aria-pressed", String(root.dataset.theme === "dark"));
@@ -165,5 +229,6 @@
     const finder = document.getElementById("finder");
     if (finder) setupFinder(finder);
     document.querySelectorAll(".directory").forEach(setupDirectory);
+    document.querySelectorAll(".trump-watch").forEach(setupComparison);
   });
 })();

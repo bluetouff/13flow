@@ -34,6 +34,10 @@ STAMPED_FILES = [Path("/etc/systemd/system/13flow.service.d/version.conf"),
                  Path("/etc/systemd/system/13flow-pro.service.d/version.conf"),
                  Path("/etc/13flow/13flow-mcp.env")]
 CACHES = [f"confluence-{w}.json" for w in (30, 90, 180)] + ["confluence-history.jsonl"]
+# A release gets longer slices than the scheduled worker. Keep the combined
+# scan budget below the 24-hour lifetime of completed issuer checkpoints.
+SLICE_MINUTES = 90
+MAX_SLICES = 15
 
 
 def run(args, **kwargs):
@@ -151,7 +155,8 @@ def driver_body(source, candidate, preflight, sha, quality):
         f"cd {shlex.quote(str(source))}\n"
     )
     probe = f"{python} {shlex.quote(str(preflight))}\n"
-    compute = f'{python} -u run.py --db "$SMARTMONEY_DB" --confluence --confluence-budget-seconds 3000'
+    compute = (f'{python} -u run.py --db "$SMARTMONEY_DB" --confluence '
+               f'--confluence-budget-seconds {SLICE_MINUTES * 60}')
     if not quality:
         return setup + probe + "exec " + compute + "\n"
     # Only the staged DB is mutable. On a planned exit 75 the next invocation
@@ -194,11 +199,11 @@ def precompute_with_progress():
 def precompute_slices():
     # 75 is a planned yield, NEVER an upstream failure or a killed process.
     # A failed start propagates immediately without retrying provider errors.
-    for number in range(1, 25):
-        print(f"Confluence work slice {number}/24 (50 minute budget).", flush=True)
+    for number in range(1, MAX_SLICES + 1):
+        print(f"Confluence work slice {number}/{MAX_SLICES} ({SLICE_MINUTES} minute budget).", flush=True)
         if precompute_with_progress() != 75:
             return
-    raise RuntimeError("Confluence remains incomplete after 24 slices; checkpoints retained.")
+    raise RuntimeError(f"Confluence remains incomplete after {MAX_SLICES} slices; checkpoints retained.")
 
 
 def activate(args, *, check_watch=None):
@@ -337,8 +342,9 @@ def _activate(args, *, quality, check_watch=None):
         if quality:
             protections = (f"User=flowingest\nGroup=flowapp\nReadWritePaths={candidate}\n"
                            f"ReadOnlyPaths={DB} -{watch_db}\n")
+        # Allow extra time for the SEC import and snapshot checks outside the scan.
         TEMP_UNIT.write_text(
-            "[Service]\nTimeoutStartSec=2h\nSuccessExitStatus=75\nExecStart=\n"
+            "[Service]\nTimeoutStartSec=3h\nSuccessExitStatus=75\nExecStart=\n"
             f"{protections}ExecStart=/bin/bash {driver}\n"
         )
         TEMP_UNIT.chmod(0o644)

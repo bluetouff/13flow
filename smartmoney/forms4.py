@@ -385,6 +385,7 @@ class Form4Client:
         since: Optional[date] = None,
         limit: int = 100,
         strict: bool = False,
+        reporting_owner: bool = False,
     ) -> list[dict]:
         """
         Return recent Form 4 filings for an issuer as
@@ -398,6 +399,11 @@ class Form4Client:
         # reporting owner of another issuer. Classify that role from the XML.
         cik10 = str(issuer_cik).lstrip("0").zfill(10)
         data = self._get(f"{DATA_HOST}/submissions/CIK{cik10}.json").json()
+        if reporting_owner:
+            if (not strict or not since or str(data["cik"]).zfill(10) != cik10
+                    or not isinstance(data["filings"]["files"], list)
+                    or any(date.fromisoformat(f["filingTo"]) >= since for f in data["filings"]["files"])):
+                raise ValueError("Incomplete or mismatched reporting-owner history")
         if strict:
             rec = data["filings"]["recent"]
             columns = [rec[key] for key in ("form", "accessionNumber", "filingDate")]
@@ -427,6 +433,8 @@ class Form4Client:
             if since and fdate and _parse_date(fdate) < since:
                 continue
             meta = {"accession": acc, "filing_date": fdate, "href": ""}
+            if reporting_owner:
+                meta["form"] = form
             if "primaryDocument" in rec:
                 meta["primary_document"] = rec["primaryDocument"][i]
                 if strict:

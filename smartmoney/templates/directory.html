@@ -8,6 +8,11 @@
   <a class="pill" href="/app#{{ 'compare' if funds else 'consensus' if stocks else 'confluence' }}">{{ 'Compare funds' if funds else 'Explore flows' if stocks else 'Activity map' }} {{ icon('arrow') }}</a>
 </header>
 <p class="lede">{{ description }}</p>
+{% if funds %}
+<a class="focus-link sheet" href="/trump">
+  {{ icon('bars') }} <strong>{{ trump_title }}</strong> <span>37 tracked filers · Compare quarterly portfolios</span> {{ icon('arrow') }}
+</a>
+{% endif %}
 <section class="sheet directory {{ kind }}-list" aria-label="{{ title }}">
   {% if rows %}
   <div class="filters" data-js>

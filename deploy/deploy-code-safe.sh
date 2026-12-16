@@ -274,6 +274,15 @@ prepare_default_backup_dir() {
   fi
 }
 
+# The launcher holds the release and ingest locks. A failed or rolled-back
+# registry expansion must not be followed by a code-only cockpit activation.
+if [[ ${1:-} == --zen && ! -f "$APP_DIR/smartmoney/trump.py" ]]; then
+  ( cd "$APP_DIR"
+    runuser -u flowapp -g "$WEB_GROUP" -- .venv/bin/python -I -B - \
+      < "$SRC/deploy/check-cockpit.py"
+  )
+fi
+
 backup="$BACKUP_DIR/13flow-backup-before-safe-deploy-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"
 config_backup="${backup}-etc"
 # A partial backup must never be rsynced back over the live application.
