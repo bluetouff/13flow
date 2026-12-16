@@ -209,6 +209,19 @@ def test_held_issuers_current_verified_and_no_exits(tmp_path, monkeypatch):
     assert api.get("/api/trump?level=issuers").status_code == 503
 
 
+@pytest.mark.parametrize("contact", ["you@EXAMPLE.COM", "you@sub.example.net", "you@example.org",
+                                     "missing", "no@domain", "bad@.test", "a@b.test\nX: bad"])
+def test_form4_only_cli_rejects_placeholder_contacts(tmp_path, monkeypatch, contact):
+    from smartmoney.trump_form4 import main
+
+    monkeypatch.setenv("SMARTMONEY_DB", str(tmp_path / "market.db"))
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("SEC_UA", "Offline " + contact)
+    monkeypatch.setattr(Form4Client, "_get", lambda *args: pytest.fail("unexpected request"))
+    with pytest.raises(ValueError, match="configured SEC contact"):
+        main()
+
+
 def test_form4_only_cli_shares_lock_without_opening_market_db(tmp_path, monkeypatch):
     from smartmoney.confluence_checkpoint import ConfluenceCheckpoint
     from smartmoney.trump_form4 import main
@@ -217,7 +230,7 @@ def test_form4_only_cli_shares_lock_without_opening_market_db(tmp_path, monkeypa
     directory.mkdir()
     monkeypatch.setenv("SMARTMONEY_DB", str(tmp_path / "market.db"))
     monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(directory))
-    monkeypatch.setenv("SEC_UA", "Offline test@example.org")
+    monkeypatch.setenv("SEC_UA", "Offline (test@notexample.com.test)")
     monkeypatch.setenv("SMARTMONEY_EDGAR_RATE_PER_SEC", "4")
     f4, downloads = collector(tmp_path, monkeypatch, datetime.now(timezone.utc))
     monkeypatch.setattr(Form4Client, "_get", lambda self, url: f4._get(url))

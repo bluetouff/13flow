@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from collections import Counter
@@ -195,8 +196,12 @@ def main():
     with checkpoint.locked():
         ua = os.environ["SEC_UA"]
         rate = float(os.getenv("SMARTMONEY_EDGAR_RATE_PER_SEC", "1"))
-        if "example.com" in ua or not rate > 0:
-            raise ValueError("A SEC contact and a conservative request rate are required")
+        contact = re.search(r"(?:^|[ <(])[^@\s<>()]+@([a-z0-9.-]+)(?=$|[ >)])", ua, re.ASCII | re.I)
+        labels = contact[1].lower().split(".") if contact else []
+        if (not ua.isprintable() or ua.count("@") != 1 or len(labels) < 2 or not all(labels)
+                or ".".join(labels[-2:]) in {"example.com", "example.net", "example.org"}
+                or not math.isfinite(rate) or rate <= 0):
+            raise ValueError("A configured SEC contact and a positive request rate are required")
         client = Form4Client(client=EdgarClient(ua, rate_per_sec=min(1., rate)), cache_dir=checkpoint.directory,
                              check_budget=checkpoint.check_budget)
         print("Form 4 filings:", refresh_owners(directory, client, datetime.now(timezone.utc)))
