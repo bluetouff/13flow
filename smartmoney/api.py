@@ -259,7 +259,7 @@ class _StoreConfluence:
                 rows = s.conn.execute(
                     f"""SELECT fn.label, UPPER(h.ticker) AS ticker, h.value_usd, h.weight
                         FROM latest_filings lf
-                        JOIN portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
+                        JOIN share_portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
                         JOIN funds fn ON fn.cik=lf.cik
                         WHERE lf.report_date=? AND lf.cik IN ({_placeholders(ciks)})""",
                     (rd, *ciks),
@@ -557,7 +557,7 @@ def _enrich_confluence_cache_payload(db_path: str, payload: dict) -> dict:
                 params += (str(signals[0].get("ticker") or "").upper(),)
             rows = store.conn.execute(
                 f"""SELECT accession, UPPER(ticker) AS ticker, value_usd, weight
-                    FROM portfolio_holdings
+                    FROM share_portfolio_holdings
                     WHERE accession IN ({placeholders}) AND put_call=''{ticker_filter}""",
                 params,
             )
@@ -810,7 +810,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "issuer": p.issuer,
             "title_of_class": p.title_of_class,
             "put_call": p.put_call,
-            "shares": p.shares,
+            **({"principal": p.shares, "shares": None} if p.sh_prn_type == "PRN" else {"shares": p.shares}),
             "value_usd": p.value_usd,
             "weight": p.weight,
             "ticker_source": p.ticker_source,
@@ -1550,7 +1550,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             positions = sorted(pf.positions.values(), key=lambda p: p.value_usd, reverse=True) if available else []
             pos_json = [{
                 "cusip": p.cusip, "ticker": p.ticker, "issuer": p.issuer,
-                "put_call": p.put_call, "shares": p.shares,
+                "put_call": p.put_call,
+                **({"principal": p.shares, "shares": None} if p.sh_prn_type == "PRN" else {"shares": p.shares}),
                 "value": p.value_usd, "weight": p.weight,
             } for p in positions]
 
@@ -1564,7 +1565,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
             conviction = {}
             for p in positions[:8]:
-                if p.put_call:
+                if p.put_call or p.sh_prn_type == "PRN":
                     continue
                 tl = s.conviction_timeline(cik, p.cusip)
                 if len(tl) > 1:
@@ -1662,7 +1663,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 funds_meta.append({"cik": cik, "label": pf.fund_label,
                                    "report_date": pf.report_date})
                 for p in pf.positions.values():
-                    if p.put_call:
+                    if p.put_call or p.sh_prn_type == "PRN":
                         continue
                     totals[p.cusip] = totals.get(p.cusip, 0.0) + p.value_usd
             top = sorted(totals, key=totals.get, reverse=True)[:40]
@@ -1672,7 +1673,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 cells = {}
                 for cik, pf in pfs.items():
                     pos = pf.positions.get((cusip, ""))
-                    if pos:
+                    if pos and pos.sh_prn_type == "SH":
                         ref = ref or pos
                         cells[cik] = {"weight": pos.weight, "value": pos.value_usd}
                 rows.append({"cusip": cusip, "ticker": ref.ticker if ref else None,
@@ -1891,7 +1892,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             for row in s.conn.execute(
                 f"""SELECT accession, cusip, ticker, issuer, title_of_class,
                            value_usd, shares, weight
-                    FROM portfolio_holdings
+                    FROM share_portfolio_holdings
                     WHERE accession IN ({_placeholders(filings)}) AND put_call=''
                       AND UPPER(ticker) IN ({_placeholders(tickers)})
                     ORDER BY accession, cusip""",
@@ -2010,7 +2011,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                               AND report_date IN (?, (SELECT MAX(report_date) FROM filings WHERE report_date<?))
                         )
                         SELECT DISTINCT lf.cik, UPPER(h.ticker) AS ticker FROM selected lf
-                        JOIN portfolio_holdings h ON h.accession=lf.accession
+                        JOIN share_portfolio_holdings h ON h.accession=lf.accession
                         WHERE h.accession IN (SELECT accession FROM selected)
                           AND UPPER(h.ticker) IN ({_placeholders(tickers)}) AND h.put_call=''""",
                     (*excluded, latest, latest, *tickers),
@@ -2279,7 +2280,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                        COUNT(DISTINCT lf.cik) AS holder_count,
                        SUM(h.value_usd) AS total_value_usd
                 FROM selected lf
-                JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+                JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
                 WHERE h.accession IN (SELECT accession FROM selected)
                   AND h.ticker IS NOT NULL
                   AND TRIM(h.ticker) != ''
@@ -2454,7 +2455,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                            h.title_of_class, h.value_usd, h.shares, h.weight
                     FROM selected lf
                     JOIN portfolio_filings f ON f.accession = lf.accession
-                    JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+                    JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
                     JOIN funds fn ON fn.cik = lf.cik
                     WHERE h.accession IN (SELECT accession FROM selected)
                       AND UPPER(TRIM(h.ticker)) IN ({_placeholders(tickers)})
@@ -2479,7 +2480,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                            h.title_of_class, h.value_usd, h.shares, h.weight
                     FROM selected lf
                     JOIN portfolio_filings f ON f.accession = lf.accession
-                    JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+                    JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
                     JOIN funds fn ON fn.cik = lf.cik
                     WHERE h.accession IN (SELECT accession FROM selected)
                       AND UPPER(TRIM(h.ticker)) IN ({_placeholders(tickers)})
@@ -7341,7 +7342,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                    SELECT UPPER(h.ticker) ticker, MAX(h.issuer) issuer,
                           COUNT(DISTINCT lf.cik) holders, SUM(h.value_usd) value_usd
                    FROM selected lf
-                   JOIN portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
+                   JOIN share_portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
                    WHERE h.accession IN (SELECT accession FROM selected)
                      AND h.ticker IS NOT NULL AND h.ticker<>''
                    GROUP BY UPPER(h.ticker)

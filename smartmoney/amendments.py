@@ -41,17 +41,20 @@ SELECT c.accession, h.cusip, h.put_call, MAX(h.issuer) AS issuer, MAX(h.title_of
        CASE WHEN COUNT(DISTINCT h.ticker_source)=1 THEN MAX(h.ticker_source) END AS ticker_source,
        MIN(h.ticker_confidence) AS ticker_confidence, SUM(h.value_usd) AS value_usd, SUM(h.shares) AS shares,
        COALESCE(SUM(h.value_usd) / NULLIF(SUM(SUM(h.value_usd)) OVER (
-           PARTITION BY c.accession), 0), 0) AS weight
+           PARTITION BY c.accession), 0), 0) AS weight, h.sh_prn_type
 FROM filing_components c JOIN holdings h ON h.accession=c.source_accession
-GROUP BY c.accession, h.cusip, h.put_call;
+GROUP BY c.accession, h.cusip, h.put_call, h.sh_prn_type;
 
 DROP VIEW IF EXISTS portfolio_holdings;
 CREATE VIEW portfolio_holdings AS
 SELECT h.accession, h.cusip, h.put_call, h.issuer, h.title_of_class, h.ticker,
-       h.figi_name, h.ticker_source, h.ticker_confidence, h.value_usd, h.shares, h.weight
+       h.figi_name, h.ticker_source, h.ticker_confidence, h.value_usd, h.shares, h.weight, h.sh_prn_type
 FROM holdings h
 WHERE NOT EXISTS (SELECT 1 FROM filing_components c WHERE c.accession=h.accession)
 UNION ALL SELECT * FROM composed_holdings;
+
+DROP VIEW IF EXISTS share_portfolio_holdings;
+CREATE VIEW share_portfolio_holdings AS SELECT * FROM portfolio_holdings WHERE sh_prn_type='SH';
 
 DROP VIEW IF EXISTS portfolio_filings;
 -- Correlate with the selected accession. A global aggregate would materialize
@@ -78,7 +81,7 @@ FROM filings f LEFT JOIN filing_revisions r ON r.accession=f.accession;
 def rebuild_quarter(conn, cik: str, report_date: str) -> None:
     """Rebuild derived links only; raw holdings and reported totals never change."""
     rows = conn.execute(
-        """SELECT f.accession, f.form, r.amendment_type, r.amendment_number
+        """SELECT f.accession, f.form, f.source_issue, r.amendment_type, r.amendment_number
            FROM filings f LEFT JOIN filing_revisions r ON r.accession=f.accession
            WHERE f.cik=? AND f.report_date=? ORDER BY f.filing_date, f.accession""",
         (cik, report_date),
@@ -99,11 +102,28 @@ def rebuild_quarter(conn, cik: str, report_date: str) -> None:
                 status = "missing_base"
             elif number != previous_number + 1:
                 status = "missing_amendment"
+            elif status == "complete":
+                # NEW HOLDINGS can add lots of an existing security. Repeating
+                # most of the previous portfolio verbatim is ambiguous.
+                prior = sources[-1]
+                matches, mixed = conn.execute(
+                    """SELECT SUM(h.shares=p.shares AND h.value_usd=p.value_usd),
+                              MAX(h.sh_prn_type<>p.sh_prn_type)
+                       FROM holdings h JOIN portfolio_holdings p
+                       ON p.cusip=h.cusip AND p.put_call=h.put_call
+                       WHERE h.accession=? AND p.accession=?""", (accession, prior)
+                ).fetchone()
+                count = conn.execute("SELECT COUNT(*) FROM portfolio_holdings WHERE accession=?",
+                                     (prior,)).fetchone()[0]
+                if mixed or ((matches or 0) >= 2 and matches * 2 > count):
+                    status = "overlapping_amendment"
             sources = [*sources, accession]
             previous_number = number
         else:
             status = "unknown_amendment"
             sources = [*sources, accession]
+        if row["source_issue"]:
+            status = row["source_issue"]
         conn.execute(
             "UPDATE filing_revisions SET status=? WHERE accession=?",
             (status, accession),

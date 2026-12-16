@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 import shlex
 import sqlite3
 import subprocess
@@ -34,6 +35,47 @@ def test_exact_revisions_are_required_and_running_oneshot_is_busy(release, monke
     assert release.arguments(["--sha", SHA, "--previous-sha", PREVIOUS]).sha == SHA
     monkeypatch.setattr(release.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="activating\n", returncode=3))
     assert release.active("13flow-refresh.service") is True
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_quality_release_locks_watch_and_checks_its_installed_reader(release, monkeypatch, tmp_path, changed):
+    seen = []
+    lock = tmp_path / "watch.lock"
+    watch = tmp_path / "watch"
+    digests = iter(["initial", "changed" if changed else "initial"])
+    zen = runpy.run_path(str(SCRIPT.with_name("13flow-deploy")))
+    zen.update(WATCH_LOCK=lock, trusted=lambda *a: None, check_services=lambda: seen.append("services"),
+               producer=lambda sha: (sha, "c" * 32, 123), watch_release=lambda _: watch,
+               verify_watch=lambda *a: next(digests))
+
+    def reader(*args, **kwargs):
+        assert args[-3:] == (SHA, "c" * 32, "123")
+        assert kwargs["user"] == "operator" and kwargs["cwd"] == watch
+        assert kwargs["input"] == SCRIPT.with_name("smoke-watch.mjs").read_bytes()
+        seen.append("reader")
+
+    def activate(args, *, check_watch):
+        assert args.quality_release
+        with pytest.raises(RuntimeError, match="occupé"), zen["lock"](lock):
+            pytest.fail("unlocked")
+        seen.append("activation")
+        check_watch()
+
+    zen["run"] = reader
+    monkeypatch.setattr(release, "runpy", SimpleNamespace(run_path=lambda _: zen))
+    monkeypatch.setattr(release, "locked_activation", activate)
+    monkeypatch.setattr(release.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release.os, "uname", lambda: SimpleNamespace(nodename="zen"))
+    monkeypatch.setenv("SUDO_USER", "operator")
+    monkeypatch.setattr(release.pwd, "getpwnam", lambda _: SimpleNamespace(pw_dir=str(tmp_path), pw_uid=1000))
+    args = ["--quality-release", "--sha", SHA, "--previous-sha", PREVIOUS]
+    if changed:
+        with pytest.raises(RuntimeError, match="Watch changed"):
+            release.main(args)
+        assert seen == ["services", "activation"]
+    else:
+        release.main(args)
+        assert seen == ["services", "activation", "reader", "services"]
 
 
 def test_journal_follower_is_reaped_on_a_refresh_failure(release, monkeypatch):
@@ -95,7 +137,7 @@ def _messages(db):
 @pytest.mark.parametrize("quality,failure_phase", [
     (False, "precompute"), (False, "smoke"), (False, None),
     (True, "precompute"), (True, "smoke"), (True, "concurrent"), (True, "sidecar"),
-    (True, "publish"), (True, "version"), (True, None),
+    (True, "publish"), (True, "version"), (True, "reader"), (True, None),
 ])
 def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpoints(
         release, tmp_path, monkeypatch, quality, failure_phase):
@@ -129,7 +171,12 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     monkeypatch.setattr(release.os, "fchown", lambda *args: None)
     monkeypatch.setattr(release.grp, "getgrnam", lambda name: SimpleNamespace(gr_gid=os.getgid()))
     monkeypatch.setattr(release.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=os.getuid()))
-    monkeypatch.setattr(release, "public", lambda path: {"git_sha": PREVIOUS})
+    baseline = {"current_quarter": "2026-09-30", "trusted_ciks": ["1"],
+                "comparable_ciks": ["1"], "excluded_ciks": []}
+    journal = {"producer_revision": PREVIOUS, "status": "ok", "stream_id": "c" * 32, "head": 10}
+    monkeypatch.setattr(release, "public", lambda path: {
+        "/api/version": {"git_sha": PREVIOUS}, "/api/data-quality": {"quality_gate": baseline},
+        "/api/events/filings?limit=1": journal}[path])
     monkeypatch.setattr(release, "active", lambda unit: unit == "13flow-refresh.timer")
     commands = []
 
@@ -172,6 +219,8 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
             raise subprocess.CalledProcessError(1, ["systemctl", "start"])
         candidate = next(data.glob("13flow-cache-*/candidate"))
         if quality:
+            assert json.loads((candidate.parent / "baseline.json").read_text()) == {
+                "gate": baseline, "stream": journal["stream_id"], "head": 10}
             _insert(candidate / release.DB.name, "new market")
             _insert(candidate / watch.name, "new watch")
             assert _messages(release.DB) == ["live market"]
@@ -205,11 +254,16 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
 
         monkeypatch.setattr(release.os, "replace", fail_partial)
     args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout", quality_release=quality)
+    def check_watch():
+        assert _messages(release.DB) == ["live market", "new market"]
+        raise RuntimeError("Reader rejected candidate")
+
     if failure_phase:
         error = {"concurrent": RuntimeError, "sidecar": RuntimeError, "version": RuntimeError,
+                 "reader": RuntimeError,
                  "publish": OSError}.get(failure_phase, subprocess.CalledProcessError)
         with pytest.raises(error):
-            release.activate(args)
+            release.activate(args, check_watch=check_watch if failure_phase == "reader" else None)
         assert all(path.read_text() == "previous content" for path in previous_files)
     else:
         release.activate(args)
@@ -223,7 +277,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     assert ["systemctl", "start", "13flow-refresh.timer"] in commands
     assert (data / "form4-filings" / "validated-fixture.json").read_text() == "checkpoint retained"
     deploys = [cmd for cmd in commands if cmd[0] == "bash" and cmd[1].endswith("deploy-code-safe.sh")]
-    assert len(deploys) == {"smoke": 2, None: 1}.get(failure_phase, 0)
+    assert len(deploys) == {"smoke": 2, "reader": 2, None: 1}.get(failure_phase, 0)
     if quality:
         assert _messages(next(data.glob("13flow-cache-*/saved/market.db"))) == ["live market"]
         added = ["other writer"] if failure_phase == "concurrent" else []
@@ -327,6 +381,18 @@ def test_staged_candidate_uses_the_real_read_only_api(release, tmp_path, monkeyp
         module.verify(api, SHA)
     refresh(db, tmp_path)
     module.verify(api, SHA)
+    panel = api.get("/api/watch/v1/panel").get_json()
+    gate = api.get("/api/data-quality").get_json()["quality_gate"]
+    baseline = {"stream": panel["stream"], "head": panel["head"], "gate": gate}
+    module.verify(api, SHA, baseline)
+    for changed in ({"head": panel["head"] + 1}, {"stream": "wrong"},
+                    {"gate": {**gate, "comparable_ciks": ["not-in-candidate"]}}):
+        with pytest.raises(RuntimeError, match="perimeter"):
+            module.verify(api, SHA, {**baseline, **changed})
+    with closing(sqlite3.connect(tmp_path / "watch-v1.db")) as watch, watch:
+        watch.execute("UPDATE pages SET payload='{}'")
+    with pytest.raises(RuntimeError, match="Invalid Watch page"):
+        module.verify(api, SHA, baseline)
     with pytest.raises(RuntimeError, match="revision"):
         module.verify(api, PREVIOUS)
     payload["metadata"]["universe_coverage"]["input_sha256"] = "0" * 64

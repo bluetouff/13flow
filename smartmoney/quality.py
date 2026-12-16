@@ -11,7 +11,7 @@ import math
 from typing import Any
 
 from .portfolio import adjacent_quarters
-from .registry import ARCHIVES
+from .registry import ARCHIVES, VERIFIED_CIKS
 
 PARTIAL_SIGNAL_QUARTER_MIN_FUNDS = 5
 PARTIAL_SIGNAL_QUARTER_MIN_SHARE = 0.10
@@ -187,6 +187,8 @@ def aum_jump_warnings(
 
 
 def _issue(row):
+    if row["composition_status"] in {"unreconciled_table", "omitted_holdings", "overlapping_amendment"}:
+        return row["composition_status"]
     if row["composition_status"] != "complete":
         return "incomplete_amendment_chain"
     if not row["has_holdings"] or not row["n_positions"] or not (
@@ -403,6 +405,8 @@ class _QualityReview:
                 quarter = row["report_date"]
                 previous = sequence[index - 1] if index else None
                 gap = previous and not adjacent_quarters(previous["report_date"], quarter)
+                if cik in VERIFIED_CIKS and not previous and quarter == self.current_quarter:
+                    gap = True
                 if quarter == self.current_quarter and previous and _comparable(previous, row):
                     self.comparable_ciks.add(cik)
                 issue = _issue(row)
@@ -421,7 +425,7 @@ class _QualityReview:
                 }
                 if row["direction"]:
                     finding.update({key: row[key] for key in ("direction", "divergent", "comparable")})
-                if gap:
+                if gap and previous:
                     finding["previous_available"] = previous["report_date"]
                 self.issues.append(finding)
         self.issues.sort(key=lambda i: (i["affects_current_quarter"], i["event_quarter"]), reverse=True)

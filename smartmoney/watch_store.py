@@ -101,7 +101,7 @@ def _panel(source, cache, prior, today):
     resolved = set()
     if unresolved:
         params = ",".join("?" for _ in unresolved)
-        for h in source.conn.execute(f"""SELECT accession,cusip FROM portfolio_holdings
+        for h in source.conn.execute(f"""SELECT accession,cusip FROM share_portfolio_holdings
                 WHERE accession IN ({params}) AND put_call='' AND ticker IS NOT NULL AND ticker<>''""",
                 sorted(unresolved)):
             if not available[h["accession"]].get(h["cusip"], [None])[0]:
@@ -112,7 +112,7 @@ def _panel(source, cache, prior, today):
         holdings = {a: [] for a in missing}
         params = ",".join("?" for _ in missing)
         for h in source.conn.execute(f"""SELECT accession,cusip,ticker,shares,value_usd,weight
-            FROM portfolio_holdings WHERE accession IN ({params}) AND put_call=''""", missing):
+            FROM share_portfolio_holdings WHERE accession IN ({params}) AND put_call=''""", missing):
             holdings[h["accession"]].append(h)
         for acc, rows in holdings.items():
             available[acc] = portfolio(rows)
@@ -205,7 +205,11 @@ def _stable(row):
     return stable
 
 
-def _publish(db, rows):
+PAGE_BYTES = 1_900_000
+PAGE_LIMIT = 16
+
+
+def _publish(db, rows, history_limit=10):
     """Content-addressed public chunks, independent of user lists. One atomic manifest."""
     manifest = []
     parts = []
@@ -221,7 +225,7 @@ def _publish(db, rows):
     for symbol, row in sorted(rows.items()):
         history = []
         for at, reasons, raw in db.execute("""SELECT observed,reasons,payload FROM observations
-                WHERE ticker=? ORDER BY seq DESC LIMIT 10""", (symbol,)):
+                WHERE ticker=? ORDER BY seq DESC LIMIT ?""", (symbol, history_limit)):
             event = json.loads(raw) or {}
             tags = json.loads(reasons)
             filings = sorted(event.get("managers", []),
@@ -239,16 +243,22 @@ def _publish(db, rows):
         public = {k: v for k, v in row.items() if k not in {"pDates", "panel", "expired"}}
         public["history"] = history
         part = encode(symbol) + ":" + encode(public)
-        if len(part) > 1_899_997:
+        if len(part) > PAGE_BYTES - 3 and history_limit > 1:
+            return _publish(db, rows, history_limit // 2)
+        if len(part) > PAGE_BYTES - 3:
             raise ValueError("Oversized observation")
-        if size + len(part) + 1 > 1_900_000:
+        if size + len(part) + 1 > PAGE_BYTES:
             flush()
             size = 2
         parts.append(part)
         size += len(part) + 1
     if parts:
         flush()
-    if not manifest or len(manifest) > 16:
+    if len(manifest) > PAGE_LIMIT and history_limit > 1:
+        # Older readers accept at most 16 pages. Keep every manager, symbol
+        # and latest change. All prior observations remain in the database.
+        return _publish(db, rows, history_limit // 2)
+    if not manifest or len(manifest) > PAGE_LIMIT:
         raise ValueError("Watch page budget exhausted")
     db.executemany("DELETE FROM pages WHERE digest=?",
                    [(key,) for key, in db.execute("SELECT digest FROM pages") if key not in manifest])

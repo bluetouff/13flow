@@ -250,7 +250,7 @@ class CusipResolver:
 # ---------------------------------------------------------------------------
 def resolve_portfolio(pf, resolver: CusipResolver) -> None:
     """Attach ticker + provenance to a Portfolio's long-stock positions, in place."""
-    items = [(p.cusip, p.issuer) for p in pf.positions.values() if not p.put_call]
+    items = [(p.cusip, p.issuer) for p in pf.positions.values() if not p.put_call and p.sh_prn_type == "SH"]
     res = resolver.resolve(items)
     for p in pf.positions.values():
         r = res.get(p.cusip.upper())
@@ -263,7 +263,7 @@ def resolve_portfolio(pf, resolver: CusipResolver) -> None:
 
 def coverage(pf) -> dict:
     """Resolution coverage for one portfolio: counts, value share, by-source, worst tail."""
-    rows = [p for p in pf.positions.values() if not p.put_call]
+    rows = [p for p in pf.positions.values() if not p.put_call and p.sh_prn_type == "SH"]
     total_val = sum(p.value_usd for p in rows) or 1.0
     resolved = [p for p in rows if p.ticker]
     by_source: dict[str, float] = {}

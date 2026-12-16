@@ -1,0 +1,233 @@
+"""Registry expansion, SEC verification, general ranking and Watch compatibility."""
+from dataclasses import replace
+from datetime import date
+import json
+import sqlite3
+
+import pytest
+
+from smartmoney import api, quality_release, tracker, watch_store
+from smartmoney.amendments import rebuild_quarter
+from smartmoney.confluence_cache import input_sha256
+from smartmoney.db import Store
+from smartmoney.edgar import Filing
+from smartmoney.quality import quality_gate_report
+from smartmoney.registry import ARCHIVES, SUPERINVESTORS, VERIFIED_CIKS, active_ciks, by_label
+from smartmoney.tracker import Tracker
+from smartmoney.watch_store import refresh
+from tests.test_db_offline import AAPL, KO, MSFT, _save
+from tests.test_offline import _table
+from tests.test_repair_offline import document
+from tests.test_watch_panel_offline import client, page
+
+
+FUND = by_label("Cantor")
+CIK = "0001024896"
+OLD = "0001067983"
+Q1, Q2, Q3 = "2026-03-31", "2026-06-30", "2026-09-30"
+
+
+@pytest.fixture(autouse=True)
+def collection_date(monkeypatch):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 16)
+
+    monkeypatch.setattr(tracker, "date", Today)
+
+
+class Archive:
+    def __init__(self):
+        self.items = {}
+        self.reads = 0
+
+    def add(self, quarter, rows, *, amendment=None, number=1, omitted=False, mismatch=False):
+        seq = len(self.items) + 1
+        f = Filing(CIK, f"{CIK}-26-{seq:06d}", "13F-HR/A" if amendment else "13F-HR",
+                   quarter, quarter, "primary_doc.xml")
+        total = sum(row[1] for row in rows)
+        source = document(f, value=total, kind=amendment, number=number)
+        source = source.replace(_table([("Company", AAPL, total, 50, "")]),
+                                _table([("Company", *row) for row in rows]))
+        source = source.replace("<tableEntryTotal>1", f"<tableEntryTotal>{len(rows)}")
+        if mismatch:
+            source = source.replace(f"<tableValueTotal>{total}", f"<tableValueTotal>{total+1}")
+        if omitted:
+            source = source.replace("</summaryPage>", "<isConfidentialOmitted>true</isConfidentialOmitted></summaryPage>")
+        self.items[f.accession] = (f, source)
+        return f
+
+    def list_13f_filings(self, cik, **kwargs):
+        assert cik == CIK
+        return [replace(f) for f, _ in reversed(self.items.values())]
+
+    def get_text(self, url):
+        self.reads += 1
+        return self.items[url.split("/")[-1].removesuffix(".txt")][1]
+
+
+def seed(store):
+    for seq, quarter in enumerate([Q1, Q2]):
+        _save(store, OLD, "Berkshire Hathaway", "Manager", f"{OLD}-26-{seq:06d}", "13F-HR",
+              quarter, quarter, [("Apple", AAPL, 100 + seq * 100, 10 + seq * 10, "")])
+    store.apply_resolution(AAPL, "AAPL", None, "openfigi", .95)
+
+
+def test_registry_and_existing_confluence_fingerprint(monkeypatch):
+    assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
+    assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
+    assert not (active_ciks() & (set(ARCHIVES) | {"0000017018", "0001372349", "0001688906", "0002069999"}))
+    assert {"0002059583", "0001893134", "0001710477", CIK} <= active_ciks()
+    with Store(":memory:") as store:
+        seed(store)
+        previous = active_ciks() - VERIFIED_CIKS
+        with monkeypatch.context() as m:
+            m.setattr(api, "active_ciks", lambda: previous)
+            old_hash = input_sha256(store, [OLD], Q2)
+        assert input_sha256(store, [OLD], Q2) == old_hash
+        sec = Archive()
+        sec.add(Q2, [(AAPL, 100, 10, "")])
+        Tracker(sec).sync_fund(store, FUND)
+        assert input_sha256(store, [OLD], Q2) != old_hash
+        gate = quality_gate_report(store)
+        assert gate["trusted_ciks"] == [OLD] and gate["excluded_ciks"] == [CIK]
+
+
+def test_atomic_chain_overlap_and_restatement():
+    sec = Archive()
+    base = [(AAPL, 100, 10, ""), (KO, 120, 12, "")]
+    sec.add(Q1, base)
+    sec.add(Q2, base)
+    amendment = sec.add(Q2, base + [(MSFT, 200, 20, "")], amendment="NEW HOLDINGS")
+    valid = sec.items[amendment.accession]
+    sec.items[amendment.accession] = (amendment, valid[1].replace(f"<cik>{CIK}", "<cik>123"))
+    tracker = Tracker(sec)
+    with Store(":memory:") as store:
+        with pytest.raises(ValueError, match="cover mismatch"):
+            tracker.sync_fund(store, FUND)
+        assert not store.stored_accessions(CIK)
+        sec.items[amendment.accession] = valid
+        assert tracker.sync_fund(store, FUND) == 3
+        assert store.load_portfolio(CIK).composition_status == "overlapping_amendment"
+        assert not quality_gate_report(store)["trusted_ciks"]
+        assert not tracker.latest_diff(FUND).changes
+        assert store.conn.execute("SELECT COUNT(*) FROM holdings").fetchone()[0] == 7
+        sec.add(Q2, base, amendment="RESTATEMENT", number=2)
+        assert tracker.sync_fund(store, FUND) == 1
+        assert store.load_portfolio(CIK).total_value == 220
+        assert quality_gate_report(store)["comparable_ciks"] == [CIK]
+        reads = sec.reads
+        assert tracker.sync_fund(store, FUND) == 0 and sec.reads == reads
+
+
+@pytest.mark.parametrize("flag,issue", [("mismatch", "unreconciled_table"), ("omitted", "omitted_holdings")])
+def test_bad_baseline_is_retained_and_ages_out(flag, issue):
+    sec = Archive()
+    first = sec.add(Q1, [(AAPL, 100, 10, "")], **{flag: True})
+    sec.add(Q2, [(AAPL, 150, 15, "")])
+    with Store(":memory:") as store:
+        tracker = Tracker(sec)
+        tracker.sync_fund(store, FUND)
+        rebuild_quarter(store.conn, CIK, Q1)
+        assert store.load_portfolio(CIK, Q1).composition_status == issue
+        assert store.get_filing(first.accession)["total_value"] == (101 if flag == "mismatch" else 100)
+        assert not quality_gate_report(store)["trusted_ciks"]
+        sec.add(Q3, [(AAPL, 200, 20, "")])
+        tracker.sync_fund(store, FUND)
+        assert quality_gate_report(store)["comparable_ciks"] == [CIK]
+
+
+def test_staged_expansion_reaches_general_ranking_and_watch(tmp_path, monkeypatch):
+    sec = Archive()
+    sec.add(Q1, [(AAPL, 100, 10, "")])
+    sec.add(Q2, [(AAPL, 200, 20, ""), (MSFT, 100, 10, "Call")])
+    debt = sec.add(Q2, [(KO, 1000, 10000, "")], amendment="NEW HOLDINGS")
+    sec.items[debt.accession] = (debt, sec.items[debt.accession][1].replace(">SH<", ">PRN<"))
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [FUND])
+    monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {CIK})
+    path = tmp_path / "market.db"
+    with Store(str(path)) as store:
+        seed(store)
+        result = quality_release.expand_registry(store, sec)
+        assert result["gate"]["comparable_funds"] == 2
+        assert result["new_comparable"] == 1 and result["new_pending"] == 0
+        head = store.conn.execute("SELECT MAX(sequence) FROM filing_events").fetchone()[0]
+        assert quality_release.expand_registry(store, sec) == result
+        assert store.conn.execute("SELECT MAX(sequence) FROM filing_events").fetchone()[0] == head
+        assert store.load_portfolio(CIK).total_value == 1300
+        assert store.load_portfolio(CIK).positions[(KO, "")].sh_prn_type == "PRN"
+        assert not store.holders(KO, Q2)
+        assert [x["cusip"] for x in store.consensus_holdings(Q2, min_funds=1)] == [AAPL]
+    assert refresh(path, tmp_path)["symbols"] == 1
+    http = client(tmp_path, monkeypatch)
+    buys = http.get("/api/consensus/buys?min_funds=2").get_json()["rows"]
+    assert len(buys) == 1 and buys[0]["n_funds"] == 2 and FUND.label in buys[0]["funds"]
+    watch = page(http)
+    assert set(watch) == {"AAPL"} and watch["AAPL"]["adds"] == 2
+    positions = http.get(f"/api/fund/{CIK}").get_json()["positions"]
+    debt_row = next(p for p in positions if p["cusip"] == KO)
+    assert debt_row["principal"] == 10000 and debt_row["shares"] is None
+
+
+def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monkeypatch):
+    source = tmp_path / "source.db"
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    path = candidate / source.name
+    with Store(str(source)) as store:
+        seed(store)
+        with sqlite3.connect(path) as target:
+            store.conn.backup(target)
+        target.close()
+    fingerprint = source.read_bytes()
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(candidate))
+    monkeypatch.setenv("SEC_UA", "offline")
+    monkeypatch.setattr(quality_release, "PARENT", OLD)
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [FUND])
+    monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {CIK})
+    monkeypatch.setattr(quality_release, "prepare", lambda *a: pytest.fail("unrelated repair"))
+    sec = Archive()
+    monkeypatch.setattr(quality_release, "RepairClient", lambda ua: sec)
+    sec.add(Q1, [(AAPL, 100, 10, "")])
+    sec.add(Q2, [(AAPL, 200, 20, "")])
+    with pytest.raises(SystemExit):
+        quality_release.main(["--db", str(source)])
+    quality_release.main(["--db", str(path)])
+    assert source.read_bytes() == fingerprint
+    with Store(str(path), read_only=True) as store:
+        assert len(store.stored_accessions(CIK)) == 2
+
+
+def test_unit_correction_invalidates_existing_watch_observation():
+    sec = Archive()
+    first = sec.add(Q1, [(AAPL, 100, 10, "")])
+    with Store(":memory:") as store:
+        t = Tracker(sec)
+        t.sync_fund(store, FUND)
+        sec.items[first.accession] = (first, sec.items[first.accession][1].replace(">SH<", ">PRN<"))
+        t.sync_fund(store, FUND, force=True)
+        events = [json.loads(r[0]) for r in store.conn.execute("SELECT payload_json FROM filing_events ORDER BY sequence")]
+        assert len(events) == 2 and "holdings_hash" in events[-1]["changed_fields"]
+
+
+def test_watch_budget_preserves_symbols_and_stored_history(monkeypatch):
+    monkeypatch.setattr(watch_store, "PAGE_LIMIT", 1)
+    monkeypatch.setattr(watch_store, "PAGE_BYTES", 800)
+    db = sqlite3.connect(":memory:")
+    db.executescript(watch_store.SCHEMA)
+    rows = {ticker: dict(adds=1, trims=0, entries=0, exits=0) for ticker in ("AAPL", "MSFT")}
+    for symbol in rows:
+        for day in range(10):
+            db.execute("INSERT INTO observations(ticker,observed,reasons,payload) VALUES(?,?,?,?)",
+                       (symbol, f"2026-12-{day+1:02d}T00:00:00+00:00", '["coverage"]', json.dumps(rows[symbol])))
+    with db:
+        digest, = watch_store._publish(db, rows)
+    payload = json.loads(db.execute("SELECT payload FROM pages WHERE digest=?", (digest,)).fetchone()[0])
+    assert set(payload) == set(rows)
+    assert all(v["history"][0]["observed"].startswith("2026-12-10") for v in payload.values())
+    assert db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 20
+    with pytest.raises(ValueError, match="budget"), db:
+        watch_store._publish(db, {**rows, **{str(i): rows["AAPL"] for i in range(30)}})
+    assert db.execute("SELECT digest FROM pages").fetchall() == [(digest,)]
+    db.close()

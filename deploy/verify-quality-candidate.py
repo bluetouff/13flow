@@ -1,10 +1,15 @@
 """Verify the assembled snapshot via its own HTTP handlers, offline as flowingest."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import sys
 
 
-def verify(client, sha):
+def verify(client, sha, baseline=None):
+    from smartmoney.watch_metrics import INDEX_SYMBOL
+    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT
+
     def get(path):
         response = client.get(path)
         if response.status_code != 200 or not response.is_json:
@@ -32,11 +37,40 @@ def verify(client, sha):
                 raise RuntimeError("Watch and Confluence disagree")
     journal = get("/api/events/filings?limit=1")
     panel = get("/api/watch/v1/panel")
-    if (journal["status"] != "ok" or journal["stream_id"] != panel["stream"]
-            or journal["head"] != panel["head"] or not panel["pages"]
+    if (journal["status"] != "ok" or journal["producer_revision"] != sha
+            or journal["stream_id"] != panel["stream"] or journal["head"] != panel["head"]
+            or not 0 < len(panel["pages"]) <= PAGE_LIMIT
             or panel["periods"][0] != gate["current_quarter"]):
         raise RuntimeError("Watch and filing journal disagree")
-    print("Candidate API checks passed: quality, 30/90/180 days, Watch and filing journal.")
+    if baseline:
+        old = baseline["gate"]
+        if (journal["stream_id"] != baseline["stream"] or journal["head"] < baseline["head"]
+                or gate["current_quarter"] != old["current_quarter"]
+                or any(not set(old[key]).issubset(gate[key])
+                       for key in ("trusted_ciks", "comparable_ciks", "excluded_ciks"))):
+            raise RuntimeError("Candidate would change the previous reporting perimeter or journal")
+    symbols = set()
+    breadth = [0, 0, 0]
+    for digest in panel["pages"]:
+        response = client.get("/api/watch/v1/panel", query_string={"page": digest})
+        if (response.status_code != 200 or not response.is_json or len(response.data) > PAGE_BYTES
+                or hashlib.sha256(response.data).hexdigest() != digest):
+            raise RuntimeError("Invalid Watch page")
+        rows = response.get_json()
+        if (not isinstance(rows, dict) or not rows or symbols.intersection(rows)
+                or not all(INDEX_SYMBOL.fullmatch(ticker) for ticker in rows)):
+            raise RuntimeError("Invalid Watch symbols")
+        for row in rows.values():
+            counts = [row[key] for key in ("entries", "adds", "trims", "exits")]
+            if not all(type(n) is int and 0 <= n <= panel["funds"] for n in counts):
+                raise RuntimeError("Invalid Watch counts")
+            net = counts[0] + counts[1] - counts[2] - counts[3]
+            breadth[0 if net > 0 else 1 if net < 0 else 2] += 1
+        symbols.update(rows)
+    if len(symbols) > 20_000 or breadth != panel["segments"]["all"]:
+        raise RuntimeError("Incomplete Watch panel")
+    print(f"Candidate API checks passed: quality, 30/90/180 days, {len(symbols)} Watch symbols, "
+          f"{len(panel['pages'])} pages, journal {journal['head']}.")
 
 
 if __name__ == "__main__":
@@ -44,4 +78,6 @@ if __name__ == "__main__":
     os.environ.update(SMARTMONEY_DB_READONLY="1", SMARTMONEY_CONFLUENCE_LIVE="0", SMARTMONEY_PRO_API="0")
     from smartmoney.api import create_app
 
-    verify(create_app(os.environ["SMARTMONEY_DB"]).test_client(), os.environ["SMARTMONEY_GIT_SHA"])
+    baseline = Path(os.environ["SMARTMONEY_CACHE_DIR"]).parent / "baseline.json"
+    verify(create_app(os.environ["SMARTMONEY_DB"]).test_client(), os.environ["SMARTMONEY_GIT_SHA"],
+           json.loads(baseline.read_text()))

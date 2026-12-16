@@ -10,9 +10,10 @@ from . import filing_events
 from .db import Store
 from .edgar import Filing
 from .filing_checks import refresh_units
-from .quality import data_quality_report
-from .registry import ARCHIVES, active_ciks, by_label
+from .quality import data_quality_report, quality_gate_report
+from .registry import ARCHIVES, VERIFIED_CIKS, VERIFIED_MANAGERS, active_ciks, by_label
 from .repair import RepairClient, match_stored, repair_pending, verified_portfolio
+from .tracker import Tracker
 
 PARENT = "0002026053"
 REPORTS = (
@@ -76,6 +77,54 @@ def prepare(store, client):
             "excluded": gate["excluded_ciks"]}
 
 
+def expand_registry(store, client):
+    """Stage two quarters, preserving the existing comparison universe."""
+    previous = quality_gate_report(store, active_ciks=active_ciks() - VERIFIED_CIKS)
+    donors = previous["trusted_ciks"]
+    if not donors:
+        raise ValueError("Missing previous trusted universe")
+    tracker = Tracker(client)
+    for fund in VERIFIED_MANAGERS:
+        saved = tracker.sync_fund(store, fund, max_quarters=2)
+        print(f"{fund.label}: {saved} new filings", flush=True)
+
+    # Reuse only unanimous, high-confidence mappings in the same quarter.
+    # Never infer a ticker from another class or send the universe to OpenFIGI.
+    ids = sorted(VERIFIED_CIKS)
+    marks = ",".join("?" for _ in ids)
+    donor_marks = ",".join("?" for _ in donors)
+    with store.conn:
+        store.conn.execute(f"""
+            WITH known AS MATERIALIZED (
+                SELECT lf.report_date, h.cusip, MIN(h.ticker) AS ticker
+                FROM latest_filings lf JOIN holdings h ON h.accession=lf.accession
+                WHERE lf.cik IN ({donor_marks}) AND h.put_call='' AND h.sh_prn_type='SH'
+                  AND lf.report_date IN (SELECT DISTINCT report_date FROM filings WHERE cik IN ({marks}))
+                  AND h.ticker_source IN ('manual','openfigi') AND h.ticker_confidence>=0.9
+                  AND h.ticker IS NOT NULL AND h.ticker!=''
+                GROUP BY lf.report_date, h.cusip HAVING COUNT(DISTINCT h.ticker)=1
+            )
+            UPDATE holdings AS h SET ticker=k.ticker, ticker_source='same_cusip', ticker_confidence=0.9
+            FROM known k JOIN filings f ON f.report_date=k.report_date
+            WHERE f.cik IN ({marks}) AND f.accession=h.accession AND h.cusip=k.cusip
+              AND h.put_call='' AND h.sh_prn_type='SH' AND COALESCE(h.ticker,'')=''
+        """, donors + ids + ids)
+    filing_events.capture_baselines(store.conn, VERIFIED_CIKS)
+    gate = quality_gate_report(store, active_ciks=active_ciks())
+    if (gate["current_quarter"] != previous["current_quarter"]
+            or not set(previous["trusted_ciks"]).issubset(gate["trusted_ciks"])
+            or not set(previous["excluded_ciks"]).issubset(gate["excluded_ciks"])
+            or not set(previous["comparable_ciks"]).issubset(gate["comparable_ciks"])
+            or not VERIFIED_CIKS.issubset({f["cik"] for f in gate["funds"]})
+            or not VERIFIED_CIKS.intersection(gate["comparable_ciks"])):
+        raise ValueError("Unexpected change to the reporting universe")
+    if store.conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise ValueError("Candidate database integrity check failed")
+    return {"gate": gate["summary"], "excluded": gate["excluded_ciks"],
+            "new_comparable": len(VERIFIED_CIKS.intersection(gate["comparable_ciks"])),
+            "new_pending": len(VERIFIED_CIKS.difference(gate["comparable_ciks"]))}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
@@ -88,7 +137,10 @@ def main(argv=None):
         parser.error("Expected an isolated market candidate in the staging directory")
     client = RepairClient(os.environ["SEC_UA"])
     with Store(str(path)) as store:
-        print(json.dumps(prepare(store, client)), flush=True)
+        # Already migrated snapshots must not repeat the historical repairs.
+        if not store.stored_accessions(PARENT):
+            prepare(store, client)
+        print(json.dumps(expand_registry(store, client)), flush=True)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,8 @@ class Filing:
     primary_doc: str        # primary_doc.xml (cover page), not the holdings table
     amendment_type: str | None = None
     amendment_number: int | None = None
+    source_issue: str | None = None
+    declared_value_usd: int | None = None
 
     @property
     def accession_nodash(self) -> str:
@@ -140,6 +142,8 @@ class EdgarClient:
         """
         cik = cik.zfill(10)
         data = self.get_json(f"{DATA_HOST}/submissions/CIK{cik}.json")
+        if "cik" in data and str(data["cik"]).zfill(10) != cik:
+            raise ValueError("Unexpected SEC submissions index")
         out: list[Filing] = []
 
         def absorb(block: dict) -> None:

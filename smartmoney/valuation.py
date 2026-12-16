@@ -88,7 +88,10 @@ def value_portfolio(
         )
         vp.reported_total += p.value_usd
 
-        if p.put_call:
+        if p.sh_prn_type == "PRN":
+            vpos.status = "principal"
+            vpos.current_value = p.value_usd
+        elif p.put_call:
             vpos.status = "option"
             vpos.current_value = p.value_usd          # carry at reported
         elif not p.ticker:

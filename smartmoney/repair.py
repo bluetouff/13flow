@@ -22,7 +22,8 @@ from .db import Store
 from .edgar import DATA_HOST, WWW_HOST, EdgarClient, Filing
 from .filing_checks import refresh_units
 from .parser import _parse_xml, _strip_ns, parse_amendment_metadata, parse_info_table
-from .portfolio import Portfolio, build_portfolio
+from .portfolio import Portfolio, _value_multiplier, build_portfolio
+from .registry import VERIFIED_CIKS
 
 
 class RepairClient(EdgarClient):
@@ -114,7 +115,8 @@ def _one(root: ET.Element, path: str) -> str:
     return fields[0].text.strip()
 
 
-def verified_portfolio(client: EdgarClient, filing: Filing, label: str) -> Portfolio:
+def verified_portfolio(client: EdgarClient, filing: Filing, label: str, *,
+                       quarantine: bool = False) -> Portfolio:
     """Verify a full submission in one SEC request before trusting its metadata."""
     _check_identity(filing.cik, filing.report_date)
     if (filing.form not in {"13F-HR", "13F-HR/A"}
@@ -148,13 +150,26 @@ def verified_portfolio(client: EdgarClient, filing: Filing, label: str) -> Portf
     raw = parse_info_table(table)
     entries = _one(root, "formData/summaryPage/tableEntryTotal")
     total = _one(root, "formData/summaryPage/tableValueTotal")
-    if (not re.fullmatch(r"[0-9]+", entries) or not re.fullmatch(r"[0-9]+", total)
-            or int(entries) != len(raw) or int(total) <= 0 or sum(h.value for h in raw) != int(total)
-            or any(not h.cusip or h.cusip == "000000000" or h.shares <= 0 for h in raw)):
+    if not re.fullmatch(r"[0-9]{1,10}", entries) or not re.fullmatch(r"[0-9]{1,18}", total):
         raise ValueError("SEC table does not reconcile")
+    issue = None
+    if (int(entries) != len(raw) or int(total) <= 0 or sum(h.value for h in raw) != int(total)
+            or any(not h.cusip or h.cusip == "000000000" or h.shares <= 0 for h in raw)):
+        if not quarantine:
+            raise ValueError("SEC table does not reconcile")
+        issue = "unreconciled_table"
+    if quarantine:
+        omitted = root.findall("formData/summaryPage/isConfidentialOmitted")
+        if len(omitted) > 1 or (omitted and (omitted[0].text or "").strip().lower() not in ("false", "0")):
+            issue = "omitted_holdings"
+        filing.declared_value_usd = int(total) * int(_value_multiplier(filing.report_date, filing.filing_date))
+        filing.source_issue = issue
     filing.amendment_type, filing.amendment_number = kind, number
-    return build_portfolio(filing.cik, label, filing.report_date, filing.form, raw,
-                           filing_date=filing.filing_date)
+    portfolio = build_portfolio(filing.cik, label, filing.report_date, filing.form, raw,
+                                filing_date=filing.filing_date)
+    if issue:
+        portfolio.composition_status = issue
+    return portfolio
 
 
 def _pending(store, cik, quarter):
@@ -207,7 +222,9 @@ def _repair_quarter(store, client, row, filings):
     # alone; older, superseded versions must not enter the composition.
     verified = []
     for filing in chain:
-        pf = verified_portfolio(client, filing, row["label"])
+        pf = verified_portfolio(client, filing, row["label"], quarantine=cik in VERIFIED_CIKS)
+        if filing.source_issue:
+            raise ValueError("Incomplete SEC source")
         verified.append((filing, pf))
         if filing.form == "13F-HR" or filing.amendment_type == "RESTATEMENT":
             break

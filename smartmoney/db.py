@@ -117,6 +117,10 @@ class Store:
                 self.conn.execute("""CREATE TEMP VIEW filing_unit_flags AS
                     SELECT NULL AS accession, NULL AS direction, NULL AS divergent,
                            NULL AS comparable WHERE 0""")
+            if not self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='share_portfolio_holdings'"
+            ).fetchone():
+                self.conn.execute("CREATE TEMP VIEW share_portfolio_holdings AS SELECT * FROM portfolio_holdings")
             return
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
@@ -130,9 +134,12 @@ class Store:
     def _migrate(self) -> None:
         """Add columns introduced after a DB was first created (idempotent)."""
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(holdings)")}
-        for col, decl in (("ticker_source", "TEXT"), ("ticker_confidence", "REAL")):
+        for col, decl in (("ticker_source", "TEXT"), ("ticker_confidence", "REAL"),
+                          ("sh_prn_type", "TEXT NOT NULL DEFAULT 'SH'")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE holdings ADD COLUMN {col} {decl}")
+        if "source_issue" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(filings)")}:
+            self.conn.execute("ALTER TABLE filings ADD COLUMN source_issue TEXT")
 
     def close(self) -> None:
         if not self.read_only:
@@ -149,13 +156,16 @@ class Store:
 
     # --- write -------------------------------------------------------------
     def upsert_fund(self, cik: str, label: str, manager: Optional[str] = None) -> None:
+        with self.conn:
+            self._write_fund(cik, label, manager)
+
+    def _write_fund(self, cik: str, label: str, manager: Optional[str]) -> None:
         self.conn.execute(
             """INSERT INTO funds(cik, label, manager) VALUES (?,?,?)
                ON CONFLICT(cik) DO UPDATE SET label=excluded.label,
                                               manager=COALESCE(excluded.manager, funds.manager)""",
             (cik.zfill(10), label, manager),
         )
-        self.conn.commit()
 
     def has_filing(self, accession: str) -> bool:
         cur = self.conn.execute("SELECT 1 FROM filings WHERE accession=?", (accession,))
@@ -174,30 +184,48 @@ class Store:
         )}
 
     def save_portfolio(self, pf: Portfolio, filing: Filing, manager: Optional[str] = None) -> None:
-        cik = filing.cik.zfill(10)
-        self.upsert_fund(cik, pf.fund_label, manager)
-        with self.conn:  # transaction
-            filing_events.capture(self.conn, cik, filing.report_date, baseline=True)
-            self._write_filing(pf, filing)
-            amendments.rebuild_quarter(self.conn, cik, filing.report_date)
-            filing_checks.refresh_units(self, {filing.report_date})
-            filing_events.capture(self.conn, cik, filing.report_date)
+        self.save_filings([(pf, filing)], manager)
+
+    def save_filings(self, pairs: list[tuple[Portfolio, Filing]], manager: Optional[str] = None) -> None:
+        """Publish one manager's revisions atomically, checking peers once per quarter."""
+        if not pairs:
+            return
+        cik = pairs[0][1].cik.zfill(10)
+        if any(f.cik.zfill(10) != cik or p.cik.zfill(10) != cik for p, f in pairs):
+            raise ValueError("Mixed reporting managers")
+        periods = sorted({f.report_date for _, f in pairs})
+        with self.conn:
+            self._write_fund(cik, pairs[0][0].fund_label, manager)
+            for period in periods:
+                filing_events.capture(self.conn, cik, period, baseline=True)
+            for pf, filing in pairs:
+                self._write_filing(pf, filing)
+            for period in periods:
+                amendments.rebuild_quarter(self.conn, cik, period)
+            filing_checks.refresh_units(self, periods)
+            for period in periods:
+                filing_events.capture(self.conn, cik, period)
 
     def _write_filing(self, pf: Portfolio, filing: Filing) -> None:
         """Write one accession inside the caller’s quarter transaction."""
         cik = filing.cik.zfill(10)
+        prior = self.conn.execute("SELECT cik,report_date FROM filings WHERE accession=?",
+                                  (filing.accession,)).fetchone()
+        if prior and tuple(prior) != (cik, filing.report_date):
+            raise ValueError("SEC accession already belongs to another manager or quarter")
         self.conn.execute(
             """INSERT INTO filings(accession, cik, form, filing_date, report_date,
-                                   total_value, n_positions, fetched_at)
-               VALUES (?,?,?,?,?,?,?,?)
+                                   total_value, n_positions, fetched_at, source_issue)
+               VALUES (?,?,?,?,?,?,?,?,?)
                ON CONFLICT(accession) DO UPDATE SET
                    form=excluded.form, filing_date=excluded.filing_date,
                    report_date=excluded.report_date, total_value=excluded.total_value,
-                   n_positions=excluded.n_positions, fetched_at=excluded.fetched_at""",
+                   n_positions=excluded.n_positions, fetched_at=excluded.fetched_at,
+                   source_issue=excluded.source_issue""",
             (
                 filing.accession, cik, filing.form, filing.filing_date,
-                filing.report_date, pf.total_value, len(pf.positions),
-                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                filing.report_date, pf.total_value if filing.declared_value_usd is None else filing.declared_value_usd,
+                len(pf.positions), datetime.now(timezone.utc).isoformat(timespec="seconds"), filing.source_issue,
             ),
         )
         # Replace holdings for this accession (idempotent re-save).
@@ -205,12 +233,12 @@ class Store:
         self.conn.executemany(
             """INSERT INTO holdings(accession, cusip, put_call, issuer, title_of_class,
                                     ticker, figi_name, ticker_source, ticker_confidence,
-                                    value_usd, shares, weight)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                    value_usd, shares, weight, sh_prn_type)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             [
                 (filing.accession, p.cusip, p.put_call, p.issuer, p.title_of_class,
                  p.ticker, p.figi_name, p.ticker_source, p.ticker_confidence,
-                 p.value_usd, p.shares, p.weight)
+                 p.value_usd, p.shares, p.weight, p.sh_prn_type)
                 for p in pf.positions.values()
             ],
         )
@@ -284,6 +312,7 @@ class Store:
             pos = Position(
                 cusip=h["cusip"], issuer=h["issuer"], title_of_class=h["title_of_class"],
                 put_call=h["put_call"], value_usd=h["value_usd"], shares=h["shares"],
+                sh_prn_type=h["sh_prn_type"] if "sh_prn_type" in h.keys() else "SH",
                 weight=h["weight"], ticker=h["ticker"], figi_name=h["figi_name"],
                 ticker_source=h["ticker_source"], ticker_confidence=h["ticker_confidence"],
             )
@@ -313,7 +342,7 @@ class Store:
                    SUM(h.value_usd)                AS total_value,
                    GROUP_CONCAT(DISTINCT fn.label) AS funds
             FROM latest_filings lf
-            JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
             JOIN portfolio_filings pf ON pf.accession = lf.accession
             JOIN funds fn   ON fn.cik = lf.cik
             WHERE lf.report_date = ? {cik_sql}
@@ -335,7 +364,7 @@ class Store:
             SELECT lf.report_date AS report_date, h.shares AS shares,
                    h.value_usd AS value_usd, h.weight AS weight
             FROM latest_filings lf
-            JOIN portfolio_holdings h ON h.accession = lf.accession
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession
             JOIN portfolio_filings p ON p.accession=lf.accession
             WHERE lf.cik = ? AND h.cusip = ? AND h.put_call = ''
               AND p.composition_status='complete' AND h.shares>0 AND h.value_usd>0
@@ -353,7 +382,7 @@ class Store:
             SELECT fn.label AS fund, h.value_usd AS value_usd,
                    h.shares AS shares, h.weight AS weight
             FROM latest_filings lf
-            JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
             JOIN funds fn   ON fn.cik = lf.cik
             WHERE lf.report_date = ? AND h.cusip = ?
             ORDER BY h.value_usd DESC
@@ -390,7 +419,7 @@ class Store:
                    SUM(h.value_usd) AS val,
                    SUM(CASE WHEN h.ticker IS NOT NULL AND h.ticker<>'' THEN h.value_usd ELSE 0 END) AS val_res
             FROM selected lf
-            JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
             JOIN funds fn   ON fn.cik = lf.cik
             WHERE h.accession IN (SELECT accession FROM selected)
             GROUP BY lf.cik
@@ -430,7 +459,7 @@ class Store:
             SELECT h.cusip AS cusip, MAX(h.issuer) AS issuer,
                    SUM(h.value_usd) AS value, COUNT(DISTINCT lf.cik) AS n_funds
             FROM latest_filings lf
-            JOIN portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
             WHERE (h.ticker IS NULL OR h.ticker = '') {where}
             GROUP BY h.cusip
             ORDER BY value DESC
@@ -447,7 +476,7 @@ class Store:
                 """UPDATE holdings
                    SET ticker=?, figi_name=COALESCE(?, figi_name),
                        ticker_source=?, ticker_confidence=?
-                   WHERE cusip=? AND (ticker IS NULL OR ticker='')""",
+                   WHERE cusip=? AND sh_prn_type='SH' AND (ticker IS NULL OR ticker='')""",
                 (ticker, name, source, confidence, cusip.upper()),
             )
             return cur.rowcount

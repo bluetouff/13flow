@@ -49,7 +49,7 @@ def _snapshot(conn, cik, report_date):
     ):
         return None
     holdings = conn.execute(
-        """SELECT cusip,put_call,ticker,shares,value_usd FROM portfolio_holdings
+        """SELECT cusip,put_call,ticker,shares,value_usd,sh_prn_type FROM portfolio_holdings
            WHERE accession=? ORDER BY cusip,put_call""", (row["accession"],),
     ).fetchall()
     complete = row["composition_status"] == "complete" and not row["direction"] and any(
@@ -63,7 +63,11 @@ def _snapshot(conn, cik, report_date):
         "reported_value_usd": row["reported_value"],
         "portfolio_value_usd": row["total_value"] if complete else None,
         "positions": row["n_positions"] if complete else None,
-        "holdings_hash": hashlib.sha256(_json([tuple(r) for r in holdings]).encode()).hexdigest(),
+        # Preserve the hash for legacy stocks. A unit correction must invalidate
+        # the cached Watch portfolio even when the numeric quantity is unchanged.
+        "holdings_hash": hashlib.sha256(_json([
+            tuple(r) if r["sh_prn_type"] == "PRN" else tuple(r)[:-1] for r in holdings
+        ]).encode()).hexdigest(),
         "sources": [{"accession": a, "url": f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{a.replace('-', '')}/"}
                     for a in accessions],
     }

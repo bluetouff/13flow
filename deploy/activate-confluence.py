@@ -8,6 +8,7 @@ import math
 import os
 import pwd
 import grp
+import runpy
 import shlex
 import shutil
 import sqlite3
@@ -200,16 +201,16 @@ def precompute_slices():
     raise RuntimeError("Confluence remains incomplete after 24 slices; checkpoints retained.")
 
 
-def activate(args):
+def activate(args, *, check_watch=None):
     if getattr(args, "quality_release", False):
         if os.geteuid() != 0:
             raise SystemExit("Run this activation personally with sudo.")
         with ingest_lock():
-            return _activate(args, quality=True)
+            return _activate(args, quality=True, check_watch=check_watch)
     return _activate(args, quality=False)
 
 
-def _activate(args, *, quality):
+def _activate(args, *, quality, check_watch=None):
     SHA, PREVIOUS_SHA = args.sha, args.previous_sha
     CHECKOUT = args.source.resolve()
     if os.geteuid() != 0:
@@ -303,6 +304,19 @@ def _activate(args, *, quality):
         # Only the ingest user writes the optional Watch database. Copy its
         # closed snapshot after both writers have stopped, preserving history.
         if quality:
+            gate = public("/api/data-quality")["quality_gate"]
+            journal = public("/api/events/filings?limit=1")
+            if (not gate["trusted_ciks"] or not gate["comparable_ciks"] or not gate["current_quarter"]
+                    or journal["status"] != "ok" or journal["producer_revision"] != PREVIOUS_SHA
+                    or not journal["stream_id"] or journal["head"] <= 0):
+                raise RuntimeError("Missing live quality or journal baseline")
+            baseline = work / "baseline.json"
+            baseline.write_text(json.dumps({
+                "gate": {k: gate[k] for k in ("current_quarter", "trusted_ciks", "comparable_ciks", "excluded_ciks")},
+                "stream": journal["stream_id"], "head": journal["head"],
+            }))
+            os.chown(baseline, 0, gid)
+            baseline.chmod(0o640)
             existing[DB] = backup_market(saved, candidate, uid, gid)
             print(f"SQLite backup verified: {existing[DB]}", flush=True)
         for item in (watch_db, DATA / "watch-reference.json"):
@@ -419,6 +433,9 @@ def _activate(args, *, quality):
         with (saved / "smoke.log").open("w") as output:
             run(["bash", APP / "deploy/smoke-public.sh"],
                 env={**os.environ, "EXPECTED_SHA": SHA}, stdout=output, stderr=subprocess.STDOUT)
+        if check_watch:
+            phase = "Watch verification"
+            check_watch()
         print(json.dumps({"activated_sha": SHA, "public_smoke": "passed",
                           "cache_windows": [30, 90, 180], "backup_directory": str(work)}), flush=True)
     except BaseException:
@@ -473,17 +490,50 @@ def _activate(args, *, quality):
     print(json.dumps({"l0g_refresh_exit_status": result.returncode}), flush=True)
 
 
-def main(argv=None):
-    args = arguments(argv)
-    if os.geteuid() != 0:
-        raise SystemExit("Run this activation personally with sudo.")
+def locked_activation(args, *, check_watch=None):
     descriptor = os.open(DATA / "confluence-release.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("Another Confluence activation is running; no changes made.")
-        activate(args)
+        activate(args, check_watch=check_watch)
+
+
+def main(argv=None):
+    args = arguments(argv)
+    if os.geteuid() != 0 or sys.flags.optimize:
+        raise SystemExit("Run this activation personally with sudo and Python checks enabled.")
+    if not args.quality_release:
+        return locked_activation(args)
+
+    # Keep the same lock order and installed-reader checks as the code launcher.
+    # Run the reader inside the rollback boundary, before resuming the timers.
+    zen = runpy.run_path(str(Path(__file__).with_name("13flow-deploy")))
+    operator = os.environ.get("SUDO_USER")
+    if not operator or pwd.getpwnam(operator).pw_uid == 0 or os.uname().nodename.split(".")[0] != "zen":
+        raise SystemExit("Run the quality release personally with sudo on Zen.")
+    home = Path(pwd.getpwnam(operator).pw_dir)
+    lock = zen["WATCH_LOCK"]
+    lock.parent.mkdir(mode=0o700, exist_ok=True)
+    zen["trusted"](lock.parent, True)
+    with zen["lock"](lock, create=True):
+        zen["check_services"]()
+        _, stream, head = zen["producer"](args.previous_sha)
+        watch = zen["watch_release"](home)
+        digest = zen["verify_watch"](watch, operator)
+        probe = Path(__file__).with_name("smoke-watch.mjs").read_bytes()
+
+        def check_watch():
+            if zen["watch_release"](home) != watch or zen["verify_watch"](watch, operator) != digest:
+                raise RuntimeError("Watch changed during staging")
+            zen["producer"](args.sha)
+            zen["run"]("./runtime/node", "--input-type=module", "-", args.sha, stream, str(head),
+                       user=operator, cwd=watch, input=probe, timeout=180)
+
+        locked_activation(args, check_watch=check_watch)
+        zen["check_services"]()
+        print(f"13FLOW vérifié {args.sha}, Watch conservé {watch.name}", flush=True)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ class Position:
     figi_name: str | None = None     # canonical instrument name from FIGI
     ticker_source: str | None = None # manual | openfigi | cusip_prefix | sec_name
     ticker_confidence: float | None = None
+    sh_prn_type: str = "SH"
 
     @property
     def key(self) -> tuple[str, str]:
@@ -63,6 +64,8 @@ class Portfolio:
 
     @property
     def availability(self) -> str:
+        if self.composition_status in {"unreconciled_table", "omitted_holdings", "overlapping_amendment"}:
+            return self.composition_status
         if self.composition_status != "complete":
             return "incomplete_amendment_chain"
         if not self.has_holdings:
@@ -118,6 +121,8 @@ def build_portfolio(
         if not h.cusip or h.cusip == "000000000":
             continue
         key = (h.cusip, h.put_call)
+        if h.sh_prn_type not in {"SH", "PRN"}:
+            raise ValueError("Unknown 13F quantity unit")
         pos = pf.positions.get(key)
         if pos is None:
             pf.positions[key] = Position(
@@ -127,8 +132,11 @@ def build_portfolio(
                 put_call=h.put_call,
                 value_usd=h.value * mult,
                 shares=h.shares,
+                sh_prn_type=h.sh_prn_type,
             )
         else:
+            if pos.sh_prn_type != h.sh_prn_type:
+                raise ValueError("Mixed 13F quantity units")
             pos.value_usd += h.value * mult
             pos.shares += h.shares
 

@@ -78,6 +78,8 @@ def diff_portfolios(prev: Portfolio, curr: Portfolio, hold_epsilon: float = 0.00
     for key in keys:
         p: Position | None = prev.positions.get(key)
         c: Position | None = curr.positions.get(key)
+        if (p and p.sh_prn_type == "PRN") or (c and c.sh_prn_type == "PRN"):
+            continue
         if key[0] == "000000000" or any(row is not None and row.shares <= 0 for row in (p, c)):
             continue
 

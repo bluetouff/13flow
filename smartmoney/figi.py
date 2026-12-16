@@ -220,9 +220,11 @@ class OpenFigiClient:
 
 def enrich_portfolio(pf, client: OpenFigiClient, cache: Optional[TickerCache] = None) -> None:
     """Attach ticker + canonical name to each position in a Portfolio, in place."""
-    cusips = [p.cusip for p in pf.positions.values()]
+    cusips = [p.cusip for p in pf.positions.values() if p.sh_prn_type == "SH"]
     mapping = client.map_cusips(cusips, cache=cache)
     for p in pf.positions.values():
+        if p.sh_prn_type != "SH":
+            continue
         m = mapping.get(p.cusip.upper())
         if m:
             p.ticker = m.ticker

@@ -24,6 +24,7 @@ def input_sha256(store, trusted, quarter):
     Resolution changes can affect signals without appending a filing event.
     """
     from .api import active_ciks
+    from .registry import VERIFIED_CIKS
     ciks = sorted(trusted)
     if not quarter or not ciks:
         raise ValueError("No current institutional universe")
@@ -32,7 +33,11 @@ def input_sha256(store, trusted, quarter):
     def add(rows):
         digest.update(json.dumps(rows, separators=(",", ":"), allow_nan=False).encode())
 
-    add(["confluence-13f-v1", quarter, scan_min_funds(), sorted(active_ciks()), ciks])
+    # Registering additional filers must not invalidate an unchanged snapshot
+    # before its first collection. Bind them as soon as the DB includes them.
+    loaded = {r[0] for r in store.conn.execute("SELECT cik FROM funds")}
+    registry = active_ciks() - (VERIFIED_CIKS - loaded)
+    add(["confluence-13f-v1", quarter, scan_min_funds(), sorted(registry), ciks])
     placeholders = ",".join("?" for _ in ciks)
     filings = store.conn.execute(
         f"""WITH periods AS (
@@ -58,6 +63,13 @@ def input_sha256(store, trusted, quarter):
     )
     while batch := holdings.fetchmany(1024):
         add([tuple(row) for row in batch])
+    if any(row[1] == "sh_prn_type" for row in store.conn.execute("PRAGMA table_info(holdings)")):
+        for row in store.conn.execute(
+            f"""SELECT accession,cusip,put_call,sh_prn_type FROM holdings
+                WHERE accession IN ({placeholders}) AND sh_prn_type!='SH'
+                ORDER BY accession,cusip,put_call""", accessions
+        ):
+            add(tuple(row))
     return digest.hexdigest()
 
 

@@ -83,6 +83,51 @@ SUPERINVESTORS: list[Fund] = [
 ]
 
 
+# Reporting managers with full-submission checks on ingestion. A 13F-NT
+# referencing one of these managers does not constitute another portfolio.
+VERIFIED_MANAGERS = [
+    Fund("Cantor Fitzgerald", "Cantor Fitzgerald, L.P.", "1024896", "Cantor Fitzgerald, L. P."),
+    Fund("Cantor Fitzgerald Investment Advisors", "CFIA", "1710477", "Cantor Fitzgerald Investment Advisors"),
+    Fund("Smith Group", "Smith Group Asset Management", "1893134", "Smith Group Asset Management"),
+    Fund("Affinity Partners", "Affinity Partners GP LP", "2059583", "Affinity Partners GP"),
+    Fund("Cerberus", "Cerberus Capital Management", "1525907", "Cerberus Capital Management"),
+    Fund("Hudson Bay", "Hudson Bay Capital Management", "1393825", "Hudson Bay Capital Management"),
+    Fund("Apollo", "Apollo Management Holdings", "1449434", "Apollo Management Holdings"),
+    Fund("Blackstone", "Blackstone Inc.", "1393818", "Blackstone Inc."),
+    Fund("MSD Capital", "MSD Capital, L.P.", "1105497", "MSD Capital"),
+    Fund("MSD Partners", "MSD Partners, L.P.", "1514334", "MSD Partners"),
+    Fund("BDT Capital", "BDT Capital Partners", "1510974", "BDT Capital Partners"),
+    Fund("Stephens", "Stephens Inc.", "757657", "Stephens Inc"),
+    Fund("DigitalBridge", "DigitalBridge Group", "1679688", "DigitalBridge Group"),
+    Fund("SkyBridge", "SkyBridge Capital II", "1639668", "SkyBridge Capital II"),
+    Fund("Yorkville", "Yorkville Advisors Global", "1838613", "Yorkville Advisors Global"),
+    Fund("Thrive Capital", "Thrive Capital Management", "1765681", "Thrive Capital Management"),
+    Fund("a16z Capital", "a16z Capital Management", "1540358", "a16z Capital Management"),
+    Fund("a16z Perennial", "a16z Perennial Management", "2009275", "a16z Perennial Management"),
+    Fund("Thiel Macro", "Thiel Macro LLC", "1562087", "Thiel Macro"),
+    Fund("Founders Fund Growth II", "Founders Fund Growth II Management", "2106825", "Founders Fund Growth II Management"),
+    Fund("Paradigm", "Paradigm Operations LP", "1911136", "Paradigm Operations"),
+    Fund("Strive", "Strive Asset Management", "1954109", "Strive Asset Management"),
+    Fund("Paulson & Co.", "Paulson & Co. Inc.", "1035674", "Paulson & Co."),
+    Fund("Public Investment Fund", "Public Investment Fund", "1767640", "Public Investment Fund"),
+    Fund("Silver Lake", "Silver Lake Group", "1418226", "Silver Lake Group"),
+    Fund("Lunate", "Lunate Capital Ltd", "2056786", "Lunate Capital"),
+    Fund("Mubadala", "Mubadala Investment Co PJSC", "1704268", "Mubadala Investment Co"),
+    Fund("Brookfield", "Brookfield Corp", "1001085", "Brookfield Corp"),
+    Fund("Revolution Growth", "Revolution Growth Management", "1816374", "Revolution Growth Management"),
+    Fund("Robinhood Markets", "Robinhood Markets, Inc.", "1783879", "Robinhood Markets"),
+    Fund("BNY Mellon", "Bank of New York Mellon Corp", "1390777", "Bank of New York Mellon Corp"),
+    Fund("BlackRock", "BlackRock, Inc.", "2012383", "BlackRock, Inc."),
+    Fund("JPMorgan Chase", "JPMorgan Chase & Co.", "19617", "JPMorgan Chase & Co"),
+    Fund("Goldman Sachs", "Goldman Sachs Group Inc.", "886982", "Goldman Sachs Group"),
+    Fund("Invesco", "Invesco Ltd.", "914208", "Invesco Ltd."),
+    Fund("Susquehanna", "Susquehanna International Group", "1446194", "Susquehanna International Group"),
+    Fund("Schwab Investment Management", "Charles Schwab Investment Management", "884546", "Charles Schwab Investment Management"),
+]
+VERIFIED_CIKS = frozenset(f.cik.zfill(10) for f in VERIFIED_MANAGERS if f.cik)
+SUPERINVESTORS.extend(VERIFIED_MANAGERS)
+
+
 # These records stay addressable for historical research, but are never
 # concatenated with another CIK or collected by the routine --sync-all job.
 ARCHIVES = {
@@ -106,6 +151,8 @@ ARCHIVES = {
 def by_label(label: str) -> Fund | None:
     if label.casefold() == "pershing square":
         label = "Pershing Square Inc."
+    elif label.casefold() == "cantor":
+        label = "Cantor Fitzgerald"
     for f in SUPERINVESTORS:
         if f.label.lower() == label.lower():
             return f

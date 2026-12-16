@@ -8,6 +8,7 @@ free users watch up to FREE_TIER_FUND_LIMIT funds, no alerts; paid unlocks the r
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from .diff import DiffReport, diff_portfolios
 from .db import Store
@@ -16,7 +17,7 @@ from .figi import OpenFigiClient, TickerCache, enrich_portfolio
 from .resolver import CusipResolver, resolve_portfolio
 from .parser import parse_info_table
 from .portfolio import Portfolio, build_portfolio
-from .registry import Fund
+from .registry import VERIFIED_CIKS, Fund
 
 FREE_TIER_FUND_LIMIT = 3
 
@@ -69,11 +70,27 @@ class Tracker:
         return resolved
 
     def portfolio_for_filing(self, fund: Fund, filing: Filing) -> Portfolio:
+        if fund.cik and fund.cik.zfill(10) in VERIFIED_CIKS:
+            from .repair import verified_portfolio
+            if filing.cik != fund.cik.zfill(10):
+                raise ValueError("Unexpected SEC filer")
+            pf = verified_portfolio(self.client, filing, fund.label, quarantine=True)
+            if filing.source_issue:
+                return pf
+        else:
+            pf = self._table_portfolio(fund, filing)
+        if self.resolver is not None:
+            resolve_portfolio(pf, self.resolver)
+        elif self.figi is not None:
+            enrich_portfolio(pf, self.figi, self.cache)
+        return pf
+
+    def _table_portfolio(self, fund: Fund, filing: Filing) -> Portfolio:
         if filing.form == "13F-HR/A":
             self.client.fetch_amendment_metadata(filing)
         xml = self.client.fetch_info_table_xml(filing)
         raw = parse_info_table(xml)
-        pf = build_portfolio(
+        return build_portfolio(
             cik=filing.cik,
             fund_label=fund.label,
             report_date=filing.report_date,
@@ -81,11 +98,6 @@ class Tracker:
             raw=raw,
             filing_date=filing.filing_date,
         )
-        if self.resolver is not None:
-            resolve_portfolio(pf, self.resolver)
-        elif self.figi is not None:
-            enrich_portfolio(pf, self.figi, self.cache)
-        return pf
 
     def latest_filings(self, fund: Fund, limit: int = 2) -> list[Filing]:
         cik = self.cik_for(fund)
@@ -95,6 +107,12 @@ class Tracker:
 
     def latest_diff(self, fund: Fund) -> DiffReport | None:
         """Diff the two most recent 13F-HR quarters. None if <2 quarters exist."""
+        cik = self.cik_for(fund)
+        if cik in VERIFIED_CIKS:
+            with Store(":memory:") as store:
+                self.sync_fund(store, fund, max_quarters=2)
+                pair = store.latest_portfolios(cik)
+                return diff_portfolios(pair[1], pair[0]) if len(pair) == 2 else None
         filings = self.latest_filings(fund, limit=2)
         if len(filings) < 2:
             return None
@@ -113,7 +131,13 @@ class Tracker:
         #saved/replaced.
         """
         cik = self.cik_for(fund)
-        filings = self.client.list_13f_filings(cik, include_amendments=True)
+        if cik in VERIFIED_CIKS and max_quarters is not None and 0 < max_quarters <= 12 and not report_date:
+            # Bound index pagination for high-volume issuers in the daily job.
+            since = (date.today() - timedelta(days=93 * (max_quarters + 2))).isoformat()
+            filings = self.client.list_13f_filings(cik, since=since)
+            filings = [f for f in filings if f.report_date >= since]
+        else:
+            filings = self.client.list_13f_filings(cik, include_amendments=True)
         if report_date is not None:
             filings = [f for f in filings if f.report_date == report_date]
         quarters = sorted({f.report_date for f in filings}, reverse=True)
@@ -125,6 +149,13 @@ class Tracker:
         )
         already = store.stored_accessions(cik) if not force else set()
         already -= store.unclassified_amendments(cik)
+        if cik in VERIFIED_CIKS:
+            # Fetch and verify the whole chain before exposing any new base.
+            pending = [(self.portfolio_for_filing(fund, f), f)
+                       for f in filings if f.accession not in already]
+            if pending:
+                store.save_filings(pending, manager=fund.manager)
+            return len(pending)
         saved = 0
         for filing in filings:
             if filing.accession in already:

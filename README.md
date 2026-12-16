@@ -524,7 +524,10 @@ The pages are public and identical for all consumers. Match personal lists local
 After a single-fund or full 13F sync, or a completed 90-day precompute, the ingest process updates
 `watch-v1.db` in the cache directory. The source database opens read-only. Changed filings
 and newly resolved symbols update the portfolio cache. History, pages and the journal cursor
-commit together. Each symbol carries up to ten changes since its baseline. Dates refer to
+commit together. Each symbol carries up to ten changes since its baseline. When that
+history would exceed the 16-page limit, the feed shortens the history for all symbols
+together and retains all current positions and at least the latest observation. The
+database keeps the complete history. Dates refer to
 observations, filings and quarter ends. No trade date is inferred from a 13F.
 
 To build the panel offline, run `python run.py --db <database> --watch-panel` as the ingest
@@ -669,7 +672,14 @@ See **`SECURITY.md`** for the threat model, the audit findings, and deployment h
   Same-quarter discrepancies near 1,000× are quarantined, never silently rescaled.
   At least three matching peer funds within 5% of the median and three divergent
   securities covering at least 80% of comparable names are required.
-- Multiple rows per issuer aggregated; puts/calls kept distinct from long stock.
+- Multiple rows per security are aggregated. Options and reported principal amounts
+  remain in portfolio values and are excluded from long stock signals. The API reports
+  principal amounts as `principal` with `shares` set to null.
+- The expanded registry uses full SEC submissions and the ordinary ranking. A manager
+  needs two adjacent usable quarters. A cover mismatch, confidential omission or
+  unreconciled table prevents publication of the affected comparison. A supplemental
+  amendment repeating a majority of prior positions with identical quantities and
+  values (at least two positions) is held for review. A restatement can replace it.
 - A 13F-HR/A restatement replaces the earlier disclosure. Additional holdings
   require a base and consecutive amendments. Audit missing chains without writing
   or contacting EDGAR: `python -m smartmoney.repair --db smartmoney.db`.

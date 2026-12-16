@@ -67,6 +67,6 @@ def refresh_units(store, quarters=None):
                 continue
             marks = ",".join("?" for _ in accessions)
             rows = conn.execute(
-                f"""SELECT accession,cusip,value_usd,shares FROM portfolio_holdings
+                f"""SELECT accession,cusip,value_usd,shares FROM share_portfolio_holdings
                     WHERE accession IN ({marks}) AND put_call=''""", accessions)
             conn.executemany("INSERT INTO filing_unit_flags VALUES (?,?,?,?)", _outliers(rows))
