@@ -399,6 +399,8 @@ class Form4Client:
         # reporting owner of another issuer. Classify that role from the XML.
         cik10 = str(issuer_cik).lstrip("0").zfill(10)
         data = self._get(f"{DATA_HOST}/submissions/CIK{cik10}.json").json()
+        if strict and "cik" in data and str(data["cik"]).zfill(10) != cik10:
+            raise ValueError("Unexpected SEC submissions issuer")
         if reporting_owner:
             if (not strict or not since or str(data["cik"]).zfill(10) != cik10
                     or not isinstance(data["filings"]["files"], list)

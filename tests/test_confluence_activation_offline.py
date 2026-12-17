@@ -38,7 +38,8 @@ def test_exact_revisions_are_required_and_running_oneshot_is_busy(release, monke
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_quality_release_locks_watch_and_checks_its_installed_reader(release, monkeypatch, tmp_path, changed):
+@pytest.mark.parametrize("mode", ["--quality-release", "--add-funds"])
+def test_quality_release_locks_watch_and_checks_its_installed_reader(release, monkeypatch, tmp_path, changed, mode):
     seen = []
     lock = tmp_path / "watch.lock"
     watch = tmp_path / "watch"
@@ -55,7 +56,8 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
         seen.append("reader")
 
     def activate(args, *, check_watch):
-        assert args.quality_release
+        assert args.quality_release == (mode == "--quality-release")
+        assert args.add_funds == (mode == "--add-funds")
         with pytest.raises(RuntimeError, match="occupé"), zen["lock"](lock):
             pytest.fail("unlocked")
         seen.append("activation")
@@ -68,7 +70,7 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
     monkeypatch.setattr(release.os, "uname", lambda: SimpleNamespace(nodename="zen"))
     monkeypatch.setenv("SUDO_USER", "operator")
     monkeypatch.setattr(release.pwd, "getpwnam", lambda _: SimpleNamespace(pw_dir=str(tmp_path), pw_uid=1000))
-    args = ["--quality-release", "--sha", SHA, "--previous-sha", PREVIOUS]
+    args = [mode, "--sha", SHA, "--previous-sha", PREVIOUS]
     if changed:
         with pytest.raises(RuntimeError, match="Watch changed"):
             release.main(args)
@@ -256,7 +258,8 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
             return replace(src, dst)
 
         monkeypatch.setattr(release.os, "replace", fail_partial)
-    args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout", quality_release=quality)
+    args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout",
+                           quality_release=quality, add_funds=False)
     def check_watch():
         assert _messages(release.DB) == ["live market", "new market"]
         raise RuntimeError("Reader rejected candidate")
@@ -298,7 +301,8 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
 def test_generated_preflight_and_driver_are_valid_and_bounded(release):
     scope = {"source": Path("/var/lib/13flow/fixture/source"), "candidate": Path("/var/lib/13flow/fixture/candidate"),
              "preflight": Path("/var/lib/13flow/fixture/preflight.py"), "APP": release.APP, "DB": release.DB,
-             "SHA": SHA, "shlex": shlex, "driver_body": release.driver_body, "quality": False}
+             "SHA": SHA, "shlex": shlex, "driver_body": release.driver_body, "quality": False,
+             "args": SimpleNamespace(add_funds=False)}
     checked = set()
     for node in ast.walk(ast.parse(SCRIPT.read_text())):
         if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute)
@@ -355,7 +359,7 @@ def test_quality_driver_stages_once_when_confluence_yields(release, tmp_path, mo
         'fi\n'
     )
     python.chmod(0o750)
-    driver = release.driver_body(tmp_path, candidate, tmp_path / "probe.py", SHA, True)
+    driver = release.driver_body(tmp_path, candidate, tmp_path / "probe.py", SHA, True, add_funds=True)
     for status in (75, 0):
         run = subprocess.run(["bash"], env={"PATH": os.defpath}, input=driver, text=True)
         assert run.returncode == status
@@ -363,6 +367,11 @@ def test_quality_driver_stages_once_when_confluence_yields(release, tmp_path, mo
     assert cmds.count("smartmoney.quality_release") == cmds.count("probe.py") == 1
     assert cmds.count("verify-quality-candidate.py") == 1
     assert cmds.count("--form4-cache-dir") == cmds.count("run.py") == 2
+    assert cmds.count("--add-funds") == 1
+    assert cmds.count("--reuse-form4-lists") == 2
+    for quality in (False, True):
+        body = release.driver_body(tmp_path, candidate, tmp_path / "probe.py", SHA, quality)
+        assert "--reuse-form4-lists" not in body and "--add-funds" not in body
 
 
 def test_staged_candidate_uses_the_real_read_only_api(release, tmp_path, monkeypatch):

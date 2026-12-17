@@ -21,4 +21,5 @@ if __name__ == "__main__":
     sys.path.insert(0, "/opt/13flow")
     from smartmoney import registry
 
-    verify(Path("/var/lib/13flow/13flow.db"), getattr(registry, "VERIFIED_CIKS", frozenset()))
+    expected = getattr(registry, "TRUMP_CIKS", getattr(registry, "VERIFIED_CIKS", frozenset()))
+    verify(Path("/var/lib/13flow/13flow.db"), expected)

@@ -63,8 +63,11 @@ def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True, help="exact release commit")
     parser.add_argument("--previous-sha", required=True, help="expected currently served commit")
-    parser.add_argument("--quality-release", action="store_true",
-                        help="stage the 13F quality repair and its dependent caches on a database copy")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--quality-release", action="store_true",
+                       help="stage the 13F quality repair and its dependent caches on a database copy")
+    modes.add_argument("--add-funds", action="store_true",
+                       help="stage only new managers on an already migrated database copy")
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Git checkout containing the release (default: this script's checkout)")
     args = parser.parse_args(argv)
@@ -142,7 +145,7 @@ def release_workdir(sha, quality):
     return Path(tempfile.mkdtemp(prefix=f"13flow-cache-{sha[:7]}-", dir=parent))
 
 
-def driver_body(source, candidate, preflight, sha, quality):
+def driver_body(source, candidate, preflight, sha, quality, add_funds=False):
     db = candidate / DB.name if quality else DB
     python = shlex.quote(str(APP / ".venv/bin/python"))
     setup = (
@@ -159,13 +162,16 @@ def driver_body(source, candidate, preflight, sha, quality):
                f'--confluence-budget-seconds {SLICE_MINUTES * 60}')
     if not quality:
         return setup + probe + "exec " + compute + "\n"
+    additions = " --add-funds" if add_funds else ""
+    if add_funds:
+        compute += " --reuse-form4-lists"
     # Only the staged DB is mutable. On a planned exit 75 the next invocation
     # resumes the same issuer batch without repeating the 13F import.
     return (
         setup
         + 'if [[ ! -f "$SMARTMONEY_CACHE_DIR/.quality-ready" ]]; then\n'
         + probe
-        + f'{python} -u -m smartmoney.quality_release --db "$SMARTMONEY_DB" || exit 1\n'
+        + f'{python} -u -m smartmoney.quality_release --db "$SMARTMONEY_DB"{additions} || exit 1\n'
         + 'touch "$SMARTMONEY_CACHE_DIR/.quality-ready"\nfi\n'
         + compute + f" --form4-cache-dir {shlex.quote(str(DATA / 'form4-filings'))}\n"
         + f'exec {python} -I deploy/verify-quality-candidate.py\n'
@@ -207,7 +213,7 @@ def precompute_slices():
 
 
 def activate(args, *, check_watch=None):
-    if getattr(args, "quality_release", False):
+    if args.quality_release or args.add_funds:
         if os.geteuid() != 0:
             raise SystemExit("Run this activation personally with sudo.")
         with ingest_lock():
@@ -289,7 +295,7 @@ def _activate(args, *, quality, check_watch=None):
     os.chown(preflight, 0, gid)
     preflight.chmod(0o640)
     driver = work / "precompute.sh"
-    driver.write_text(driver_body(source, candidate, preflight, SHA, quality))
+    driver.write_text(driver_body(source, candidate, preflight, SHA, quality, args.add_funds))
     os.chown(driver, 0, gid)
     driver.chmod(0o750)
     timer_was_active = active("13flow-refresh.timer")
@@ -510,7 +516,7 @@ def main(argv=None):
     args = arguments(argv)
     if os.geteuid() != 0 or sys.flags.optimize:
         raise SystemExit("Run this activation personally with sudo and Python checks enabled.")
-    if not args.quality_release:
+    if not (args.quality_release or args.add_funds):
         return locked_activation(args)
 
     # Keep the same lock order and installed-reader checks as the code launcher.

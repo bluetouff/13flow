@@ -405,8 +405,8 @@ date and expose `cache_status` and `cache_age_seconds`. A cache older than 26 ho
 an invalid date, or without a calculation date is no longer attested as fresh. Failed
 issuer or filing lookups abort precomputation and preserve the previous cache files.
 One CLI refresh fetches the widest requested filing window first, with the existing cap
-of 60 filings per issuer, then derives narrower windows by filing date. It reuses the
-institutional snapshot and those filings only within that refresh. The receipt records
+of 60 filings per issuer, then derives narrower windows by filing date. The institutional
+snapshot is confined to that refresh. The receipt records
 `issuers_reused` and retains the earliest lookup start; HTTP live requests do not reuse
 these batch snapshots. Share classes mapped to the same SEC CIK reuse one issuer lookup
 within the CLI refresh; each ticker retains its own institutional signal.
@@ -426,7 +426,7 @@ to the DB. These checkpoints are bound to the 13F scope, issuer mappings, method
 code revision and widest window; a process interruption resumes completed issuers
 without fetching their lists again. A checkpoint is reused for at most 24 hours and
 its XML is revalidated before scoring. Empty, successfully checked issuer lists are
-saved too. Completing all windows closes the batch, so the next refresh checks new SEC
+saved too. Completing all windows closes the batch, so the next scheduled refresh checks new SEC
 accessions. Corrupt, expired or incompatible checkpoints require a fresh issuer check.
 Source documents and checkpoints are separate from the three public signal files,
 which are published only after all requested windows have completed.
@@ -475,6 +475,31 @@ continues only planned exit-75 yields, up to 15 slices of 90 minutes (22.5 hours
 scan time). The temporary service timeout is three hours per invocation to allow for
 imports and snapshot checks. Provider errors or a killed service stop activation.
 Keep the launching terminal connected until final verification completes.
+
+### Adding reporting managers
+
+Add verified CIKs to `VERIFIED_MANAGERS` in `smartmoney/registry.py`. The general
+ranking and the 37 profiles in the Trump cockpit have separate membership.
+Once the launcher supports `--add-funds`, use it with the full commit containing
+the additions at the tip of main.
+
+```bash
+sudo /opt/13flow/deploy/13flow-deploy --add-funds "$SHA"
+```
+
+The staged release backs up the market database and works on a copy. It requests
+the latest two reporting periods and their amendments only for verified managers
+with no stored filings. A manager with one usable period waits for a comparable
+quarter. The scheduled 13F sync continues to check existing managers for revisions.
+Repeating an already active commit runs verification only.
+
+The first normal Confluence run populates `form4-filings/listings/`. During staging,
+`--reuse-form4-lists` accepts a list less than 20 hours old for the same SEC issuer
+and sufficient date range. It checks the digest and revalidates the XML locally.
+Missing, expired or invalid sources trigger a new lookup for that issuer. A cold
+cache can still require a full Form 4 scan. All scores and Watch are rebuilt for
+the new panel, retaining original source check times. The three windows, journal,
+public API and installed Watch reader must pass the release checks.
 
 The screen lives as a fifth dashboard tab. Production must use either a precomputed
 `confluence-<window>.json` cache or the live provider. The live provider needs EDGAR access

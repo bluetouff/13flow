@@ -40,6 +40,17 @@ def test_private_checkout_verifies_main_and_ancestry(zen, tmp_path):
     (repo / "deploy").mkdir()
     for name in ("deploy-code-safe.sh", "smoke-public.sh", "13flow-deploy", "smoke-watch.mjs"):
         (repo / "deploy" / name).write_text("exit 0\n")
+    (repo / "deploy/activate-confluence.py").write_text("""
+import os, subprocess, sys
+from pathlib import Path
+mode, source, repo, target, sha, base, previous = sys.argv[1:]
+assert (mode, source, target, base) == ("--add-funds", "--source", "--sha", "--previous-sha")
+assert os.environ["SUDO_USER"] == "operator" and sys.flags.isolated
+assert Path(repo).is_dir() and Path(repo).parent == Path(__file__).parents[2]
+subprocess.run(["git", "--no-replace-objects", "-C", repo, "archive", "--format=tar", sha],
+               stdout=subprocess.DEVNULL, check=True)
+Path("staged").write_text(previous + " " + sha)
+""")
     git("add", ".")
     # Use isolated Git objects, without changing any local Git configuration.
     def revision():
@@ -54,6 +65,14 @@ def test_private_checkout_verifies_main_and_ancestry(zen, tmp_path):
         work.mkdir()
         return zen["checkout"](work, target, previous)
     assert (checkout("ok", new, old) / "requirements.txt").read_text() == "unchanged"
+    zen.update(producer=lambda: (old, STREAM, 149),
+               pwd=SimpleNamespace(getpwnam=lambda _: SimpleNamespace(pw_dir=str(tmp_path))))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(tmp_path)
+        temporary = zen["tempfile"].TemporaryDirectory
+        patch.setattr(zen["tempfile"], "TemporaryDirectory", lambda **kw: temporary(dir=tmp_path))
+        zen["activate"](new, False, "operator", add_funds=True)
+    assert (tmp_path / "staged").read_text() == old + " " + new
     with pytest.raises(RuntimeError, match="main"):
         checkout("wrong", old, old)
     with pytest.raises(subprocess.CalledProcessError):
@@ -251,6 +270,13 @@ def test_update_and_recheck_skip_restart(zen, scenario):
 
 def test_current_check_without_sha_never_checks_out_or_restarts(zen, scenario):
     zen["activate"](None, True, "operator")
+    assert scenario == ["checked"]
+
+
+def test_fund_addition_is_exclusive_and_repeat_only_verifies(zen, scenario):
+    with pytest.raises(RuntimeError, match="ajout"):
+        zen["activate"](NEW, True, "operator", add_funds=True)
+    zen["activate"](OLD, False, "operator", add_funds=True)
     assert scenario == ["checked"]
 
 

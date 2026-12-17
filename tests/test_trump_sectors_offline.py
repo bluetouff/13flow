@@ -114,6 +114,8 @@ def test_quarterly_reference_only_and_contract_isolation(tmp_path, monkeypatch):
         return inputs[name]
 
     monkeypatch.setattr(sectors, "_fetcher", lambda: fetch)
+    # The journal includes the HTTP response time even if no event has changed.
+    monkeypatch.setattr("smartmoney.api._now_iso", lambda: OBSERVED.isoformat())
     routes = ("/api/watch/v1/panel", "/api/events/filings", "/api/funds", "/api/stocks/AAPL")
 
     def existing():

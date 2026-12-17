@@ -85,7 +85,7 @@ SUPERINVESTORS: list[Fund] = [
 
 # Reporting managers with full-submission checks on ingestion. A 13F-NT
 # referencing one of these managers does not constitute another portfolio.
-VERIFIED_MANAGERS = [
+TRUMP_MANAGERS = [
     Fund("Cantor Fitzgerald", "Cantor Fitzgerald, L.P.", "1024896", "Cantor Fitzgerald, L. P."),
     Fund("Cantor Fitzgerald Investment Advisors", "CFIA", "1710477", "Cantor Fitzgerald Investment Advisors"),
     Fund("Smith Group", "Smith Group Asset Management", "1893134", "Smith Group Asset Management"),
@@ -124,7 +124,12 @@ VERIFIED_MANAGERS = [
     Fund("Susquehanna", "Susquehanna International Group", "1446194", "Susquehanna International Group"),
     Fund("Schwab Investment Management", "Charles Schwab Investment Management", "884546", "Charles Schwab Investment Management"),
 ]
-VERIFIED_CIKS = frozenset(f.cik.zfill(10) for f in VERIFIED_MANAGERS if f.cik)
+TRUMP_CIKS = frozenset(f.cik.zfill(10) for f in TRUMP_MANAGERS)
+VERIFIED_MANAGERS = [
+    *TRUMP_MANAGERS,
+    # Additional verified reporting managers enter the general ranking here.
+]
+VERIFIED_CIKS = frozenset(f.cik.zfill(10) for f in VERIFIED_MANAGERS)
 SUPERINVESTORS.extend(VERIFIED_MANAGERS)
 
 

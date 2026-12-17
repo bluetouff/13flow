@@ -347,7 +347,7 @@ class _StoreConfluence:
                 "in edgar_refresh.non_issuer_filings. "
                 "An unfinished CLI refresh can resume verified issuer lists for up to 24 hours; "
                 "edgar_refresh.oldest_source_checked_at records their actual oldest check. "
-                "A completed refresh starts new SEC listing checks next time. Validated filing XML "
+                "Registry additions may reuse issuer lists under 20 hours old. Validated filing XML "
                 "may be reused by accession, with its original retrieval date retained on disk. "
                 "Trim/exits are computed across the broader tracked universe, but insider-only, "
                 "distribution, and divergent categories are not exhaustive in this production path."
@@ -448,7 +448,7 @@ class _StoreConfluence:
                     if resumed is not None:
                         forms, checked_at = resumed
                         refresh["issuers_reused"] += 1
-                        self._progress(f"  SEC issuer {cik}: resumed completed checkpoint ({checked_at}).")
+                        self._progress(f"  SEC issuer {cik}: reused verified listing ({checked_at}).")
                     else:
                         options = {"as_of": self._as_of} if self._checkpoint else {}
                         forms = f4.insider_filings(cik, window_days=window_days, strict=True, **options)
@@ -493,6 +493,7 @@ class _StoreConfluence:
             raise ConfluenceUnavailable("SEC issuer checks expired during calculation; previous caches preserved.")
         self._edgar_refresh.result = refresh
         self._progress(f"Confluence {window_days}d complete: {len(signals)} signals; "
+                       f"{refresh['issuers_reused']} issuer lists reused, "
                        f"{refresh['filings_downloaded']} filings downloaded, "
                        f"{refresh['filings_cached']} reused from disk.")
         return signals

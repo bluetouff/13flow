@@ -1,4 +1,4 @@
-"""One-time quality rollout on the isolated activation candidate, never the served DB."""
+"""Stage registry additions and any initial migration on the isolated candidate."""
 from __future__ import annotations
 
 import argparse
@@ -77,20 +77,10 @@ def prepare(store, client):
             "excluded": gate["excluded_ciks"]}
 
 
-def expand_registry(store, client):
-    """Stage two quarters, preserving the existing comparison universe."""
-    previous = quality_gate_report(store, active_ciks=active_ciks() - VERIFIED_CIKS)
-    donors = previous["trusted_ciks"]
-    if not donors:
-        raise ValueError("Missing previous trusted universe")
-    tracker = Tracker(client)
-    for fund in VERIFIED_MANAGERS:
-        saved = tracker.sync_fund(store, fund, max_quarters=2)
-        print(f"{fund.label}: {saved} new filings", flush=True)
-
+def _resolve_managers(store, targets, donors):
     # Reuse only unanimous, high-confidence mappings in the same quarter.
     # Never infer a ticker from another class or send the universe to OpenFIGI.
-    ids = sorted(VERIFIED_CIKS)
+    ids = sorted(targets)
     marks = ",".join("?" for _ in ids)
     donor_marks = ",".join("?" for _ in donors)
     with store.conn:
@@ -109,7 +99,31 @@ def expand_registry(store, client):
             WHERE f.cik IN ({marks}) AND f.accession=h.accession AND h.cusip=k.cusip
               AND h.put_call='' AND h.sh_prn_type='SH' AND COALESCE(h.ticker,'')=''
         """, donors + ids + ids)
-    filing_events.capture_baselines(store.conn, VERIFIED_CIKS)
+
+
+def expand_registry(store, client, *, add_funds=False):
+    """Keep the original repair path separate from incremental registry releases."""
+    targets = VERIFIED_CIKS
+    if add_funds:
+        present = {row[0] for row in store.conn.execute("SELECT DISTINCT cik FROM filings")}
+        targets = VERIFIED_CIKS - present
+        if not targets:
+            raise ValueError("No new verified managers in this release")
+        print(f"13F: {len(targets)} new managers, {len(VERIFIED_CIKS & present)} already stored.", flush=True)
+    previous = quality_gate_report(store, active_ciks=active_ciks() - targets)
+    if not previous["trusted_ciks"]:
+        raise ValueError("Missing previous trusted universe")
+    tracker = Tracker(client)
+    for fund in VERIFIED_MANAGERS:
+        if fund.cik.zfill(10) not in targets:
+            continue
+        saved = tracker.sync_fund(store, fund, max_quarters=2)
+        if add_funds and not saved:
+            raise ValueError(f"No 13F filings found for {fund.label}")
+        print(f"{fund.label}: {saved} new filings", flush=True)
+
+    _resolve_managers(store, targets, previous["trusted_ciks"])
+    filing_events.capture_baselines(store.conn, targets)
     gate = quality_gate_report(store, active_ciks=active_ciks())
     if (gate["current_quarter"] != previous["current_quarter"]
             or not set(previous["trusted_ciks"]).issubset(gate["trusted_ciks"])
@@ -121,14 +135,16 @@ def expand_registry(store, client):
     if store.conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
         raise ValueError("Candidate database integrity check failed")
     return {"gate": gate["summary"], "excluded": gate["excluded_ciks"],
-            "new_comparable": len(VERIFIED_CIKS.intersection(gate["comparable_ciks"])),
-            "new_pending": len(VERIFIED_CIKS.difference(gate["comparable_ciks"]))}
+            "new_comparable": len(targets.intersection(gate["comparable_ciks"])),
+            "new_pending": len(targets.difference(gate["comparable_ciks"]))}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
-    path = parser.parse_args(argv).db
+    parser.add_argument("--add-funds", action="store_true", help="require new managers and skip historical repairs")
+    args = parser.parse_args(argv)
+    path = args.db
     directory = os.environ.get("SMARTMONEY_CACHE_DIR")
     if (not directory or path.is_symlink() or not path.is_file()
             or path.resolve().parent != Path(directory).resolve()
@@ -139,8 +155,10 @@ def main(argv=None):
     with Store(str(path)) as store:
         # Already migrated snapshots must not repeat the historical repairs.
         if not store.stored_accessions(PARENT):
+            if args.add_funds:
+                raise ValueError("Missing previous 13F migration, registry addition cancelled")
             prepare(store, client)
-        print(json.dumps(expand_registry(store, client)), flush=True)
+        print(json.dumps(expand_registry(store, client, add_funds=args.add_funds)), flush=True)
 
 
 if __name__ == "__main__":

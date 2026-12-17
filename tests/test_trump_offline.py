@@ -12,7 +12,7 @@ import pytest
 
 from smartmoney.api import create_app
 from smartmoney.db import Store
-from smartmoney.registry import VERIFIED_CIKS
+from smartmoney.registry import TRUMP_CIKS, VERIFIED_CIKS
 from smartmoney.trump import compare
 from smartmoney.trump_profiles import GROUPS, PROFILES
 from smartmoney.watch_store import refresh
@@ -27,27 +27,27 @@ def test_zen_cockpit_requires_installed_registry_and_distinct_filings(tmp_path):
     assert script.index("check-cockpit.py") < script.index('cp -aT "$APP_DIR" "$backup"')
     path = tmp_path / "market.db"
     with pytest.raises(SystemExit):
-        verify(path, VERIFIED_CIKS)
+        verify(path, TRUMP_CIKS)
     assert not path.exists()
-    ids = sorted(VERIFIED_CIKS)
+    ids = sorted(TRUMP_CIKS)
     db = sqlite3.connect(path)
     with db:
         db.execute("CREATE TABLE filings (cik TEXT)")
         db.executemany("INSERT INTO filings VALUES (?)", [(i,) for i in ids[1:] + [ids[-1], "0000000001"]])
     with pytest.raises(SystemExit, match="36/37"):
-        verify(path, VERIFIED_CIKS)
+        verify(path, TRUMP_CIKS)
     with db:
         db.execute("INSERT INTO filings VALUES (?)", (ids[0],))
     db.close()
     with pytest.raises(SystemExit):
         verify(path, frozenset())
     before = path.read_bytes()
-    verify(path, VERIFIED_CIKS)
+    verify(path, TRUMP_CIKS)
     assert path.read_bytes() == before
 
 
 def test_roster():
-    assert len(PROFILES) == 37 and set(PROFILES) == VERIFIED_CIKS
+    assert len(PROFILES) == 37 and set(PROFILES) == TRUMP_CIKS <= VERIFIED_CIKS
     for profile in PROFILES.values():
         assert profile.en and profile.fr and profile.name and profile.group in GROUPS
         assert len(profile.sources) >= 2

@@ -292,8 +292,9 @@ def install_launcher():
     print("Lanceur installé et vérifié dans", directory)
 
 
-def activate(sha, check, operator, *, install=False):
+def activate(sha, check, operator, *, install=False, add_funds=False):
     require(not install or (check and sha is None), "Installation seule, sans déploiement.")
+    require(not add_funds or not check, "L'ajout de fonds nécessite un déploiement.")
     home = Path(pwd.getpwnam(operator).pw_dir)
     with tempfile.TemporaryDirectory(prefix="13flow-", dir="/var/tmp") as tmp:
         previous, stream, head = producer()
@@ -302,6 +303,14 @@ def activate(sha, check, operator, *, install=False):
             sha = previous
         changed = previous != sha
         source = checkout(Path(tmp), sha, previous) if changed else APP
+        if changed and add_funds:
+            # The staged activator owns the Watch, release and ingest locks.
+            # It archives the verified commit from our private bare repository.
+            print("Ajout des fonds sur une copie de la base 13F.", flush=True)
+            run("python3", "-I", source / "deploy/activate-confluence.py", "--add-funds",
+                "--source", Path(tmp) / "git", "--sha", sha, "--previous-sha", previous,
+                env={"SUDO_USER": operator, "HOME": "/root"})
+            return
         # The first verified 13F revision needs a staged market DB and new
         # Confluence fingerprints. A code-only rsync would invalidate all caches.
         migration = "smartmoney/quality_release.py"
@@ -364,6 +373,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="vérifier sans déployer, par défaut la version servie")
     modes.add_argument("--install", action="store_true", help="vérifier la production et installer le lanceur seul")
+    modes.add_argument("--add-funds", action="store_true",
+                       help="intégrer les nouveaux fonds du registre sur une copie et recalculer les signaux")
     args = parser.parse_args()
     if args.install and args.sha is not None:
         parser.error("--install ne prend pas de SHA et ne déploie pas l'application.")
@@ -377,7 +388,7 @@ def main():
             and os.uname().nodename.split(".")[0] == "zen", "Exécuter personnellement avec sudo sur Zen.")
     os.chdir("/")
     os.umask(0o027)
-    activate(args.sha, check, operator, install=args.install)
+    activate(args.sha, check, operator, install=args.install, add_funds=args.add_funds)
 
 
 if __name__ == "__main__":

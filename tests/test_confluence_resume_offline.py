@@ -90,8 +90,81 @@ run.cmd_confluence(str(root / "market.db"), "fixture test@example.com", [30, 90,
     assert len(json.loads(checkpoint.read_text())["filings"]) == 2
 
 
+def test_staged_fund_rebuild_matches_fresh_scan_with_only_one_new_issuer(tmp_path, monkeypatch):
+    from smartmoney.api import _StoreConfluence
+    from smartmoney.db import Store
+    from tests.test_db_offline import AAPL, KO, MSFT, _save
+    from tests.test_watch_panel_offline import client, page
+
+    issuers = {"AAPL": CIK, "MSFT": "0001234568", "KO": "0001234569"}
+    listed, downloaded = [], []
+    today = datetime.now(timezone.utc).date().isoformat()
+
+    def index(self):
+        self._issuer_ciks = issuers
+        return issuers
+
+    def listed_forms(self, cik, **kwargs):
+        listed.append(cik)
+        if cik == issuers["MSFT"]:
+            return []
+        return [{"accession": f"{cik}-26-000001", "filing_date": today}]
+
+    def xml(self, accession, cik):
+        downloaded.append(cik)
+        return CEO_BUY_XML.replace(CIK, cik).replace("2026-05-29", today)
+
+    monkeypatch.setattr(_StoreConfluence, "_issuer_index", index)
+    monkeypatch.setattr(Form4Client, "list_form4_accessions", listed_forms)
+    monkeypatch.setattr(Form4Client, "fetch_ownership_xml", xml)
+    monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "1")
+    cache = tmp_path / "form4-filings"
+
+    def compute(directory, funds, reuse=False):
+        directory.mkdir()
+        db = directory / "market.db"
+        with Store(str(db)) as store:
+            for n, symbols in enumerate(funds, 1):
+                cik = f"{n:010d}"
+                for i, period in enumerate(("2026-03-31", "2026-06-30")):
+                    rows = [(name, cusip, 100 + 50 * i, 10 + 5 * i, "") for name, cusip in symbols]
+                    _save(store, cik, f"Fund {n}", "PM", f"{cik}-26-{i:06d}", "13F-HR", period, period, rows)
+                for ticker, cusip in symbols:
+                    store.apply_resolution(cusip, ticker, None, "test", 1)
+        monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(directory))
+        windows = [30, 90, 180]
+        assert run.cmd_confluence(str(db), "fixture test@example.com", windows,
+                                  filing_cache_dir=cache, reuse_form4_lists=reuse) == 0
+        return [json.loads((directory / f"confluence-{w}.json").read_text()) for w in windows]
+
+    funds = [[("AAPL", AAPL), ("MSFT", MSFT)]]
+    initial = compute(tmp_path / "initial", funds)
+    assert sorted(listed) == [CIK, issuers["MSFT"]] and downloaded == [CIK]
+    oldest = min(json.loads(p.read_text())["checked_at"] for p in (cache / "listings").glob("issuer-*.json"))
+    listed.clear()
+    downloaded.clear()
+    funds.append([("AAPL", AAPL), ("KO", KO)])
+    staged = compute(tmp_path / "candidate", funds, reuse=True)
+    assert listed == downloaded == [issuers["KO"]]
+    listed.clear()
+    downloaded.clear()
+    fresh = compute(tmp_path / "fresh", funds)
+    assert sorted(listed) == sorted(issuers.values()) and not downloaded
+    for before, after, control in zip(initial, staged, fresh):
+        assert after["signals"] == control["signals"] and after["kpis"] == control["kpis"]
+        rows = {r["ticker"]: r for r in after["signals"]}
+        assert set(rows) == set(issuers) and rows["AAPL"]["institutional"]["funds_accumulating"] == 2
+        meta = after["metadata"]
+        assert meta["universe_coverage"]["input_sha256"] != before["metadata"]["universe_coverage"]["input_sha256"]
+        assert meta["edgar_refresh"]["oldest_source_checked_at"] == oldest
+        assert meta["edgar_refresh_verified"] is True
+    assert staged[-1]["metadata"]["edgar_refresh"]["issuers_reused"] == 2
+    watch = page(client(tmp_path / "candidate", monkeypatch))
+    assert set(watch) == set(issuers) and watch["AAPL"]["adds"] == 2
+
+
 def saved_issuer(tmp_path, monkeypatch):
-    batch = ConfluenceCheckpoint(tmp_path / "progress")
+    batch = ConfluenceCheckpoint(tmp_path / "progress", filing_cache_dir=tmp_path / "xml")
     batch.prepare({"scope": "fixture", "window": 180})
     client = Form4Client(user_agent="fixture test@example.com", cache_dir=tmp_path / "xml")
     today = datetime.now(timezone.utc).date()
@@ -101,6 +174,29 @@ def saved_issuer(tmp_path, monkeypatch):
     client.insider_filings(CIK, window_days=180, strict=True, as_of=today)
     batch.save(CIK, client.last_listing)
     return batch, client, today
+
+
+@pytest.mark.parametrize("damage", ["expired", "future", "short_window", "corrupt", "missing_xml", "wrong_cik"])
+def test_registry_cannot_reuse_incompatible_issuer_sources(tmp_path, monkeypatch, damage):
+    batch, client, today = saved_issuer(tmp_path, monkeypatch)
+    listing = client.last_listing
+    if damage in ("expired", "future"):
+        delta = timedelta(hours=-20 if damage == "expired" else 1)
+        batch.save(CIK, {**listing, "checked_at": (datetime.now(timezone.utc) + delta).isoformat()})
+    elif damage == "short_window":
+        batch.save(CIK, {**listing, "since": (today - timedelta(days=90)).isoformat()})
+    elif damage == "missing_xml":
+        next((tmp_path / "xml").glob("*.json")).unlink()
+    elif damage == "wrong_cik":
+        batch.save("0001234568", {**listing, "filings": []})
+        (batch.listings / "issuer-0001234568.json").replace(batch.listings / f"issuer-{CIK}.json")
+    else:
+        source = batch.listings / f"issuer-{CIK}.json"
+        source.write_text(json.dumps({**json.loads(source.read_text()), "filings": []}))
+    batch.complete()
+    candidate = ConfluenceCheckpoint(tmp_path / "candidate", filing_cache_dir=tmp_path / "xml", reuse_lists=True)
+    candidate.prepare({"scope": "expanded", "window": 180})
+    assert candidate.load(CIK, client, 180, today) is None
 
 
 @pytest.mark.parametrize("damage", ["expired", "future", "naive", "wrong_window", "json", "missing_xml", "invalid_xml", "scope", "complete"])

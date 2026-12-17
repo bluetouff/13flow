@@ -53,5 +53,7 @@ watch-reference.lock
 
 .DS_Store
 form4-owners/
+form4-filings/
+confluence-progress/
 trump-form4.json
 trump-sectors.json

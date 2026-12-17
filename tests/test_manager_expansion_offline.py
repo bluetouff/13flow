@@ -41,6 +41,7 @@ class Archive:
     def __init__(self):
         self.items = {}
         self.reads = 0
+        self.listed = []
 
     def add(self, quarter, rows, *, amendment=None, number=1, omitted=False, mismatch=False):
         seq = len(self.items) + 1
@@ -59,6 +60,7 @@ class Archive:
         return f
 
     def list_13f_filings(self, cik, **kwargs):
+        self.listed.append(cik)
         assert cik == CIK
         return [replace(f) for f, _ in reversed(self.items.values())]
 
@@ -144,16 +146,23 @@ def test_staged_expansion_reaches_general_ranking_and_watch(tmp_path, monkeypatc
     sec.add(Q2, [(AAPL, 200, 20, ""), (MSFT, 100, 10, "Call")])
     debt = sec.add(Q2, [(KO, 1000, 10000, "")], amendment="NEW HOLDINGS")
     sec.items[debt.accession] = (debt, sec.items[debt.accession][1].replace(">SH<", ">PRN<"))
-    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [FUND])
-    monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {CIK})
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [by_label("Berkshire Hathaway"), FUND])
+    monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {OLD, CIK})
     path = tmp_path / "market.db"
     with Store(str(path)) as store:
         seed(store)
-        result = quality_release.expand_registry(store, sec)
+        original = store.stored_accessions(OLD)
+        result = quality_release.expand_registry(store, sec, add_funds=True)
         assert result["gate"]["comparable_funds"] == 2
         assert result["new_comparable"] == 1 and result["new_pending"] == 0
+        assert sec.listed == [CIK] and sec.reads == 3
+        assert store.stored_accessions(OLD) == original
         head = store.conn.execute("SELECT MAX(sequence) FROM filing_events").fetchone()[0]
-        assert quality_release.expand_registry(store, sec) == result
+        writes = store.conn.total_changes
+        with pytest.raises(ValueError, match="No new verified"):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        assert store.conn.total_changes == writes
+        assert sec.listed == [CIK] and sec.reads == 3
         assert store.conn.execute("SELECT MAX(sequence) FROM filing_events").fetchone()[0] == head
         assert store.load_portfolio(CIK).total_value == 1300
         assert store.load_portfolio(CIK).positions[(KO, "")].sh_prn_type == "PRN"
@@ -168,6 +177,26 @@ def test_staged_expansion_reaches_general_ranking_and_watch(tmp_path, monkeypatc
     positions = http.get(f"/api/fund/{CIK}").get_json()["positions"]
     debt_row = next(p for p in positions if p["cusip"] == KO)
     assert debt_row["principal"] == 10000 and debt_row["shares"] is None
+
+
+def test_addition_requires_a_filing_and_leaves_future_amendments_to_sync(monkeypatch):
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [FUND])
+    monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {CIK})
+    sec = Archive()
+    with Store(":memory:") as store:
+        seed(store)
+        with pytest.raises(ValueError, match="No 13F filings"):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        sec.add(Q1, [(AAPL, 100, 10, "")])
+        sec.add(Q2, [(AAPL, 200, 20, "")])
+        result = quality_release.expand_registry(store, sec)
+        assert quality_release.expand_registry(store, sec) == result
+        sec.add(Q2, [(AAPL, 220, 22, "")], amendment="RESTATEMENT")
+        with pytest.raises(ValueError, match="No new verified"):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        assert sec.reads == 2 and sec.listed == [CIK, CIK, CIK]
+        assert Tracker(sec).sync_fund(store, FUND, max_quarters=2) == 1
+        assert sec.reads == 3 and store.load_portfolio(CIK).total_value == 220
 
 
 def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monkeypatch):
@@ -193,7 +222,15 @@ def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monk
     sec.add(Q2, [(AAPL, 200, 20, "")])
     with pytest.raises(SystemExit):
         quality_release.main(["--db", str(source)])
-    quality_release.main(["--db", str(path)])
+    with monkeypatch.context() as context:
+        context.setattr(quality_release, "PARENT", "0000000002")
+        with pytest.raises(ValueError, match="Missing previous"):
+            quality_release.main(["--db", str(path), "--add-funds"])
+    assert sec.listed == []
+    quality_release.main(["--db", str(path), "--add-funds"])
+    with pytest.raises(ValueError, match="No new verified"):
+        quality_release.main(["--db", str(path), "--add-funds"])
+    assert sec.listed == [CIK]
     assert source.read_bytes() == fingerprint
     with Store(str(path), read_only=True) as store:
         assert len(store.stored_accessions(CIK)) == 2

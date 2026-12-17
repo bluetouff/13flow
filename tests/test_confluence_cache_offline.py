@@ -463,6 +463,10 @@ def test_strict_form4_accepts_an_empty_valid_feed_and_rejects_another_xml_issuer
     }}})
     monkeypatch.setattr(client, "_get", lambda *args: response)
     assert client.insider_filings("0000000001", strict=True) == []
+    wrong = {"cik": "2", **response.json()}
+    monkeypatch.setattr(client, "_get", lambda *args: SimpleNamespace(json=lambda: wrong))
+    with pytest.raises(ValueError, match="issuer"):
+        client.insider_filings("0000000001", strict=True)
     monkeypatch.setattr(client, "list_form4_accessions", lambda *args, **kwargs: [
         {"accession": "0000000001-26-000001", "filing_date": "2026-10-01"},
     ])

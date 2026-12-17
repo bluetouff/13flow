@@ -531,16 +531,18 @@ def cmd_alerts(client, db_path, dispatch_only) -> None:
 
 
 def cmd_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=None,
-                   budget_seconds=3000, if_due=False) -> int:
+                   budget_seconds=3000, if_due=False, reuse_form4_lists=False) -> int:
     from pathlib import Path
     from smartmoney.confluence_cache import cache_health
-    from smartmoney.confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending
+    from smartmoney.confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, LIST_FRESHNESS_SECONDS
     directory = Path(db_path).resolve().parent
     outdir = Path(os.environ.get("SMARTMONEY_CACHE_DIR") or directory)
     windows = sorted(set(windows), reverse=True)
     if not windows or any(window not in (30, 90, 180) for window in windows):
         raise ValueError("Confluence windows must be 30, 90 or 180 days")
-    checkpoint = ConfluenceCheckpoint(directory / "confluence-progress", budget_seconds)
+    filing_cache_dir = filing_cache_dir or directory / "form4-filings"
+    checkpoint = ConfluenceCheckpoint(directory / "confluence-progress", budget_seconds,
+                                      filing_cache_dir=filing_cache_dir, reuse_lists=reuse_form4_lists)
     with checkpoint.locked(skip_busy=if_due) as acquired:
         if not acquired:
             print("SEC ingestion is busy; Confluence will resume on the next timer tick.")
@@ -548,7 +550,7 @@ def cmd_confluence(db_path: str, ua: str, windows, *, filing_cache_dir=None,
         if if_due:
             health = [cache_health(db_path, w, directory=outdir) for w in windows]
             if all(h["edgar_refresh_verified"] and h["source_age_seconds"] is not None
-                   and h["source_age_seconds"] < 20 * 3600 for h in health):
+                   and h["source_age_seconds"] < LIST_FRESHNESS_SECONDS for h in health):
                 print("Confluence sources are current; no SEC requests needed.")
                 return 0
         try:
@@ -1037,6 +1039,8 @@ def main() -> None:
                     help="comma-separated day windows to precompute (default 30,90,180)")
     ap.add_argument("--form4-cache-dir", default=None,
                     help="validated filing XML cache for --confluence (default: form4-filings next to the DB)")
+    ap.add_argument("--reuse-form4-lists", action="store_true",
+                    help="for staged registry additions, reuse verified issuer lists under 20 hours old")
     ap.add_argument("--confluence-budget-seconds", type=int, default=3000,
                     help="bounded work slice (1..6000 seconds); exit 75 means checkpointed work remains")
     ap.add_argument("--confluence-if-due", action="store_true",
@@ -1266,6 +1270,7 @@ def main() -> None:
         windows = [int(w) for w in args.confluence_windows.split(",") if w.strip()]
         print("Precomputing confluence windows:", windows)
         sys.exit(cmd_confluence(args.db, ua, windows, filing_cache_dir=args.form4_cache_dir,
+                               reuse_form4_lists=args.reuse_form4_lists,
                                budget_seconds=args.confluence_budget_seconds, if_due=args.confluence_if_due))
     else:
         ap.print_help()
