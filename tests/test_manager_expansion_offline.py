@@ -199,6 +199,19 @@ def test_addition_requires_a_filing_and_leaves_future_amendments_to_sync(monkeyp
         assert sec.reads == 3 and store.load_portfolio(CIK).total_value == 220
 
 
+def test_addition_with_no_usable_baseline_cannot_activate_a_partial_lot(monkeypatch):
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [by_label("Berkshire Hathaway"), FUND])
+    monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {OLD, CIK})
+    sec = Archive()
+    sec.add(Q2, [(AAPL, 200, 20, "")])
+    with Store(":memory:") as store:
+        seed(store)
+        previous = store.stored_accessions(OLD)
+        with pytest.raises(ValueError, match=r"1 new managers are not comparable: .*missing_comparison_quarter"):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        assert store.stored_accessions(OLD) == previous
+
+
 def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monkeypatch):
     source = tmp_path / "source.db"
     candidate = tmp_path / "candidate"

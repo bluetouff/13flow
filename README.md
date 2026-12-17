@@ -489,8 +489,9 @@ sudo /opt/13flow/deploy/13flow-deploy --add-funds "$SHA"
 
 The staged release backs up the market database and works on a copy. It requests
 the latest two reporting periods and their amendments only for verified managers
-with no stored filings. A manager with one usable period waits for a comparable
-quarter. The scheduled 13F sync continues to check existing managers for revisions.
+with no stored filings. The release stops before publication if any new manager
+lacks two usable comparable quarters. The scheduled 13F sync continues to check
+existing managers for revisions.
 Repeating an already active commit runs verification only.
 
 The first normal Confluence run populates `form4-filings/listings/`. During staging,

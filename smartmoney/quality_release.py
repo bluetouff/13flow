@@ -132,6 +132,13 @@ def expand_registry(store, client, *, add_funds=False):
             or not VERIFIED_CIKS.issubset({f["cik"] for f in gate["funds"]})
             or not VERIFIED_CIKS.intersection(gate["comparable_ciks"])):
         raise ValueError("Unexpected change to the reporting universe")
+    pending = targets - set(gate["comparable_ciks"])
+    if add_funds and pending:
+        detail = ", ".join(
+            f"{fund['label']} ({'/'.join(reason['code'] for reason in fund['reasons'])})"
+            for fund in gate["funds"] if fund["cik"] in pending
+        )
+        raise ValueError(f"{len(pending)} new managers are not comparable: {detail}")
     if store.conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
         raise ValueError("Candidate database integrity check failed")
     return {"gate": gate["summary"], "excluded": gate["excluded_ciks"],
