@@ -53,6 +53,10 @@ def test_research_ui_without_data_remains_navigable(tmp_path, monkeypatch):
     assert "No portfolios available" in page and "DEGRADED" in page
     assert "<polyline" not in page and "LIVE · EDGAR" not in page
     assert "Signals unavailable" in client.get("/signals").get_data(as_text=True)
+    app = client.get("/app").get_data(as_text=True)
+    assert 'id="main" data-build="open"' in app
+    assert 'id="mast-meta">Latest 13F' in app
+    assert 'id="srcBadge" class="badge live"' not in app
     for name in ("site.js", "site.css", "cockpit.css", "confluence.js", "flow.svg", "mark.svg"):
         assert client.get("/assets/ui/" + name).status_code == 200
     assert client.get("/assets/ui/dashboard.html").status_code == 404

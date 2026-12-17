@@ -186,7 +186,7 @@ const signalView = (() => {
     return body;
   }
 
-  function signalRow({signal:s,rank,period}) {
+  function signalRow({signal:s,rank,period,revision,window,reload}) {
     const item = element("details","sig");
     const row = element("summary","sig-grid");
     row.setAttribute("aria-label",[
@@ -207,19 +207,57 @@ const signalView = (() => {
       element("span","buyers",number(s.insider.n_buyers)),
       element("span","purchases",usd(s.insider.buy_value_usd)),mark,element("span","caret"));
     item.append(row);
-    item.ontoggle = () => {
-      if (item.open && item.childElementCount===1) item.append(signalDetails(s,period));
+    item.ontoggle = async () => {
+      if (!item.open || item.childElementCount!==1) return;
+      if (!revision) {
+        item.append(signalDetails(s,period));
+        return;
+      }
+      const notice = element("div","sig-details","Loading signal evidence…");
+      notice.setAttribute("role","status");
+      item.append(notice);
+      try {
+        const query = new URLSearchParams({view:"detail", window, ticker:s.ticker, revision});
+        const response = await fetch("/api/signals/confluence?"+query,
+          {cache:"no-store", credentials:"same-origin", signal:AbortSignal.timeout(8000)});
+        if (!notice.isConnected) return;
+        if (response.status===409) {
+          notice.textContent="A newer ranking is available. ";
+          const button=element("button",null,"Refresh ranking");
+          button.type="button";
+          button.onclick=reload;
+          notice.append(button);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const detail = await response.json();
+        if (detail.generated_at!==revision || detail.window_days!==window || detail.signal?.ticker!==s.ticker) {
+          throw new Error();
+        }
+        if (notice.isConnected) notice.replaceWith(signalDetails(detail.signal,period));
+      } catch {
+        notice.textContent="Evidence unavailable. Close and reopen this row to retry.";
+        const retry=()=>{
+          if (!item.open) {
+            notice.remove();
+            item.removeEventListener("toggle",retry);
+          }
+        };
+        if (item.open) item.addEventListener("toggle",retry);
+        else notice.remove();
+      }
     };
     return item;
   }
 
-  function explore(root, data) {
+  function explore(root, data, revision, reload) {
     const $ = selector => root.querySelector(selector);
     const field = $("#cfl-filter"), order = $(".order"), more = $("#cfl-more");
     const table = $("#cfl-signals"), mix = $("#cfl-mix"), clear = $("#clear-cluster");
     const title = $("#cfl-title"), plot = $("#cfl-quad");
     const period = data.metadata?.universe_coverage?.report_date;
-    const all = data.signals.map((signal, rank)=>({signal,rank,period}));
+    const window = windowDays;
+    const all = data.signals.map((signal, rank)=>({signal,rank,period,revision,window,reload}));
     const clusters = mapClusters(all);
     const sorts = {
       score:s=>s.score, funds:s=>s.institutional.funds_accumulating,
@@ -328,8 +366,17 @@ const signalView = (() => {
       notice.textContent="Loading signals…";
       notice.hidden=false;
       try {
-        const data=await api("/api/signals/confluence?window="+windowDays);
+        const data=await api("/api/signals/confluence?view=summary&window="+windowDays);
         if (!root.isConnected || version!==current) return;
+        const compact=data.schema==="13flow/confluence-summary/v1";
+        const revision=compact ? data.generated_at : null;
+        if (compact) {
+          if (typeof revision!=="string" || !revision || !Array.isArray(data.index)) throw new Error();
+          data.signals=data.index.map(([ticker,issuer_name,quadrant,quadrant_label,score,x,y,funds,n_buyers,buy_value_usd])=>({
+            ticker,issuer_name,quadrant,quadrant_label,score,x,y,
+            institutional:{funds_accumulating:funds},insider:{n_buyers,buy_value_usd}
+          }));
+        }
         const {signals,kpis,metadata:meta={}}=data;
         if (!Array.isArray(signals) || !kpis || (kpis.window_days!=null && kpis.window_days!==windowDays)) {
           throw new Error("Missing or mismatched window");
@@ -352,7 +399,7 @@ const signalView = (() => {
           .filter(v=>typeof v==="string").join(" ");
         showMetrics(root,kpis);
         content.hidden=false;
-        dispose=explore(root,data);
+        dispose=explore(root,data,revision,load);
       } catch {
         if (!root.isConnected || current!==version) return;
         content.hidden=true;

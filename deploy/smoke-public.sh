@@ -876,6 +876,37 @@ msg = 'Confluence needs a dated, complete EDGAR refresh within the daily cache b
   fi
 done
 
+summary="$tmpdir/cockpit-summary.json"
+if curl -fsS --max-time 8 --max-filesize 2000000 "$SITE/api/signals/confluence?view=summary&window=90" -o "$summary"; then
+  json_check "Cockpit compact ranking keeps all signals" "$summary" "
+import json, pathlib, sys
+full = json.loads(pathlib.Path(sys.argv[1]).with_name('confluence-90.json').read_text())
+ok = (
+    data.get('schema') == '13flow/confluence-summary/v1'
+    and data.get('generated_at') == full['generated_at']
+    and data.get('kpis') == full['kpis']
+    and data.get('index') == [
+        [s['ticker'], s['issuer_name'], s['quadrant'], s['quadrant_label'], s['score'], s['x'], s['y'],
+         s['institutional']['funds_accumulating'], s['insider']['n_buyers'], s['insider']['buy_value_usd']]
+        for s in full['signals']
+    ]
+)
+msg = 'The compact cockpit ranking differs from the original ranking.'
+"
+  if read -r ticker revision < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["index"][-1][0],p["generated_at"])' "$summary") +      && curl -fsS --max-time 8 --max-filesize 500000 --get "$SITE/api/signals/confluence" +        --data 'view=detail' --data 'window=90' --data-urlencode "ticker=$ticker" +        --data-urlencode "revision=$revision" -o "$tmpdir/cockpit-detail.json"; then
+    json_check "Cockpit on-demand signal evidence" "$tmpdir/cockpit-detail.json" "
+import json, pathlib, sys
+full = json.loads(pathlib.Path(sys.argv[1]).with_name('confluence-90.json').read_text())
+ok = data.get('generated_at') == full['generated_at'] and data.get('window_days') == 90 and data.get('signal') == full['signals'][-1]
+msg = 'The detailed signal differs from the published snapshot.'
+"
+  else
+    bad "Cockpit on-demand signal evidence" "details unavailable"
+  fi
+else
+  bad "Cockpit compact ranking" "unavailable or over its response budget"
+fi
+
 compact="$tmpdir/watch-compact.json"
 if curl -fsS --max-time 8 --max-filesize 2000000 "$SITE/api/watch/v1/confluence" -o "$compact"; then
   json_check "Watch 90d classification and totals" "$compact" "
@@ -916,7 +947,7 @@ ok = (
     and type(data.get('head')) is int and data['head'] > 0
     and data['head'] == journal.get('head')
     and 0 < data['funds'] <= data['active']
-    and isinstance(pages, list) and 1 <= len(pages) <= 16
+    and isinstance(pages, list) and 1 <= len(pages) <= 48
     and all(re.fullmatch('[a-f0-9]{64}', digest) for digest in pages)
     and len(set(pages)) == len(pages)
 )

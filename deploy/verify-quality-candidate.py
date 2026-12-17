@@ -8,7 +8,7 @@ import sys
 
 def verify(client, sha, baseline=None):
     from smartmoney.watch_metrics import INDEX_SYMBOL
-    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT
+    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT, SYMBOL_LIMIT
 
     def get(path):
         response = client.get(path)
@@ -67,7 +67,7 @@ def verify(client, sha, baseline=None):
             net = counts[0] + counts[1] - counts[2] - counts[3]
             breadth[0 if net > 0 else 1 if net < 0 else 2] += 1
         symbols.update(rows)
-    if len(symbols) > 20_000 or breadth != panel["segments"]["all"]:
+    if len(symbols) > SYMBOL_LIMIT or breadth != panel["segments"]["all"]:
         raise RuntimeError("Incomplete Watch panel")
     from smartmoney.trump_profiles import PROFILES
     selected = set(gate["comparable_ciks"]) & PROFILES.keys()

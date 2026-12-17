@@ -250,6 +250,27 @@ def _public_confluence(payload: dict, health: dict | None = None) -> dict:
     return out
 
 
+def _dashboard_summary(payload: dict) -> dict:
+    """Keep the entire ranking without transmitting per-company evidence."""
+    meta = payload["metadata"]
+    return {
+        "schema": "13flow/confluence-summary/v1",
+        "generated_at": payload["generated_at"],
+        "kpis": payload["kpis"],
+        "metadata": {
+            **{key: meta[key] for key in ("score_interpretation", "effective_universe", "served_from_cache",
+                                          "cache_status", "edgar_refresh_verified", "demo_mode", "sample_data")
+               if key in meta},
+            "universe_coverage": {"report_date": meta.get("universe_coverage", {}).get("report_date")},
+        },
+        "index": [
+            [s["ticker"], s["issuer_name"], s["quadrant"], s["quadrant_label"], s["score"], s["x"], s["y"],
+             s["institutional"]["funds_accumulating"], s["insider"]["n_buyers"], s["insider"]["buy_value_usd"]]
+            for s in payload["signals"]
+        ],
+    }
+
+
 def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_enricher=None,
                            *, db_path=None) -> Blueprint:
     bp = Blueprint("signals", __name__)
@@ -264,6 +285,13 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
             min_score = max(0.0, min(100.0, float(request.args.get("min_score", 0))))
         except (TypeError, ValueError):
             min_score = 0.0
+        view = request.args.get("view")
+        ticker = request.args.get("ticker", "")
+        revision = request.args.get("revision", "")
+        if view not in {None, "summary", "detail"} or (
+            view == "detail" and (not 0 < len(ticker) <= 64 or not 0 < len(revision) <= 64 or min_score)
+        ):
+            return jsonify({"error": "invalid_confluence_view"}), 400
 
         # Fast path: serve a precomputed cache file if present (`run.py --confluence` writes it).
         # Keeps the public tier off EDGAR entirely and makes the page instant.
@@ -281,7 +309,17 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                         payload["kpis"]["n_signals"] = len(payload["signals"])
                     if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
                         payload = cache_enricher(payload)
-                    return jsonify(_public_confluence(payload, health))
+                    result = _public_confluence(payload, health)
+                    if view == "summary":
+                        return jsonify(_dashboard_summary(result))
+                    if view == "detail":
+                        if revision != result.get("generated_at"):
+                            return jsonify({"error": "confluence_snapshot_changed"}), 409
+                        signal = next((s for s in result["signals"] if s["ticker"] == ticker), None)
+                        if signal is None:
+                            return jsonify({"error": "confluence_signal_not_found"}), 404
+                        return jsonify({"generated_at": revision, "window_days": window, "signal": signal})
+                    return jsonify(result)
             except FileNotFoundError:
                 health = None
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -295,6 +333,9 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                     "parameters": {"window_days": window, "min_score": min_score},
                 }), 503
 
+        if view == "detail":
+            # Details belong to a published snapshot; never recompute one on demand.
+            return jsonify({"error": "confluence_unavailable"}), 503
         try:
             signals = provider.confluence(window)
         except ConfluenceUnavailable:

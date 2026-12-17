@@ -64,6 +64,47 @@ def test_legacy_cache_without_scope_is_not_served_or_rewritten(tmp_path):
     assert path.read_bytes() == before
 
 
+def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeypatch):
+    from tests.confluence_fixtures import dated_cache
+    from tests.test_watch_panel_offline import seed, client, PERIODS
+
+    db_path = tmp_path / "market.db"
+    seed(db_path)
+    http = client(tmp_path, monkeypatch)
+    base = "/api/signals/confluence"
+    signals = [
+        {"ticker": ticker, "issuer_name": ticker + " company", "score": 99 - i / 10,
+         "quadrant": "neutral", "quadrant_label": "Neutral", "x": i / 300, "y": -0.2,
+         "institutional": {"funds_accumulating": 2, "fund_labels": ["First", "Second"]},
+         "insider": {"n_buyers": 3, "buy_value_usd": 1234.56, "buyers": [{"role": "Executive"}]},
+         "rationale": "Detailed evidence. " * 20}
+        for i, ticker in enumerate([f"T{i}" for i in range(250)] + ["BRK/B"])
+    ]
+    payload = dated_cache(db_path, {"signals": signals})
+    path = tmp_path / "confluence-90.json"
+    path.write_text(json.dumps(payload))
+    full, compact = http.get(base), http.get(base + "?view=summary")
+    assert compact.status_code == 200 and compact.json["schema"] == "13flow/confluence-summary/v1"
+    assert compact.json["metadata"]["universe_coverage"] == {"report_date": PERIODS[0]}
+    assert compact.json["kpis"] == full.json["kpis"]
+    assert compact.json["generated_at"] == full.json["generated_at"]
+    assert [row[0] for row in compact.json["index"]] == [row["ticker"] for row in full.json["signals"]]
+    assert compact.json["index"][-1] == [
+        "BRK/B", "BRK/B company", "neutral", "Neutral", 74.0, 250 / 300, -0.2, 2, 3, 1234.56,
+    ]
+    assert len(compact.data) < len(full.data) / 4 and b"Detailed evidence" not in compact.data
+    query = {"view": "detail", "window": 90, "ticker": "BRK/B", "revision": payload["generated_at"]}
+    assert http.get(base, query_string=query).json == {
+        "signal": signals[-1], "generated_at": payload["generated_at"], "window_days": 90,
+    }
+    assert http.get(base, query_string={**query, "ticker": "ABSENT"}).status_code == 404
+    assert http.get(base, query_string={**query, "revision": ""}).status_code == 400
+    path.write_text(json.dumps(dated_cache(db_path, {"signals": signals})))
+    assert http.get(base, query_string=query).status_code == 409
+    path.unlink()
+    assert http.get(base, query_string=query).status_code == 503
+
+
 @pytest.mark.parametrize("change", ["new_fund", "same_accession", "baseline", "ticker", "policy", "registry"])
 def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path, monkeypatch, change):
     from tests.test_watch_panel_offline import seed, client, page, CIK, PERIODS
@@ -129,6 +170,7 @@ def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path,
         assert response.status_code == 503 and "signals" not in response.json
         assert response.json["metadata"]["edgar_refresh_verified"] is False
         assert response.json["metadata"]["cache_status"] == "scope_changed"
+        assert http.get(f"/api/signals/confluence?view=summary&window={window}").status_code == 503
     calls = []
     monkeypatch.setattr(run, "_precompute_confluence", lambda *args, **kwargs: calls.append(args[2]))
     assert run.cmd_confluence(str(path), "fixture test@example.com", windows, if_due=True) == 0

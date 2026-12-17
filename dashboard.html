@@ -9,7 +9,7 @@
 <link href="assets/ui/site.css" rel="stylesheet">
 <script src="assets/ui/site.js"></script>
 <link href="assets/ui/cockpit.css" rel="stylesheet">
-<script src="assets/ui/confluence.js"></script>
+<script src="assets/ui/confluence.js" defer></script>
 </head>
 <body>
 <!--13flow-navigation-->
@@ -185,41 +185,32 @@ function sparkline(series,w=210,h=42,key="weight"){
 
 //=================== views ===================
 const V=document.getElementById("view");
-let FUNDS=[];
+let fundsRequest;
+function loadFunds(){
+  return fundsRequest ??= api("/api/funds").catch(error=>{
+    fundsRequest=null;
+    throw error;
+  });
+}
 
 let OPEN_MODE=false;
 async function boot(){
-  // Ask the backend which build this is. Missing endpoint (e.g. file://) -> full build.
-  try{ const cfg=await api("/api/config"); OPEN_MODE=!!(cfg&&cfg.open); }catch(e){ if(!DEMO_MODE) throw e; OPEN_MODE=false; }
+  const build=document.getElementById("main").dataset.build;
+  // Only standalone copies lack the server-rendered build and status.
+  if(build) OPEN_MODE=build==="open";
+  else {
+    try { OPEN_MODE=!!(await api("/api/config"))?.open; }
+    catch(e){ if(!DEMO_MODE) throw e; }
+    const state=DEMO_MODE?"DEMO SAMPLE":"VERIFYING DATA";
+    document.getElementById("srcText").textContent=state;
+    if(DEMO_MODE) document.getElementById("srcDetail").textContent="Explicit demo mode allows sample data if the API is unavailable.";
+  }
   if(OPEN_MODE){
     const ab=document.getElementById("authbox");
     if(ab) ab.innerHTML='<div style="font-size:11px;color:var(--faint);line-height:1.5">Public access · read-only<br>no account needed</div>';
   }else{
-    await refreshAuth();
+    refreshAuth();
   }
-  FUNDS=await api("/api/funds");
-  let STATUS=null;
-  try{ STATUS=await api("/api/live-status"); }catch(e){ if(!DEMO_MODE) throw e; }
-  const state=STATUS&&STATUS.public_state?STATUS.public_state:(LIVE?"LIVE":"DEMO");
-  document.getElementById("srcText").textContent =
-    state==="LIVE"?"LIVE · EDGAR":(state==="DEGRADED"?"DEGRADED":"DEMO SAMPLE");
-  document.getElementById("srcBadge").classList.toggle("live",state==="LIVE");
-  const latest = FUNDS.map(f=>f.latest_quarter).filter(Boolean).sort().pop();
-  const cov=STATUS&&STATUS.coverage&&typeof STATUS.coverage.overall_value_share==="number"
-    ? (STATUS.coverage.overall_value_share*100).toFixed(1)+"%" : "—";
-  const sha=STATUS&&STATUS.git_sha?STATUS.git_sha.slice(0,12):"—";
-  const period=STATUS&&STATUS.period_13f?`${STATUS.period_13f.from||"—"}..${STATUS.period_13f.to||"—"}`:"—";
-  const acc=STATUS&&STATUS.accessions?STATUS.accessions.latest_count:"—";
-  const srcDetail=document.getElementById("srcDetail");
-  if(srcDetail) srcDetail.textContent = STATUS
-    ? `State: ${state} · Source: ${STATUS.source} · generated ${STATUS.generated_at} · commit ${sha} · data_as_of ${STATUS.data_as_of||"—"} · 13F ${period} · coverage ${cov} · accessions ${acc}`
-    : "Explicit demo mode · sample data";
-  const crawlerState=document.getElementById("crawlerState");
-  if(crawlerState) crawlerState.textContent = STATUS
-    ? `Live data status: ${state}. SHA ${STATUS.git_sha}; generated_at=${STATUS.generated_at}; data_as_of=${STATUS.data_as_of||"—"}; period_13f=${period}; uses_synthetic_data=${STATUS.uses_synthetic_data}; coverage=${cov}; latest_accessions=${acc}.`
-    : "Demo data status: explicit sample mode (?demo=1). Not production data.";
-  document.getElementById("mast-meta").textContent =
-    `Latest 13F · ${latest||"—"} · ${FUNDS.length} funds · ${cov} value coverage`;
   window.addEventListener("hashchange",route);
   document.querySelector(".nav-scope").addEventListener("click",event=>{
     const button=event.target.closest(".nav-item");
@@ -363,13 +354,13 @@ async function vConsensus(revision){
       </section>
     </div>
     <p class="fineprint">Includes securities reported by at least two eligible managers. Expand a row to see the funds.</p>`);
-  const [buys,holds]=await Promise.all([api("/api/consensus/buys?min_funds=2"),api("/api/consensus/holdings?min_funds=2")]);
+  const [buys,holds,funds]=await Promise.all([api("/api/consensus/buys?min_funds=2"),api("/api/consensus/holdings?min_funds=2"),loadFunds()]);
   if(revision!==viewRevision) return;
   if(buys.date!==holds.date) throw new Error("Reporting periods differ");
   const lead=buys.rows[0],most=holds.rows[0];
   renderStats("cstats",[
     ["Report date",buys.date,"Quarter end"],
-    ["Funds tracked",FUNDS.length,"Registry total"],
+    ["Funds tracked",funds.length,"Registry total"],
     ["Most additions",lead?.ticker||lead?.issuer,lead && lead.n_funds+" managers"],
     ["Most held",most?.ticker||most?.issuer,most && most.n_funds+" managers"]
   ]);
@@ -383,7 +374,9 @@ async function vConsensus(revision){
   input.oninput();
 }
 
-async function vFunds(){
+async function vFunds(revision){
+  const funds=await loadFunds();
+  if(revision!==viewRevision) return;
   const {input,bar}=researchBar("Fund portfolios","Fund, manager or CIK");
   const order=node("select","order");
   order.setAttribute("aria-label","Sort portfolios");
@@ -395,7 +388,7 @@ async function vFunds(){
   bar.append(order);
   const grid=node("div","fgrid");
   V.append(grid);
-  const cards=FUNDS.map(f=>{
+  const cards=funds.map(f=>{
     const button=node("button","fcard");
     button.dataset.cik=f.cik;
     const label=node("span","fund-heading");
@@ -421,9 +414,9 @@ async function vFunds(){
     const results=cards.filter(row=>row.text.includes(query));
     const key=order.value;
     if(key!=="name") results.sort((a,b)=>(b.f[key]??-1)-(a.f[key]??-1));
-    count.textContent=results.length+" / "+FUNDS.length;
+    count.textContent=results.length+" / "+funds.length;
     grid.replaceChildren(...results.map(row=>row.button));
-    if(!results.length) grid.append(node("p","empty",FUNDS.length?"No matching funds.":"Fund data unavailable."));
+    if(!results.length) grid.append(node("p","empty",funds.length?"No matching funds.":"Fund data unavailable."));
   }
   input.oninput=order.onchange=filter;
   filter();
@@ -488,8 +481,10 @@ function convictionPanel(conv){
 //---- Compare ----
 let selectedFunds=null;
 async function vCompare(revision){
+  const funds=await loadFunds();
+  if(revision!==viewRevision) return;
   const limit=12; // /api/compare caps fan-out at the first twelve identifiers.
-  if(selectedFunds===null) selectedFunds=FUNDS.slice(0,3).map(f=>f.cik);
+  if(selectedFunds===null) selectedFunds=funds.slice(0,3).map(f=>f.cik);
   const {bar,input}=researchBar("Portfolio overlap","Search managers");
   const count=node("output","meta");
   bar.insertBefore(count,input);
@@ -511,7 +506,7 @@ async function vCompare(revision){
   wrapper.append(tableRegion);
   V.append(picker,status,wrapper);
   let request=0;
-  const buttons=FUNDS.map(f=>{
+  const buttons=funds.map(f=>{
     const button=node("button","pick",f.label);
     button.dataset.cik=f.cik;
     button.onclick=()=>{
@@ -880,7 +875,7 @@ const SAMPLE={
  },
 };
 
-boot().catch(renderFatal);
+document.addEventListener("DOMContentLoaded",()=>boot().catch(renderFatal),{once:true});
 </script>
 </body>
 </html>

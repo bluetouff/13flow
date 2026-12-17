@@ -1004,9 +1004,23 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                            "responses": {"200": {"description": "Coverage report"}}}},
                 "/api/data-quality": {"get": {"summary": "Read-only data-quality warnings",
                                                "responses": {"200": {"description": "Quality report"}}}},
-                "/api/signals/confluence": {"get": {"summary": "Confluence signal screen",
-                                                     "responses": {"200": {"description": "Signals"},
-                                                                   "503": {"description": "Unavailable"}}}},
+                "/api/signals/confluence": {"get": {
+                    "summary": "Confluence signal screen",
+                    "parameters": [
+                        {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["summary", "detail"]},
+                         "description": "Optional: compact ranking of all matches or evidence for one ticker. "
+                                        "Without a precomputed snapshot, summary returns the regular signals response."},
+                        {"name": "ticker", "in": "query", "schema": {"type": "string"},
+                         "description": "Exact signal ticker, required for view=detail."},
+                        {"name": "revision", "in": "query", "schema": {"type": "string"},
+                         "description": "The summary's generated_at value, required for view=detail."},
+                    ],
+                    "responses": {"200": {"description": "Signals"},
+                                  "400": {"description": "Invalid view or detail parameters"},
+                                  "404": {"description": "Signal not found"},
+                                  "409": {"description": "Snapshot changed; refresh the summary"},
+                                  "503": {"description": "Unavailable"}},
+                }},
                 "/api/signals/confluence/history": {
                     "get": {"summary": "Append-only Confluence signal revisions",
                             "responses": {"200": {"description": "Signal history"}}}
@@ -6937,18 +6951,20 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "src_text": src_text,
             "src_detail": detail,
             "crawler": crawler,
+            "mast": f"Latest 13F · {latest_s} · {counts['funds']} funds · {cov_s} value coverage",
         }
 
     def _inject_dashboard_live_status(markup: str) -> str:
         try:
             status = _dashboard_live_status()
-            is_live = True
+            is_live = status["src_text"] == "LIVE · EDGAR"
         except Exception as e:  # noqa: BLE001
             app.logger.warning("dashboard live-status injection failed: %s", e)
             is_live = False
             status = {
                 "src_text": "VERIFYING DATA",
                 "src_detail": "Source: SEC EDGAR · public API verification pending",
+                "mast": "13F coverage verification pending",
                 "crawler": (
                     "Live data status pending. Public verification endpoints: "
                     "/api/version, /api/funds, /api/data-quality."
@@ -6963,6 +6979,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             '<span id="srcText">VERIFYING DATA</span>',
             f'<span id="srcText">{html_escape(status["src_text"])}</span>',
         )
+        build = "open" if open_mode else "full"
+        markup = markup.replace('<main class="wrap cockpit" id="main">',
+                                f'<main class="wrap cockpit" id="main" data-build="{build}">')
+        markup = markup.replace('<div class="meta" id="mast-meta"></div>',
+                                f'<div class="meta" id="mast-meta">{html_escape(status["mast"])}</div>')
         markup = markup.replace(
             '<div id="srcDetail" style="margin-top:10px">Source: SEC EDGAR · public API verification pending</div>',
             f'<div id="srcDetail" style="margin-top:10px">{html_escape(status["src_detail"])}</div>',
