@@ -516,6 +516,34 @@ filers with the other comparable filers or the full panel. `issuers` intersects
 current share positions with the verified 90-day Confluence snapshot for the
 same input fingerprint. These views reuse the published Watch data.
 
+For holdings, `summary` and `sectors.groups` report equally weighted means
+and medians of the **unrounded** gaps in percentage points. For each symbol,
+subtract the benchmark net rate from the selection net rate. Use the absolute
+value of each gap for the magnitude view. `base=others` excludes the selection
+and `base=global` includes it. Only the detail rows respond to `view`, `q`,
+`page` and `sector` (SIC divisions A through J, `funds` or `unknown`). The
+HTML controls `measure=signed` and `display=json` change the presentation.
+The API always returns both measures. 13F positions describe quarter ends
+and are reported with a delay.
+
+The optional classification joins the [SEC company and fund directories](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+at observation time to [SEC submission metadata](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets).
+The latest filing quarter with a single SIC code is used within the four
+quarters ending on the panel date. Conflicts in that latest quarter remain
+unclassified. Directory symbols can change over time. Fund shares are a
+separate instrument group with no inferred industry exposure. All symbols
+remain in the summary even if the sector file is missing, invalid or for
+another quarter. In this case `sectors` is null and explicit sector queries
+return HTTP 503.
+
+For first load or retry on Zen, run `sudo /opt/13flow/deploy/refresh-sectors.sh`
+after the code release. It reads the published panel quarter, checks the
+shared SEC lock, reuses a valid quarterly snapshot or makes six bounded
+metadata requests, then checks the result over HTTPS. The daily job also
+attempts this step independently of the success of the optional owner feed.
+The sector worker publishes only its own validated file by atomic replacement.
+It never downloads 13Fs, rebuilds Watch or writes to the holdings database.
+
 `people` lists distinct Form 4 and 4/A filings in a rolling 365-day window.
 The register separates personal CIKs from institutional CIKs. Only confirmed
 reporting owners present in the filing XML qualify. Joint documents count once,

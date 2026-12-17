@@ -840,6 +840,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
 
     def public_openapi_doc() -> dict:
+        from .trump_sectors import DIVISIONS
+
         return {
             "openapi": "3.1.0",
             "info": {
@@ -895,7 +897,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                         "responses": {"200": {"description": "Fund list"}}}},
                 "/api/trump": {"get": {
                     "summary": "13F comparisons, held companies and reporting-owner Form 4 disclosures",
-                    "description": "Holdings compares net movements as a percentage of comparable filers (base, view). Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents.",
+                    "description": "Holdings compares net movements as a percentage of comparable filers. The summary and SIC groups cover all symbols for the chosen base, independent of detail filters. Absolute and signed means and medians are equally weighted by symbol in percentage points. Sectors are null if unavailable. Fund shares and unmatched symbols are separate from industries. Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents.",
                     "parameters": [
                         {"name": "level", "in": "query", "schema": {"type": "string", "enum": ["holdings", "issuers", "people"], "default": "holdings"}},
                         {"name": "fund", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
@@ -903,6 +905,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["P", "S", "A", "M", "F", "G", "C", "D", "J"]}},
                         {"name": "base", "in": "query", "schema": {"type": "string", "enum": ["others", "global"], "default": "others"}},
                         {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["all", "opposite", "higher", "lower"]}},
+                        {"name": "sector", "in": "query", "description": "Holdings only. SIC division or separate instrument group.",
+                         "schema": {"type": "string", "enum": list(DIVISIONS)}},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
                         {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}],
                     "responses": {"200": {"description": "Up to 12 securities or filings"},
@@ -7288,7 +7292,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @app.get("/fr/trump")
     @app.get("/api/trump")
     def trump_watch():
-        from .trump import compare, issuer_activity, read_panel
+        from .trump import compare, issuer_activity, read_panel, sector_chart
+        from .trump_sectors import DIVISIONS, reference
         from .trump_form4 import people_activity
         from .trump_people import OWNERS, PEOPLE
         from .trump_profiles import GROUPS, PROFILES
@@ -7302,11 +7307,18 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         person = request.args.get("person", "")
         fund = request.args.get("fund", "")
         kind = request.args.get("kind", "")
-        allowed = {"holdings": {"base", "view"}, "issuers": {"fund", "kind"},
+        sector = request.args.get("sector", "")
+        measure = request.args.get("measure", "absolute")
+        display = request.args.get("display", "table")
+        allowed = {"holdings": {"base", "view", "sector"}, "issuers": {"fund", "kind"},
                    "people": {"fund", "person", "kind"}}
+        if request.path != "/api/trump":
+            allowed["holdings"].update(("measure", "display"))
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
                 or any(len(values) != 1 for _, values in request.args.lists())
                 or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower"}
+                or ("sector" in request.args and sector not in DIVISIONS) or measure not in {"absolute", "signed"}
+                or display not in {"table", "json"}
                 or (fund and fund not in PROFILES) or (person and person not in OWNERS)
                 or (person and fund and fund not in OWNERS[person].funds)
                 or (kind and kind not in ({"P", "S"} if level == "issuers" else set("PSAMFGCDJ")))
@@ -7321,7 +7333,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 if panel and level == "issuers":
                     data = issuer_activity(panel, _cache_dir, db_path, _cached_public_payload, fund, kind, query, int(page))
                 elif panel:
-                    data = compare(panel, base, view, query, int(page))
+                    lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
+                    if sector and not lookup and request.path == "/api/trump":
+                        return jsonify(error="sector_unavailable"), 503
+                    data = compare(panel, base, view, query, int(page), reference=lookup, sector=sector)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
             return jsonify(data) if data else (jsonify(error=error), 503)
@@ -7333,6 +7348,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         body = render_template(
             "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
             query=query, view=view, base=base, path=request.path, valid_symbol=SYMBOL.fullmatch,
+            sector=sector, measure=measure, display=display, divisions=DIVISIONS,
+            chart=sector_chart(data, measure) if data and data.get("sectors") else None,
             level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
             covered_funds={c for owner in OWNERS.values() for c in owner.funds},
             sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),

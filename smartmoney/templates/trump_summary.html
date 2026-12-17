@@ -1,0 +1,118 @@
+{% set summary = data.summary %}
+{% set sectors = data.sectors %}
+{% set signed = measure == 'signed' %}
+{% macro points(value) -%}
+  {{ number(value) if signed else ('%.2f'|format(value))|replace('.', ',' if fr else '.') }}
+{%- endmacro %}
+{% set avg = 'Moyenne' if fr else 'Mean' %}
+{% set med = 'Médiane' if fr else 'Median' %}
+{% set symbols = 'titres' if fr else 'symbols' %}
+{% macro sector_line(key) %}
+  {% set row = sectors.groups[key] %}
+  {% set name = divisions[key][0 if fr else 1] %}
+  {% set origin = 50 if signed else 0 %}
+  {% set factor = (100 - origin) / chart.scale %}
+  {% set width = row[measure].mean_pp * factor %}
+  <a class="sector-line" href="{{ link(base, 'all', '', group='' if sector == key else key) }}"{% if sector == key %} aria-current="true"{% endif %}>
+    <span>{{ name }}</span>
+    <span>{{ count(row.symbols) }}<span class="sr"> {{ symbols }}</span></span>
+    <span class="sector-track" aria-hidden="true">
+      <i style="left:{{ origin + [0,width]|min }}%;width:{{ width|abs }}%"></i>
+      <b style="left:{{ origin + row[measure].median_pp * factor }}%"></b>
+    </span>
+    <span><span class="sr">{{ avg }} </span>{{ points(row[measure].mean_pp) }}</span>
+    <span><span class="sr">{{ med }} </span>{{ points(row[measure].median_pp) }}</span>
+    <span aria-hidden="true">{{ '✓' if sector == key else '›' }}</span>
+  </a>
+{% endmacro %}
+<section class="comparison gap-overview" id="gaps" aria-label="{{ 'Synthèse trimestrielle' if fr else 'Quarterly summary' }}">
+  <div class="gap-head">
+    <b>{{ quarter(data.periods[1]) }} → {{ quarter(data.periods[0]) }}</b>
+    <nav class="compare-switch" aria-label="{{ 'Référence' if fr else 'Benchmark' }}">
+      {% for k, label in [('others', 'Les autres' if fr else 'Other filers'), ('global', 'Tout 13FLOW' if fr else 'All 13FLOW')] %}
+      <a href="{{ link(k, view, query, target='gaps') }}"{% if base == k %} aria-current="true"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+  {% set n = data.selection_size %}
+  {% set m = data.benchmark_size %}
+  <p class="gap-context">
+    {% if fr %}
+    <b class="selection">{{ n }} des {{ profiles|length }} déclarants suivis</b> sont comparables sur les deux trimestres.
+    La référence regroupe <b class="benchmark">{{ ('les ' ~ m ~ ' autres déclarants') if base == 'others' else ('les ' ~ m ~ ' déclarants, sélection comprise') }}</b>.
+    <small>Les 13F décrivent des positions de fin de trimestre, publiées avec un délai pouvant atteindre 45 jours.</small>
+    {% else %}
+    <b class="selection">{{ n }} of {{ profiles|length }} tracked filers</b> are comparable across both quarters.
+    The benchmark covers <b class="benchmark">{{ ('the other ' ~ m ~ ' filers') if base == 'others' else ('all ' ~ m ~ ' filers, including the selection') }}</b>.
+    <small>13F holdings are quarter-end snapshots reported with a delay of up to 45 days.</small>
+    {% endif %}
+  </p>
+  <div class="sheet">
+    <div class="gap-summary" data-measure="{{ measure }}">
+      <div>
+        <div class="gap-head">
+          <h2>{{ 'Écarts sur' if fr else 'Gaps across' }} {{ count(summary.symbols) }} {{ symbols }}</h2>
+          <nav class="compare-switch" aria-label="{{ 'Mesure des écarts' if fr else 'Gap measure' }}">
+            {% for mode, name in [('absolute', 'Absolus' if fr else 'Absolute'), ('signed', 'Signés' if fr else 'Signed')] %}
+            <a href="{{ link(base, view, query, data.page, mode=mode, target='gaps') }}"{% if mode == measure %} aria-current="true"{% endif %}>{{ name }}</a>
+            {% endfor %}
+          </nav>
+        </div>
+        <div class="gap-values">
+          {% for label, value in [(avg, summary[measure].mean_pp), (med, summary[measure].median_pp)] %}
+          <div>{{ label }}<strong>{{ points(value) }} <small>pt{% if value|abs >= 2 %}s{% endif %}</small></strong></div>
+          {% endfor %}
+        </div>
+        {% if signed %}
+        <p>{{ 'Un écart positif indique un solde plus élevé dans la sélection. Les écarts de sens contraire se compensent dans la moyenne.' if fr else 'Positive gaps indicate a higher net balance in the selection. Opposite signs offset each other in the mean.' }}</p>
+        {% else %}
+        <p>{{ 'Pour au moins la moitié des titres, l’écart arrondi entre les deux groupes ne dépasse pas' if fr else 'For at least half the symbols, the rounded gap between the two groups is at most' }} {{ points(summary.absolute.median_pp) }} pt{% if summary.absolute.median_pp >= 2 %}s{% endif %}.</p>
+        {% endif %}
+      </div>
+      <div>
+        <h2>{{ 'Sens des mouvements' if fr else 'Direction of changes' }}</h2>
+        {% set opposite = 100 * summary.opposite / summary.symbols %}
+        {% set active = 100 * (summary.opposite + summary.same) / summary.symbols %}
+        <div class="gap-directions">
+          <a class="gap-ring" href="{{ link(base,'opposite','',group='') }}" style="--opposite:{{ opposite }}%;--active:{{ active }}%">
+            <strong>{{ ('%.1f'|format(opposite))|replace('.', ',' if fr else '.') }}%</strong>
+            {{ 'opposés' if fr else 'opposite' }}
+          </a>
+          <div>
+            <a href="{{ link(base,'opposite','',group='') }}">{{ 'Sens opposés' if fr else 'Opposite directions' }} <b>{{ count(summary.opposite) }}</b></a>
+            <div>{{ 'Même sens' if fr else 'Same direction' }} <b>{{ count(summary.same) }}</b></div>
+            <div>{{ 'Solde nul¹' if fr else 'Zero balance¹' }} <b>{{ count(summary.neutral) }}</b></div>
+          </div>
+        </div>
+        <p>¹ {{ 'Dans au moins un groupe, les hausses et les baisses s’équilibrent ou aucun fonds ne bouge.' if fr else 'In at least one group, increases and decreases balance out or no positions change.' }}</p>
+      </div>
+    </div>
+    <p class="comparison-caption gap-read">{{ 'Pour chaque titre, le solde d’un groupe est la part des fonds qui renforcent leur position moins celle des fonds qui la réduisent. L’écart entre les deux soldes s’exprime en points de pourcentage.' if fr else 'For each symbol, a group’s balance is the share of filers increasing their position minus the share reducing it. The gap between balances is measured in percentage points.' }}</p>
+    <div class="sector-chart{% if signed %} signed{% endif %}">
+      <div class="gap-head">
+        <h2>{{ 'Écarts par secteur' if fr else 'Gaps by industry' }}</h2>
+        {% if sectors %}<span class="sector-tag">{{ count(sectors.classified) }} {{ 'titres classés sur' if fr else 'symbols classified out of' }} {{ count(summary.symbols) }}</span>{% endif %}
+      </div>
+      {% if sectors %}
+      <p>{{ 'Rapprochement indicatif par symbole et code SIC' if fr else 'Indicative match by ticker and SIC code' }} <a href="#method">SEC · {{ sectors.observed[:10] }}</a>.
+        {{ count(sectors.funds) }} {{ 'parts de fonds et' if fr else 'fund shares and' }} {{ count(sectors.unknown) }} {{ 'titres non classés restent dans la synthèse.' if fr else 'unclassified symbols remain in the summary.' }}</p>
+      <div class="sector-line sector-key" aria-hidden="true">
+        <span>{{ 'Secteur' if fr else 'Industry' }}</span><span>{{ 'Titres' if fr else 'Symbols' }}</span>
+        <span><span>{{ -chart.scale if signed else 0 }}</span><span>{{ 0 if signed else chart.scale // 2 }}</span><span>{{ '+' if signed else '' }}{{ chart.scale }} pts</span></span>
+        <span>{{ avg }}</span><span>{{ med }}</span><span></span>
+      </div>
+      {% for key in chart.divisions[:4] %}{{ sector_line(key) }}{% endfor %}
+      {% if chart.divisions|length > 4 or chart.other %}
+      <details{% if sector in chart.divisions[4:] or sector in chart.other %} open{% endif %}>
+        <summary>{{ 'Tous les secteurs et autres titres' if fr else 'All industries and other symbols' }}</summary>
+        {% for key in chart.divisions[4:] %}{{ sector_line(key) }}{% endfor %}
+        {% if chart.other %}<h3>{{ 'Hors classement sectoriel' if fr else 'Outside the industry ranking' }}</h3>{% endif %}
+        {% for key in chart.other %}{{ sector_line(key) }}{% endfor %}
+      </details>
+      {% endif %}
+      {% else %}
+      <p>{{ 'Classification SEC indisponible pour ce trimestre. La synthèse couvre tous les titres.' if fr else 'SEC classification unavailable for this quarter. All symbols remain in the summary.' }}</p>
+      {% endif %}
+    </div>
+  </div>
+</section>

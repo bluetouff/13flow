@@ -929,6 +929,8 @@ fi
 for path in /trump /fr/trump; do
   out="$tmpdir/${path//\//_}.html"
   if fetch "$path" "$out" && grep -q 'data-panel="ready"' "$out" \
+      && grep -q 'class="gap-summary" data-measure="absolute"' "$out" \
+      && grep -q 'class="sector-chart"' "$out" \
       && grep -q 'class="security-moves"' "$out" \
       && [[ $(grep -c 'data-group="' "$out") == 37 ]]; then
     ok "$path comparison and 37 profiles"
@@ -943,6 +945,7 @@ if fetch "/api/trump" "$trump"; then
 import json, pathlib, sys
 panel = json.loads(pathlib.Path(sys.argv[1]).with_name('watch-panel.json').read_text())
 a, b = data['selection_size'], data['benchmark_size']
+s, sectors = data['summary'], data['sectors']
 ok = (
     data['schema'] == '13flow/trump/v1' and data['base'] == 'others'
     and data['periods'] == panel['periods'][:2] and data['observed'] == panel['observed']
@@ -950,9 +953,22 @@ ok = (
     and a == len(set(data['selection_ciks'])) and b == len(set(data['other_ciks']))
     and not set(data['selection_ciks']).intersection(data['other_ciks'])
     and data['symbols'] == sum(panel['segments']['all']) and data['rows']
+    and s['scope'] == 'all_symbols' and s['symbols'] == data['symbols']
+    and s['opposite'] == data['opposite_count'] and s['opposite'] + s['same'] + s['neutral'] == s['symbols']
+    and all(0 <= abs(s['signed'][k]) <= s['absolute'][k] <= 200 for k in ('mean_pp', 'median_pp'))
+    and (sectors is None or (
+        sectors['classified'] + sectors['funds'] + sectors['unknown'] == s['symbols']
+        and sum(g['symbols'] for g in sectors['groups'].values()) == s['symbols']
+        and all(r['sector'] in sectors['groups'] for r in data['rows'])))
     and all(r['gap_pp'] == round(100 * (r['selection']['net']*b - r['benchmark']['net']*a) / (a*b), 2)
             for r in data['rows'])
 )
+if ok and sectors is None:
+    print('13F sectors unavailable for this quarter. Summary verified independently.', file=sys.stderr)
+elif ok:
+    for language in ('_trump', '_fr_trump'):
+        html = pathlib.Path(sys.argv[1]).with_name(language + '.html').read_text()
+        ok = ok and 'class=\"sector-line\"' in html and sectors['observed'][:10] in html
 "
 else
   bad "13F comparison matches Watch" "comparison unavailable"

@@ -71,4 +71,8 @@ fi
 if ! SMARTMONEY_DB="$DB" "$VENV/bin/python" -m smartmoney.trump_form4; then
   echo "  (reporting-owner Form 4 refresh deferred; previous snapshot retained)" >&2
 fi
+# Optional reference only. A matching quarter reuses the saved index offline.
+if ! SMARTMONEY_DB="$DB" "$VENV/bin/python" -m smartmoney.trump_sectors; then
+  echo "  (sector reference deferred; holdings and Watch unchanged)" >&2
+fi
 echo "refresh complete: $DB"

@@ -133,7 +133,9 @@
     });
     const method = container.querySelector("#method");
     if (location.hash === "#method") method.open = true;
-    container.querySelector('a[href="#method"]').addEventListener("click", () => { method.open = true; });
+    container.querySelectorAll('a[href="#method"]').forEach(link => {
+      link.addEventListener("click", () => { method.open = true; });
+    });
     container.querySelectorAll(".activity-filter select").forEach(select => {
       select.addEventListener("change", () => {
         const url = new URL(location.href);

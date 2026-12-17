@@ -6,7 +6,9 @@ import json
 import math
 import re
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
+from statistics import median
 
 from .confluence_cache import cache_health, read_cache
 from .trump_profiles import PROFILES
@@ -78,26 +80,51 @@ def _counts(moves, size):
     return counts
 
 
-def compare(panel, base="others", view="all", query="", page=1):
+def _gaps(diffs, denominator):
+    """Keep integer net differences until the last conversion to percentage points."""
+    absolute = [abs(d) for d in diffs]
+    size = len(diffs)
+    return {"symbols": size,
+            "absolute": {"mean_pp": 100 * sum(absolute) / (size * denominator),
+                         "median_pp": 100 * median(absolute) / denominator},
+            "signed": {"mean_pp": 100 * sum(diffs) / (size * denominator),
+                       "median_pp": 100 * median(diffs) / denominator}}
+
+
+def compare(panel, base="others", view="all", query="", page=1, *, reference=None, sector=""):
     """Rank by absolute difference using exact integer numerators before rounding."""
+    from .api import _sec_issuer_symbol
+
     selected = set(panel["selected"])
     n = len(selected)
     m = len(panel["others"]) + (n if base == "global" else 0)
     ranked = []
-    opposed = 0
+    opposed = same = 0
+    diffs = []
+    by_sector = defaultdict(list)
+    index = reference["index"] if reference else {}
     for ticker, (moves, checked) in panel["rows"].items():
         left = _counts((row for row in moves if row[0] in selected), n)
         right = _counts((row for row in moves if base == "global" or row[0] not in selected), m)
         diff = left["net"] * m - right["net"] * n
         opposite = left["net"] * right["net"] < 0
         opposed += opposite
+        same += left["net"] * right["net"] > 0
+        # Summary describes the entire comparison, independent of detail filters.
+        diffs.append(diff)
+        record = {}
+        if reference:
+            record = index.get(_sec_issuer_symbol(ticker, index), {"sector": "unknown"})
+            by_sector[record["sector"]].append(diff)
+        if sector and record.get("sector") != sector:
+            continue
         if ((view == "opposite" and not opposite) or (view == "higher" and diff <= 0)
                 or (view == "lower" and diff >= 0) or query not in ticker):
             continue
         ranked.append((-abs(diff), ticker, {
             "ticker": ticker, "selection": left, "benchmark": right,
             "gap_pp": round(100 * diff / (n * m), 2), "opposite": opposite,
-            "splits_checked": checked,
+            "splits_checked": checked, **record,
         }))
     ranked.sort()
     pages = max(1, (len(ranked) + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -107,11 +134,32 @@ def compare(panel, base="others", view="all", query="", page=1):
         row["filings"] = [{"cik": cik, "move": move, "accession": acc}
                           for cik, move, acc in panel["rows"][ticker][0]]
         result.append(row)
+    summary = {**_gaps(diffs, n * m), "opposite": opposed, "same": same,
+               "neutral": len(diffs) - opposed - same, "scope": "all_symbols"}
+    sectors = None
+    if reference:
+        sectors = {"observed": reference["observed"], "classification": "SIC",
+                   "classified": sum(len(v) for k, v in by_sector.items() if k not in ("funds", "unknown")),
+                   "funds": len(by_sector.get("funds", ())), "unknown": len(by_sector.get("unknown", ())),
+                   "groups": {key: _gaps(values, n * m) for key, values in by_sector.items()}}
     return {"schema": "13flow/trump/v1", "periods": panel["periods"], "observed": panel["observed"],
+            "summary": summary, "sectors": sectors, "sector": sector,
             "base": base, "view": view, "selection_size": n, "benchmark_size": m,
             "selection_ciks": panel["selected"], "other_ciks": panel["others"],
             "symbols": len(panel["rows"]), "opposite_count": opposed, "matched": len(ranked),
             "page": page, "pages": pages, "rows": result}
+
+
+def sector_chart(data, measure):
+    """Order SIC divisions by amplitude and keep non-sector groups separate."""
+    groups = data["sectors"]["groups"]
+    keys = sorted((k for k in groups if k not in ("funds", "unknown")),
+                  key=lambda k: (-abs(groups[k][measure]["mean_pp"]), k))
+    maximum = max(abs(value) for group in groups.values() for value in group[measure].values())
+    step = 2 if measure == "absolute" else 1
+    scale = max(step, math.ceil(maximum / step) * step)
+    return {"divisions": keys, "other": [k for k in ("funds", "unknown") if k in groups],
+            "scale": scale}
 
 
 def issuer_activity(panel, directory, market_path, cached, fund="", kind="", query="", page=1):
