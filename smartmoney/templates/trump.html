@@ -7,8 +7,10 @@
 {% set left = 'Sélection' if fr else 'Selection' %}
 {% set others = 'Autres' if fr else 'Others' %}
 {% set right = others if base == 'others' else '13FLOW' %}
+{% set bp = 'pb' if fr else 'bp' %}
+{% set weight_view = view == 'weight' %}
 {% macro number(value) -%}
-  {{ ('%+.2f'|format(value) if value else '0.00')|replace('.', ',' if fr else '.') }}
+  {{ (('%+.6f' if value|abs < 0.005 else '%+.2f')|format(value) if value else '0.00')|replace('.', ',' if fr else '.') }}
 {%- endmacro %}
 {% macro count(value) -%}
   {{ "{:,}".format(value)|replace(',', ' ' if fr else ',') }}
@@ -19,7 +21,16 @@
 {% macro link(b, v, q, page=1, group=sector, mode=measure, target='moves', layout=display) -%}
   {{ path }}{{ params(b, v, q, page, group) }}&amp;measure={{ mode }}{% if layout == 'json' %}&amp;display=json{% endif %}#{{ target }}
 {%- endmacro %}
-{% macro rate(counts, n, label, cls) %}
+{% macro rate(counts, n, label, cls, scale) %}
+  {% if weight_view %}
+  {% set e = counts.exposure %}
+  <span class="comparison-rate {{ cls }}">
+    <span class="sr">{{ label }}</span>
+    <span class="rate-bar" aria-hidden="true"><i style="width:{{ 50*e.mean_change_bp|abs/scale if scale else 0 }}%;{{ 'left' if e.mean_change_bp >= 0 else 'right' }}:50%"></i></span>
+    <span>{{ number(e.mean_change_bp) }} {{ bp }}</span>
+    <small>{{ e.filers }} {{ 'fonds' if fr else 'filers' }}</small>
+  </span>
+  {% else %}
   {% set width = counts.net_pct|abs / 2 %}
   <span class="comparison-rate {{ cls }}">
     <span class="sr">{{ label }}</span>
@@ -27,6 +38,7 @@
     <span>{{ number(counts.net_pct) }} %</span>
     <small>{{ '%+d'|format(counts.net) if counts.net else 0 }} / {{ n }}</small>
   </span>
+  {% endif %}
 {% endmacro %}
 <div class="trump-watch">
   <header class="comparison-intro">
@@ -86,12 +98,21 @@
       {% if query %}<a href="{{ link(base, view, '') }}">{{ 'Effacer' if fr else 'Clear' }} {{ query }} ×</a>{% endif %}
     </div>
     <nav class="compare-tabs" aria-label="{{ 'Filtrer les écarts' if fr else 'Filter gaps' }}">
+      {% if data.summary.weighted_symbols %}
+      <a href="{{ link(base, 'weight', query) }}"{% if weight_view %} aria-current="true"{% endif %}>{{ 'Écarts de poids' if fr else 'Weight gaps' }}</a>
+      <a href="{{ link(base, 'divergent', query) }}"{% if view == 'divergent' %} aria-current="true"{% endif %}>Divergences{% if view == 'divergent' %} · {{ count(data.matched) }}{% endif %}</a>
+      {% endif %}
       {% for key, label in [('all', 'Tous les écarts' if fr else 'All gaps'), ('opposite', 'Sens opposés' if fr else 'Opposite directions'), ('higher', 'Écart positif' if fr else 'Positive gap'), ('lower', 'Écart négatif' if fr else 'Negative gap')] %}
         <a href="{{ link(base, key, query) }}"{% if view == key %} aria-current="true"{% endif %}>{{ label }}{% if view == key and (not sector or data.sectors) %} · {{ count(data.matched) }}{% endif %}</a>
       {% endfor %}
     </nav>
     <p class="comparison-caption">
+      {% if weight_view %}
+      {{ 'Variation moyenne du poids dans chaque groupe. Classement par écart absolu, limité aux titres détenus de part et d’autre. 100 pb = 1 point de pourcentage.' if fr else 'Mean weight change in each group. Ranked by absolute gap for securities held in both groups. 100 bp = 1 percentage point.' }}
+      {% else %}
+      {% if view == 'divergent' %}{{ 'Le solde des mouvements et la variation moyenne du poids ont des signes opposés dans au moins un groupe.' if fr else 'The net filer count and mean weight change have opposite signs in at least one group.' }}{% endif %}
       {{ 'Solde net en % des déclarants comparables. Écart en points, du plus grand au plus petit en valeur absolue.' if fr else 'Net balance as a percentage of comparable filers. Gaps ranked by absolute size in percentage points.' }}
+      {% endif %}
       {{ ('La référence inclut la sélection.' if fr else 'The benchmark includes the selection.') if base == 'global' else ('La référence exclut la sélection.' if fr else 'The benchmark excludes the selection.') }}
     </p>
     {% if display == 'json' and (not sector or data.sectors) %}
@@ -103,16 +124,43 @@
       <span class="benchmark">{{ right }} · {{ data.benchmark_size }}</span>
       <span>{{ 'Écart' if fr else 'Gap' }}</span>
     </div>
+    {% set scale = namespace(value=0) %}
+    {% if weight_view %}{% for row in data.rows %}
+      {% set scale.value = [scale.value, row.selection.exposure.mean_change_bp|abs, row.benchmark.exposure.mean_change_bp|abs]|max %}
+    {% endfor %}{% endif %}
     {% for row in data.rows %}
     <details class="security-moves" id="symbol-{{ row.ticker }}">
       <summary class="compare-line">
         <strong>{{ row.ticker }}{% if row.sector %}<small class="row-sector">{{ row.issuer_name or divisions[row.sector][0 if fr else 1] }}</small>{% endif %}</strong>
-        {{ rate(row.selection, data.selection_size, left, 'selection') }}
-        {{ rate(row.benchmark, data.benchmark_size, right, 'benchmark') }}
-        <strong>{{ number(row.gap_pp) }} <small>pt</small></strong>
+        {{ rate(row.selection, data.selection_size, left, 'selection', scale.value) }}
+        {{ rate(row.benchmark, data.benchmark_size, right, 'benchmark', scale.value) }}
+        <strong>{{ number(row.weight_gap_bp if weight_view else row.gap_pp) }} <small>{{ bp if weight_view else 'pt' }}</small></strong>
         {{ icon('chevron') }}
+        {% if row.divergent %}
+        {% set a = row.selection.exposure and row.selection.exposure.divergent %}
+        {% set b = row.benchmark.exposure and row.benchmark.exposure.divergent %}
+        <span class="ex-flag">Divergence · {{ left if a else right }}{% if a and b %} + {{ right }}{% endif %}</span>
+        {% endif %}
       </summary>
       <div class="compare-detail">
+        {% if row.selection.exposure is defined %}
+        {% for group, title, cls in [(row.selection,left,'selection'),(row.benchmark,right,'benchmark')] %}
+        {% set e = group.exposure %}
+        <div class="ex-group {{ cls }}">
+          <strong>{{ title }}{% if e %} · {{ e.filers }} {{ 'fonds' if fr else 'filers' }}{% endif %}</strong>
+          {% if e %}
+          <div>{{ 'Poids moyen' if fr else 'Mean weight' }} <b>{{ ('%.3f'|format(e.previous_mean_pct))|replace('.', ',' if fr else '.') }} % → {{ ('%.3f'|format(e.current_mean_pct))|replace('.', ',' if fr else '.') }} %</b></div>
+          <div>{{ 'Variation moyenne' if fr else 'Mean change' }} <b>{{ number(e.mean_change_bp) }} {{ bp }}</b></div>
+          <div>{{ 'Variation médiane' if fr else 'Median change' }} <b>{{ number(e.median_change_bp) }} {{ bp }}</b></div>
+          <div>{{ 'Solde des fonds' if fr else 'Net filers' }} <b>{{ '%+d'|format(group.net) if group.net else 0 }}</b></div>
+          <div>{{ 'Variation des actions' if fr else 'Change in shares' }} <b>{{ "{:+,.0f}".format(e.share_change)|replace(',', ' ' if fr else ',') }}</b></div>
+          <div>{{ ('Cours du ' if fr else 'Close on ') ~ e.price_date ~ ' · Massive' if e.price_date else ('À cours constant' if fr else 'At constant price') }}
+            <b>{{ usd(e.constant_price_usd, lang) if e.price_date else ('Indisponible' if fr else 'Unavailable') }}</b></div>
+          {% if e.divergent %}<span class="ex-flag">{{ 'Solde et poids de signes opposés' if fr else 'Count and weight diverge' }}</span>{% endif %}
+          {% else %}<p>{{ 'Aucune ligne comparable' if fr else 'No comparable position' }}</p>{% endif %}
+        </div>
+        {% endfor %}
+        {% endif %}
         <div class="compare-totals">
           {% for move, label in labels.items() %}
           <div>{{ label }}<b><span class="selection">{{ left }} {{ row.selection[move] }}</span> · <span class="benchmark">{{ right }} {{ row.benchmark[move] }}</span></b></div>
@@ -126,6 +174,9 @@
             <a href="/funds/{{ f.cik }}">{{ profiles[f.cik].name if inside else funds.get(f.cik, {}).get('label', f.cik) }}</a>
             <span>{{ labels[f.move] }}</span>
             <a href="{{ sec_url(f.cik, f.accession) }}{{ f.accession }}-index.htm" rel="noreferrer">13F ↗</a>
+            {% if f.change_bp is defined %}
+            <small><a href="{{ sec_url(f.cik, f.previous_accession) }}{{ f.previous_accession }}-index.htm" rel="noreferrer">{{ ('%.3f'|format(f.previous_pct))|replace('.', ',' if fr else '.') }} %</a> → {{ ('%.3f'|format(f.current_pct))|replace('.', ',' if fr else '.') }} % · {{ number(f.change_bp) }} {{ bp }}</small>
+            {% endif %}
           </div>
           {% else %}<p>{{ 'Aucune ligne sur les deux trimestres.' if fr else 'No position in either quarter.' }}</p>{% endfor %}
         </div>
@@ -140,7 +191,9 @@
     </details>
     {% else %}
     <p class="no-data">
-      {% if sector and not data.sectors %}
+      {% if (weight_view or view == 'divergent') and not data.summary.weighted_symbols %}
+        {{ 'Poids comparables indisponibles pour ces trimestres.' if fr else 'Comparable portfolio weights unavailable for these quarters.' }}
+      {% elif sector and not data.sectors %}
         {{ 'Filtre indisponible pour ce trimestre.' if fr else 'Sector filter unavailable for this quarter.' }}
       {% else %}
         {{ 'Aucun titre pour ces filtres.' if fr else 'No symbols match these filters.' }}
@@ -169,9 +222,13 @@
     <summary>{{ 'Calcul des écarts et périmètre des données' if fr else 'Gap calculation and coverage' }}</summary>
     {% if level == 'holdings' %}
       {% if fr %}
+      <p>Pour les poids, chaque déclarant détenant le titre à au moins une des deux dates compte une fois. Une entrée part de zéro, une sortie finit à zéro. Le poids est la part de la ligne dans la valeur du 13F déclaré. La moyenne et la médiane portent sur les variations individuelles. 100 points de base (pb) valent un point de pourcentage. Les cours et le reste du portefeuille influencent ces poids.</p>
+      <p>À cours constant, la variation nette des actions est valorisée au cours de clôture non ajusté de fin de trimestre fourni par Massive, après contrôle des divisions. Cette estimation ne donne ni les prix d’exécution ni les flux de trésorerie.</p>
       <p>La moyenne et la médiane donnent le même poids à chaque titre. La vue absolue mesure la taille des écarts. La vue signée conserve leur sens. Seule la référence modifie la synthèse. Les filtres s’appliquent au détail.</p>
       <p>Chaque symbole est rapproché du répertoire SEC, en tenant compte des séparateurs des classes d’actions. On retient le code SIC unique du trimestre de dépôt le plus récent parmi les quatre trimestres terminés à la date du panel. Les correspondances ambiguës restent non classées. Un symbole a pu changer depuis la clôture. Les parts de fonds sont séparées sans déduire le secteur de leurs placements.</p>
       {% else %}
+      <p>Each filer holding a security at either date counts once. An entry starts at zero and an exit ends at zero. Weight is the share of total reported 13F value. Mean and median changes use individual differences. 100 basis points (bp) equal one percentage point. Prices and the rest of the portfolio affect weights.</p>
+      <p>Constant-price estimates multiply net share changes by the unadjusted quarter-end close from Massive after split checks. Actual execution prices and cash flows are unknown.</p>
       <p>Each symbol has equal weight in the mean and median. Absolute gaps measure size. Signed gaps retain direction. Only the benchmark changes the summary. Filters apply to the detail rows.</p>
       <p>Symbols are matched to SEC directories, allowing for share class separators. We use a unique SIC code from the latest filing quarter with a code in the four quarters ending on the panel date. Ambiguous matches remain unclassified. Symbols may have changed since quarter-end. Fund shares are shown separately without assigning an industry to their investments.</p>
       {% endif %}

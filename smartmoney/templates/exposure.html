@@ -1,0 +1,40 @@
+{% macro signed(value) -%}
+  {{ ('%+.6f' if value|abs < 0.005 else '%+.2f')|format(value) if value else '0.00' }}
+{%- endmacro %}
+{% set e = exposure %}
+{% if e %}
+<section class="sheet exposure" aria-label="Portfolio weights" id="exposure">
+  <div class="ex-head">
+    <div><div class="eyebrow">13F · {{ e.periods[1] }} → {{ e.periods[0] }}</div>
+      <h2>Portfolio weight of {{ ticker }}</h2></div>
+    {% if e.divergent %}<strong class="ex-flag">Count and weight diverge</strong>{% endif %}
+  </div>
+  <div class="ex-grid">
+    <div>Net filers<b>{{ '%+d'|format(e.net) if e.net else 0 }}</b><small>{{ e.adding }} increasing · {{ e.reducing }} reducing</small></div>
+    <div>Mean change<b>{{ signed(e.mean_change_bp) }} bp</b><small>Mean weight {{ '%.3f'|format(e.previous_mean_pct) }}% → {{ '%.3f'|format(e.current_mean_pct) }}%</small></div>
+    <div>Median change<b>{{ signed(e.median_change_bp) }} bp</b><small>{{ e.filers }} comparable filers with a position in either quarter</small></div>
+    <div>Net change in shares<b>{{ "{:+,.0f}".format(e.share_change) if e.share_change else 0 }}</b>
+      <small>{% if e.price_date %}{{ usd(e.constant_price_usd) }} at the {{ e.price_date }} close · Massive{% else %}Constant-price estimate unavailable{% endif %}</small></div>
+  </div>
+  <p class="ex-note">{% if e.divergent %}<strong>{{ 'More filers increased than reduced, yet mean weight fell.' if e.net > 0 else 'More filers reduced than increased, yet mean weight rose.' }}</strong> {% endif %}
+    Each filer counts once. An entry starts at zero and an exit ends at zero. 100 bp = 1 percentage point.
+    Prices and changes elsewhere in a portfolio can affect weights. Filers report quarter-end holdings with a delay.
+    {% if not e.splits_checked %}Share counts are unadjusted. Splits unverified.{% endif %}</p>
+  <details>
+    <summary>Weight changes by filer · {{ e.filers }}</summary>
+    {% set scale = e.filings[0].change_bp|abs %}
+    {% for f in e.filings %}
+      <div class="ex-line">
+        <a href="/funds/{{ f.cik }}">{{ f.label }}</a>
+        <span><a href="{{ sec_url(f.cik, f.previous_accession) }}{{ f.previous_accession }}-index.htm" rel="noreferrer">{{ '%.3f'|format(f.previous_pct) }}%</a>
+        → <a href="{{ sec_url(f.cik, f.accession) }}{{ f.accession }}-index.htm" rel="noreferrer">{{ '%.3f'|format(f.current_pct) }}%</a></span>
+        <span class="rate-bar" aria-hidden="true"><i style="width:{{ (50*f.change_bp|abs/scale) if scale else 0 }}%;{{ 'left' if f.change_bp >= 0 else 'right' }}:50%"></i></span>
+        <b>{{ signed(f.change_bp) }} bp</b>
+      </div>
+    {% endfor %}
+  </details>
+  <div class="ex-links"><a href="/trump?q={{ ticker|urlencode }}#moves">Compare with the Trump selection ↗</a><a href="/api/exposure?ticker={{ ticker|urlencode }}">JSON ↗</a></div>
+</section>
+{% else %}
+<p class="ex-note">Portfolio weight changes unavailable for this comparison.</p>
+{% endif %}

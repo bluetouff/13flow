@@ -11,6 +11,8 @@ from pathlib import Path
 from statistics import median
 
 from .confluence_cache import cache_health, read_cache
+from .exposure import filing_values, read_pairs, summarize
+from .exposure_prices import reference as price_reference
 from .trump_profiles import PROFILES
 from .watch_api import _reading
 from .watch_metrics import ACCESSION, INDEX_SYMBOL, quarters
@@ -24,8 +26,6 @@ def _snapshot(db, meta):
     periods = meta["periods"]
     funds = set(meta["funds"])
     selected = funds.intersection(PROFILES)
-    if not selected or not funds - selected:
-        return None
     if (sorted(funds) != meta["funds"] or periods != quarters(periods[0])
             or hashlib.sha256(encode(meta["funds"]).encode()).hexdigest()[:16] != meta["cohort"]
             or not all(re.fullmatch(r"[0-9]{10}", cik) for cik in funds)
@@ -33,6 +33,7 @@ def _snapshot(db, meta):
         raise ValueError("Invalid panel")
 
     rows = {}
+    names = {}
     for digest in meta["pages"]:
         page = db.execute("SELECT payload FROM pages WHERE digest=?", (digest,)).fetchone()
         if (not page or len(page[0]) > PAGE_BYTES
@@ -50,6 +51,7 @@ def _snapshot(db, meta):
                         or not ACCESSION.fullmatch(accession)):
                     raise ValueError("Inconsistent panel manager")
                 seen.add(cik)
+                names[cik] = manager.get("name") or cik
                 moves.append((cik, move, accession))
             if not moves or any(sum(m == k for _, m, _ in moves) != data[k] for k in MOVES):
                 raise ValueError("Inconsistent movement totals")
@@ -57,16 +59,24 @@ def _snapshot(db, meta):
     if not rows or len(rows) != sum(meta["segments"]["all"]):
         raise ValueError("Incomplete panel")
     return {"input_sha256": meta["input_sha256"], "periods": periods[:2], "observed": meta["observed"], "selected": sorted(selected),
-            "others": sorted(funds - selected), "rows": rows}
+            "others": sorted(funds - selected), "rows": rows, "names": names, "weights": read_pairs(db, meta, rows)}
 
 
-def read_panel(directory, market_path, cached):
+def read_panel(directory, market_path, cached, *, require_groups=True):
     # Revalidate age, journal and current input digest even on cache hits.
     def project(db, meta):
         return cached("trump", lambda: _snapshot(db, meta), version=encode(meta))
 
     try:
-        return _reading(Path(directory), market_path, None, project=project)
+        panel = _reading(Path(directory), market_path, None, project=project)
+        if panel and require_groups and not (panel["selected"] and panel["others"]):
+            return None
+        if panel:
+            prices, excluded = price_reference(directory, panel["periods"][0], cached)
+            pairs = panel["weights"]
+            if excluded:
+                pairs = {t: v for t, v in pairs.items() if t not in excluded}
+            return {**panel, "weights": pairs, "prices": prices}
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
         return None
 
@@ -100,6 +110,8 @@ def compare(panel, base="others", view="all", query="", page=1, *, reference=Non
     m = len(panel["others"]) + (n if base == "global" else 0)
     ranked = []
     opposed = same = 0
+    weighted = divergences = 0
+    pairs = panel.get("weights", {})
     diffs = []
     by_sector = defaultdict(list)
     index = reference["index"] if reference else {}
@@ -116,15 +128,31 @@ def compare(panel, base="others", view="all", query="", page=1, *, reference=Non
         if reference:
             record = index.get(_sec_issuer_symbol(ticker, index), {"sector": "unknown"})
             by_sector[record["sector"]].append(diff)
+        lines = pairs.get(ticker)
+        gap = None
+        divergent = None
+        if lines:
+            divergent = False
+            close = panel.get("prices", {}).get(ticker)
+            for group, subset in ((left, [v for c, v in lines.items() if c in selected]),
+                                  (right, [v for c, v in lines.items() if base == "global" or c not in selected])):
+                group["exposure"] = summarize(subset, group["net"], close)
+                divergent |= bool(group["exposure"] and group["exposure"]["divergent"])
+            if left["exposure"] and right["exposure"]:
+                gap = round(left["exposure"]["mean_change_bp"] - right["exposure"]["mean_change_bp"], 6)
+            weighted += 1
+            divergences += divergent
         if sector and record.get("sector") != sector:
             continue
         if ((view == "opposite" and not opposite) or (view == "higher" and diff <= 0)
-                or (view == "lower" and diff >= 0) or query not in ticker):
+                or (view == "lower" and diff >= 0) or (view == "divergent" and not divergent)
+                or (view == "weight" and gap is None) or query not in ticker):
             continue
-        ranked.append((-abs(diff), ticker, {
+        ranked.append((-abs(gap if view == "weight" else diff), ticker, {
             "ticker": ticker, "selection": left, "benchmark": right,
+            "weight_gap_bp": gap, "divergent": divergent,
             "gap_pp": round(100 * diff / (n * m), 2), "opposite": opposite,
-            "splits_checked": checked, **record,
+            "splits_checked": checked or ticker in panel.get("prices", {}), **record,
         }))
     ranked.sort()
     pages = max(1, (len(ranked) + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -133,8 +161,12 @@ def compare(panel, base="others", view="all", query="", page=1, *, reference=Non
     for _, ticker, row in ranked[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]:
         row["filings"] = [{"cik": cik, "move": move, "accession": acc}
                           for cik, move, acc in panel["rows"][ticker][0]]
+        if ticker in pairs:
+            for filing in row["filings"]:
+                filing.update(filing_values(pairs[ticker][filing["cik"]]))
         result.append(row)
     summary = {**_gaps(diffs, n * m), "opposite": opposed, "same": same,
+               "weighted_symbols": weighted, "divergent_symbols": divergences if weighted else None,
                "neutral": len(diffs) - opposed - same, "scope": "all_symbols"}
     sectors = None
     if reference:

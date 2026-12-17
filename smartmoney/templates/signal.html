@@ -20,6 +20,7 @@
   {{ metric("Insider purchases", usd(insiders.buy_value_usd|default(none)), "Form 4 · 90 days") }}
 </div>
 <p class="lede">{{ signal.rationale or "Rationale unavailable." }}</p>
+{% include 'exposure.html' %}
 <div class="split">
   <section class="panel">
     <h2>Institutional activity</h2>

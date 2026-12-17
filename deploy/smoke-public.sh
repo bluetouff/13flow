@@ -930,6 +930,7 @@ for path in /trump /fr/trump; do
   out="$tmpdir/${path//\//_}.html"
   if fetch "$path" "$out" && grep -q 'data-panel="ready"' "$out" \
       && grep -q 'class="gap-summary" data-measure="absolute"' "$out" \
+      && grep -q 'class="ex-brief"' "$out" \
       && grep -q 'class="sector-chart"' "$out" \
       && grep -q 'class="security-moves"' "$out" \
       && [[ $(grep -c 'data-group="' "$out") == 37 ]]; then
@@ -972,6 +973,29 @@ elif ok:
 "
 else
   bad "13F comparison matches Watch" "comparison unavailable"
+fi
+
+if fetch "/api/trump?view=weight" "$tmpdir/weights.json"; then
+  json_check "13F exposure matches paired filings" "$tmpdir/weights.json" "
+import json, math, pathlib, statistics, sys
+panel = json.loads(pathlib.Path(sys.argv[1]).with_name('watch-panel.json').read_text())
+ok = (data['view'] == 'weight' and data['base'] == 'others' and bool(data['rows'])
+      and data['periods'] == panel['periods'][:2] and data['observed'] == panel['observed'])
+for row in data['rows']:
+    for group, ciks in [('selection', data['selection_ciks']), ('benchmark', data['other_ciks'])]:
+        filings = [f for f in row['filings'] if f['cik'] in ciks]
+        changes = [(f['current_pct'] - f['previous_pct']) * 100 for f in filings]
+        e = row[group]['exposure']
+        ok = (ok and e['filers'] == len(changes) > 0
+              and math.isclose(e['mean_change_bp'], statistics.mean(changes), abs_tol=1e-6)
+              and math.isclose(e['median_change_bp'], statistics.median(changes), abs_tol=1e-6)
+              and e['divergent'] == (row[group]['net'] * e['mean_change_bp'] < 0)
+              and (e['price_date'] is None) == (e['constant_price_usd'] is None))
+    gap = row['selection']['exposure']['mean_change_bp'] - row['benchmark']['exposure']['mean_change_bp']
+    ok = ok and math.isclose(row['weight_gap_bp'], gap, abs_tol=1e-6)
+"
+else
+  bad "13F exposure matches paired filings" "weight comparison unavailable"
 fi
 
 for level in issuers people; do

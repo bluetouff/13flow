@@ -1033,6 +1033,7 @@ def main() -> None:
     ap.add_argument("--watch-reference", type=int, metavar="N",
                     help="import dated Massive reference data for up to N pending symbols (1 to 100)")
     ap.add_argument("--watch-panel", action="store_true", help="rebuild the public Watch projection offline")
+    ap.add_argument("--exposure-prices", action="store_true", help="import quarterly Massive closes and splits for 13F exposure")
     ap.add_argument("--confluence", action="store_true",
                     help="precompute the Confluence screen (13F x live Form 4) into cache JSON")
     ap.add_argument("--confluence-windows", default="30,90,180",
@@ -1123,6 +1124,19 @@ def main() -> None:
     ap.add_argument("--validation-include-non-priceable", action="store_true",
                     help="include non-priceable/common-equity suspect tickers with flags")
     args = ap.parse_args()
+
+    if args.exposure_prices:
+        from pathlib import Path
+        from smartmoney.confluence_cache import current_inputs
+        from smartmoney.exposure_prices import collect
+        if not os.environ.get("MASSIVE_API_KEY"):
+            ap.error("MASSIVE_API_KEY is required for the optional import")
+        try:
+            period, _ = current_inputs(args.db)
+            print(collect(os.environ.get("SMARTMONEY_CACHE_DIR") or Path(args.db).resolve().parent, period))
+        except Exception as exc:
+            raise SystemExit(f"Price import stopped ({type(exc).__name__}). Previous reference retained.") from None
+        return
 
     if args.watch_reference is not None:
         from pathlib import Path

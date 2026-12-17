@@ -896,6 +896,15 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                   "responses": {"200": {"description": "Trust artifact"}}}},
                 "/api/funds": {"get": {"summary": "List tracked funds with AUM series",
                                         "responses": {"200": {"description": "Fund list"}}}},
+                "/api/exposure": {"get": {
+                    "summary": "Quarterly portfolio weights and share changes for one security",
+                    "description": "One vote per comparable filer holding the security in either quarter. Weights in percent, changes in basis points. Constant-price USD uses the dated unadjusted Massive close after split checks, otherwise null. No transaction date or execution price is inferred.",
+                    "parameters": [{"name": "ticker", "in": "query", "required": True,
+                                    "schema": {"type": "string", "maxLength": 12}}],
+                    "responses": {"200": {"description": "13flow/exposure/v1 including paired 13F filings"},
+                                  "400": {"description": "Invalid ticker"},
+                                  "404": {"description": "No comparable security"},
+                                  "503": {"description": "No verified weight panel"}}}},
                 "/api/trump": {"get": {
                     "summary": "13F comparisons, held companies and reporting-owner Form 4 disclosures",
                     "description": "Holdings compares net movements as a percentage of comparable filers. The summary and SIC groups cover all symbols for the chosen base, independent of detail filters. Absolute and signed means and medians are equally weighted by symbol in percentage points. Sectors are null if unavailable. Fund shares and unmatched symbols are separate from industries. Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents.",
@@ -905,7 +914,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         {"name": "person", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
                         {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["P", "S", "A", "M", "F", "G", "C", "D", "J"]}},
                         {"name": "base", "in": "query", "schema": {"type": "string", "enum": ["others", "global"], "default": "others"}},
-                        {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["all", "opposite", "higher", "lower"]}},
+                        {"name": "view", "in": "query", "description": "weight ranks by absolute mean weight-change gap in basis points. divergent filters opposite signs of net filer count and mean weight change within either group.",
+                         "schema": {"type": "string", "enum": ["all", "opposite", "higher", "lower", "weight", "divergent"]}},
                         {"name": "sector", "in": "query", "description": "Holdings only. SIC division or separate instrument group.",
                          "schema": {"type": "string", "enum": list(DIVISIONS)}},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
@@ -7289,6 +7299,28 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return []
         return []
 
+    def _exposure(ticker):
+        from .exposure import security
+        from .trump import read_panel
+        if demo_mode or _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
+            return None
+        panel = read_panel(_cache_dir, db_path, _cached_public_payload, require_groups=False)
+        if not panel or not panel["weights"]:
+            return None
+        return security(panel, ticker) or {}
+
+    @app.get("/api/exposure")
+    def exposure():
+        from .watch_metrics import INDEX_SYMBOL
+        ticker = request.args.get("ticker", "")
+        if (set(request.args) != {"ticker"} or len(request.args.getlist("ticker")) != 1
+                or not ticker.isascii() or not INDEX_SYMBOL.fullmatch(ticker.upper())):
+            return jsonify(error="invalid_ticker"), 400
+        data = _exposure(ticker.upper())
+        if data is None:
+            return jsonify(error="exposure_unavailable"), 503
+        return jsonify(data) if data else (jsonify(error="not_comparable"), 404)
+
     @app.get("/trump")
     @app.get("/fr/trump")
     @app.get("/api/trump")
@@ -7317,7 +7349,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             allowed["holdings"].update(("measure", "display"))
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
                 or any(len(values) != 1 for _, values in request.args.lists())
-                or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower"}
+                or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower", "weight", "divergent"}
                 or ("sector" in request.args and sector not in DIVISIONS) or measure not in {"absolute", "signed"}
                 or display not in {"table", "json"}
                 or (fund and fund not in PROFILES) or (person and person not in OWNERS)
@@ -7337,6 +7369,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
                     if sector and not lookup and request.path == "/api/trump":
                         return jsonify(error="sector_unavailable"), 503
+                    if view in {"weight", "divergent"} and not panel["weights"] and request.path == "/api/trump":
+                        return jsonify(error="exposure_unavailable"), 503
                     data = compare(panel, base, view, query, int(page), reference=lookup, sector=sector)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
@@ -7453,6 +7487,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @app.get("/stocks/<ticker>")
     def static_stock_detail(ticker):
         payload = _stock_payload(ticker)
+        exposure_html = render_template("exposure.html", exposure=_exposure(payload["ticker"]),
+                                        ticker=payload["ticker"], usd=_fmt_usd_html, sec_url=sec_accession_url)
         score = payload.get("score") or {}
         confidence = payload.get("confidence") or {}
         summary = payload.get("movement_summary") or {}
@@ -7507,7 +7543,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f"<span class=\"pill\">conviction funds={html_escape(str(summary.get('conviction_funds') or 0))}</span>"
             f"<span class=\"pill\">avg weight={float(summary.get('avg_weight_pct') or 0):.2f}%</span></p></section>"
             f"<section class=\"panel\"><h2>Data Confidence</h2><ul>{reasons}</ul><p>{quality_pills}</p></section></div>"
-            f"<h2>Quarter Moves</h2>"
+            f"{exposure_html}<h2>Quarter Moves</h2>"
             f"<div class=\"table-shell\" tabindex=\"0\"><table><thead><tr><th>Fund</th><th>Move</th><th>Previous value</th><th>Current value</th><th>Weight</th><th>Source</th></tr></thead><tbody>{movement_rows}</tbody></table></div>"
             f"<h2>Latest Holders</h2>"
             f"<div class=\"table-shell\" tabindex=\"0\"><table><thead><tr><th>Fund</th><th>Weight</th><th>Value</th><th>SEC filing</th></tr></thead><tbody>{holder_rows}</tbody></table></div>"
@@ -7529,7 +7565,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         signals = _page_signals(t)
         if not signals:
             abort(404)
-        body = render_template("signal.html", ticker=t, signal=signals[0], usd=_fmt_usd_html)
+        body = render_template("signal.html", ticker=t, signal=signals[0], usd=_fmt_usd_html,
+                               exposure=_exposure(t), sec_url=sec_accession_url)
         return _html_response(f"{t} signal", body)
 
     def app_methodology_payload() -> dict:

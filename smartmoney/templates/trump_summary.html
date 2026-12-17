@@ -88,6 +88,15 @@
       </div>
     </div>
     <p class="comparison-caption gap-read">{{ 'Pour chaque titre, le solde d’un groupe est la part des fonds qui renforcent leur position moins celle des fonds qui la réduisent. L’écart entre les deux soldes s’exprime en points de pourcentage.' if fr else 'For each symbol, a group’s balance is the share of filers increasing their position minus the share reducing it. The gap between balances is measured in percentage points.' }}</p>
+    {% if summary.weighted_symbols %}
+    <div class="ex-brief">
+      <a href="{{ link(base, 'divergent', '', group='') }}"><b>{{ count(summary.divergent_symbols) }}</b>
+        {{ 'titres en divergence' if fr else 'symbols with a divergence' }} ↗</a>
+      <p>{% if fr %}Sur {{ count(summary.weighted_symbols) }} titres analysés, on repère ceux qui perdent du poids en moyenne alors que davantage de fonds renforcent leur position, ou l’inverse. Les cours influencent aussi les poids.
+      {% else %}Of {{ count(summary.weighted_symbols) }} symbols analyzed, we flag those where more filers increase than reduce their positions while mean weight falls, or vice versa. Prices also affect weights.{% endif %}</p>
+      <a href="{{ link(base, 'weight', '', group='') }}">{{ 'Comparer les poids' if fr else 'Compare weights' }} →</a>
+    </div>
+    {% else %}<p class="comparison-caption">{{ 'Poids comparables indisponibles.' if fr else 'Comparable portfolio weights unavailable.' }}</p>{% endif %}
     <div class="sector-chart{% if signed %} signed{% endif %}">
       <div class="gap-head">
         <h2>{{ 'Écarts par secteur' if fr else 'Gaps by industry' }}</h2>

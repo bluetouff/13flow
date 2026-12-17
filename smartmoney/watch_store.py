@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS pages (digest TEXT PRIMARY KEY, payload TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS portfolios (accession TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS current (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS weight_pairs (
+    id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL, payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS observations (
     seq INTEGER PRIMARY KEY, ticker TEXT NOT NULL, observed TEXT NOT NULL,
     reasons TEXT NOT NULL, payload TEXT NOT NULL
@@ -297,7 +300,8 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
                 facts = load_reference(reference, meta["periods"])
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 logging.getLogger(__name__).warning("Watch reference unavailable, using unverified share counts")
-        rows, segments = calculate(panel, meta["periods"], facts)
+        pairs = {}
+        rows, segments = calculate(panel, meta["periods"], facts, weights=pairs)
         if not rows:
             raise ValueError("No comparable symbols")
         old_rows = dict(db.execute("SELECT ticker,payload FROM current"))
@@ -333,6 +337,10 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
             else:
                 db.execute("DELETE FROM current WHERE ticker=?", (ticker,))
         meta.update(observed=observed, cohort=cohort, segments=segments, pages=_publish(db, rows))
+        # Bind the optional UI projection to this exact panel, outside the public manifest.
+        payload = encode(pairs)
+        digest = hashlib.sha256((encode(meta) + payload).encode()).hexdigest()
+        db.execute("INSERT OR REPLACE INTO weight_pairs VALUES (1,?,?)", (digest, payload))
         db.execute("INSERT OR REPLACE INTO meta VALUES (1,?)", (encode(meta),))
     return {"symbols": len(rows), "loaded": loaded, "head": meta["head"]}
 

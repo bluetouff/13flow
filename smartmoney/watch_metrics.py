@@ -70,7 +70,7 @@ def _suspect_split(previous, current):
     return (ratio >= 1.45 or ratio <= .69) and .8 <= scale <= 1.2
 
 
-def _summarize(panel, cusip, periods, splits):
+def _summarize(panel, cusip, periods, splits, weights=None):
     # Use the same managers at both ends. Never bridge a missing quarter.
     paths = {}
     for cik, filings in panel.items():
@@ -114,6 +114,11 @@ def _summarize(panel, cusip, periods, splits):
                 break
             tenure += 1
         filing = panel[cik][periods[0]]
+        if weights is not None:
+            # Private companion data only. Never change Watch pages or revision history.
+            weights[cik] = [prev[3] if prev else 0, now[3] if now else 0,
+                            prev[1] if prev else 0, now[1] if now else 0,
+                            panel[cik][periods[1]]["accession"]]
         managers.append({"cik": cik, "name": filing["name"], "move": move,
                          "shares": now[1] if now else 0, "streak": streak, "held": tenure,
                          "filed": filing["filed"], "accession": filing["accession"],
@@ -127,7 +132,7 @@ def _summarize(panel, cusip, periods, splits):
                                for n in (2, 3, 4)]}
 
 
-def calculate(panel, periods, reference=None):
+def calculate(panel, periods, reference=None, *, weights=None):
     """Match one security to one symbol. Unresolved old symbols never create entries."""
     symbols, identifiers = defaultdict(set), defaultdict(set)
     invalid = set()
@@ -149,10 +154,13 @@ def calculate(panel, periods, reference=None):
         if cusip in invalid or len(symbols[cusip]) != 1:
             continue
         ref = (reference or {}).get(ticker, {})
-        row = _summarize(panel, cusip, periods, ref.get("splits"))
+        detail = {} if weights is not None else None
+        row = _summarize(panel, cusip, periods, ref.get("splits"), detail)
         if not row:
             continue
         row["splitsChecked"] = "splits" in ref
+        if weights is not None:
+            weights[ticker] = detail
         rows[ticker] = row
         net = row["entries"] + row["adds"] - row["trims"] - row["exits"]
         keys = ["all"]

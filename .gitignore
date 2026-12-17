@@ -49,6 +49,7 @@ secrets*
 
 node_modules/
 watch-reference.json
+exposure-prices.json
 watch-reference.lock
 
 .DS_Store

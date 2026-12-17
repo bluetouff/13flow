@@ -119,7 +119,27 @@ const signalView = (() => {
     svg.append(...circles.slice().reverse());
   }
 
-  function signalDetails(signal) {
+  async function showExposure(parent, ticker, period) {
+    const note = element("p", null, "Checking comparable 13F weights…");
+    parent.append(note);
+    try {
+      const response = await fetch("/api/exposure?ticker="+encodeURIComponent(ticker),
+        {cache:"no-store", credentials:"same-origin", signal:AbortSignal.timeout(8000)});
+      if (!response.ok) throw new Error();
+      const e = await response.json();
+      if (e.schema!=="13flow/exposure/v1" || e.ticker!==ticker || !period || e.periods?.[0]!==period ||
+          ![e.filers,e.net,e.mean_change_bp,e.median_change_bp,e.share_change].every(Number.isFinite)) throw new Error();
+      const bp = n => (n>0?"+":"")+n.toFixed(n && Math.abs(n)<0.005 ? 6 : 2)+" bp";
+      note.textContent = e.filers+" comparable filers · net "+(e.net>0?"+":"")+e.net+
+        " · mean weight change "+bp(e.mean_change_bp)+" · median "+bp(e.median_change_bp)+
+        " · "+number(e.share_change)+" net shares"+(e.splits_checked?"":" (splits unverified)")+".";
+      if (e.divergent) note.append(" ",element("strong","ex-flag","Count and weight diverge"));
+    } catch {
+      note.textContent = "Comparable 13F weight changes unavailable.";
+    }
+  }
+
+  function signalDetails(signal, period) {
     const {institutional:inst, insider:ins, breakdown:bd} = signal;
     const body = element("div","sig-details");
     body.append(element("p","reason",signal.rationale));
@@ -127,6 +147,7 @@ const signalView = (() => {
     const funds = element("div");
     funds.append(element("h4",null,"13F · Fund activity"));
     funds.append(element("p",null,number(inst.funds_accumulating)+" adding · "+number(inst.funds_trimming)+" trimming"));
+    if (LIVE && !DEMO_MODE && period) showExposure(funds, signal.ticker, period);
     const tags = element("div","fund-tags");
     for (const fund of inst.fund_labels || []) tags.append(element("span",null,fund));
     funds.append(tags);
@@ -165,7 +186,7 @@ const signalView = (() => {
     return body;
   }
 
-  function signalRow({signal:s,rank}) {
+  function signalRow({signal:s,rank,period}) {
     const item = element("details","sig");
     const row = element("summary","sig-grid");
     row.setAttribute("aria-label",[
@@ -187,7 +208,7 @@ const signalView = (() => {
       element("span","purchases",usd(s.insider.buy_value_usd)),mark,element("span","caret"));
     item.append(row);
     item.ontoggle = () => {
-      if (item.open && item.childElementCount===1) item.append(signalDetails(s));
+      if (item.open && item.childElementCount===1) item.append(signalDetails(s,period));
     };
     return item;
   }
@@ -197,7 +218,8 @@ const signalView = (() => {
     const field = $("#cfl-filter"), order = $(".order"), more = $("#cfl-more");
     const table = $("#cfl-signals"), mix = $("#cfl-mix"), clear = $("#clear-cluster");
     const title = $("#cfl-title"), plot = $("#cfl-quad");
-    const all = data.signals.map((signal, rank)=>({signal,rank}));
+    const period = data.metadata?.universe_coverage?.report_date;
+    const all = data.signals.map((signal, rank)=>({signal,rank,period}));
     const clusters = mapClusters(all);
     const sorts = {
       score:s=>s.score, funds:s=>s.institutional.funds_accumulating,

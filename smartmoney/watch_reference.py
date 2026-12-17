@@ -54,7 +54,7 @@ def _validate(doc, periods):
     return result
 
 
-def _get(path, params, key):
+def _get(path, params, key, *, max_bytes=2_000_000):
     # Fixed origin only. Never follow provider pagination or log error bodies.
     with requests.get("https://api.massive.com" + path, params=params,
                       headers={"Authorization": "Bearer " + key}, timeout=15,
@@ -66,7 +66,7 @@ def _get(path, params, key):
         body = bytearray()
         for chunk in response.iter_content(64_000):
             body.extend(chunk)
-            if len(body) > 2_000_000:
+            if len(body) > max_bytes:
                 raise ValueError("Massive response exceeds size limit")
         payload = json.loads(body)
         if payload.get("status") != "OK":

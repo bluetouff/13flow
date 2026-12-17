@@ -632,6 +632,31 @@ blocks comparisons across split dates. Without it, shares remain unadjusted and 
 A share ratio at least 1.45 or at most 0.69 with reported value within 20% of the previous
 quarter also blocks the comparison. This heuristic cannot detect every corporate action.
 
+### Portfolio weight changes
+
+The offline `--watch-panel` step also saves paired positions alongside the panel.
+It reuses the stored filings and leaves Watch pages, scores and the journal unchanged.
+`/api/exposure?ticker=NFLX` reports the latest two comparable quarters and filing links.
+The stock, signal and Confluence views show the net filer count alongside changes
+in the share of each filer's disclosed 13F portfolio. One percentage point equals
+100 basis points. A change in weight can reflect valuation or other holdings.
+Quarter-end snapshots cannot identify trades or execution prices.
+
+Each filer holding the security in either quarter contributes one observation to
+the mean and median. Entries start at zero and exits end at zero. Missing filings
+are excluded. The original participation rate keeps all comparable filers in its
+denominator. In `/api/trump?view=weight`, the gap equals the selection's mean change
+minus the benchmark's mean change, for securities represented in both groups.
+`view=divergent` finds opposite signs for net count and mean change within either group.
+
+Optionally run `python run.py --db <database> --exposure-prices` with `MASSIVE_API_KEY`.
+This separate batch uses [unadjusted US closes](https://massive.com/docs/rest/stocks/aggregates/daily-market-summary)
+and [split records](https://massive.com/docs/rest/stocks/corporate-actions/splits).
+The USD estimate multiplies the change in reported shares by the last available
+market close at quarter end. A missing close leaves the estimate unavailable.
+A known split excludes the security from the weight comparison. No provider
+request is made by the web views or the offline panel refresh.
+
 ## Persistence & cross-fund screens
 Snapshots are stored in SQLite so diffs and multi-fund questions become queries.
 ```bash
