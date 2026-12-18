@@ -1,4 +1,5 @@
 """Cache provenance must reflect completed EDGAR work, not a later HTTP read."""
+import gzip
 import json
 import hashlib
 import stat
@@ -93,12 +94,31 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
         "BRK/B", "BRK/B company", "neutral", "Neutral", 74.0, 250 / 300, -0.2, 2, 3, 1234.56,
     ]
     assert len(compact.data) < len(full.data) / 4 and b"Detailed evidence" not in compact.data
+    packed = http.get(base + "?view=summary", headers={"Accept-Encoding": "gzip"})
+    assert "Accept-Encoding" in packed.vary and packed.content_encoding == "gzip"
+    assert gzip.decompress(packed.data) == compact.data
+    assert http.get(base, headers={"Accept-Encoding": "gzip"}).content_encoding is None
     query = {"view": "detail", "window": 90, "ticker": "BRK/B", "revision": payload["generated_at"]}
     assert http.get(base, query_string=query).json == {
         "signal": signals[-1], "generated_at": payload["generated_at"], "window_days": 90,
     }
     assert http.get(base, query_string={**query, "ticker": "ABSENT"}).status_code == 404
     assert http.get(base, query_string={**query, "revision": ""}).status_code == 400
+    calls = []
+
+    def enrich(snapshot):
+        calls.append([row["ticker"] for row in snapshot["signals"]])
+        return snapshot
+
+    app = Flask(__name__)
+    app.register_blueprint(make_signals_blueprint(UnconfiguredConfluenceProvider(), cache_dir=tmp_path,
+                                                  db_path=db_path, cache_enricher=enrich))
+    with app.test_client() as client:
+        summary = client.get(base + "?view=summary").get_json()
+        assert summary["index"] == compact.json["index"]
+        assert calls == []
+        assert client.get(base, query_string=query).get_json()["signal"] == signals[-1]
+        assert calls == [["BRK/B"]]
     path.write_text(json.dumps(dated_cache(db_path, {"signals": signals})))
     assert http.get(base, query_string=query).status_code == 409
     path.unlink()

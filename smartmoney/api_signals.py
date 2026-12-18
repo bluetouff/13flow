@@ -23,6 +23,7 @@ from typing import Protocol
 
 from flask import Blueprint, jsonify, request
 
+from .cockpit import ranking_response
 from .crosssignal import (
     ConfluenceSignal, InsiderActivity, InsiderBuyer, InstitutionalSignal,
     aggregate_insider_activity, build_confluence,
@@ -307,19 +308,21 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                     if min_score:
                         payload["signals"] = [s for s in payload["signals"] if s["score"] >= min_score]
                         payload["kpis"]["n_signals"] = len(payload["signals"])
-                    if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
-                        payload = cache_enricher(payload)
-                    result = _public_confluence(payload, health)
                     if view == "summary":
-                        return jsonify(_dashboard_summary(result))
+                        result = _dashboard_summary(_public_confluence(payload, health))
+                        return ranking_response(jsonify(result).get_data())
                     if view == "detail":
-                        if revision != result.get("generated_at"):
+                        if revision != payload.get("generated_at"):
                             return jsonify({"error": "confluence_snapshot_changed"}), 409
-                        signal = next((s for s in result["signals"] if s["ticker"] == ticker), None)
+                        signal = next((s for s in payload["signals"] if s["ticker"] == ticker), None)
                         if signal is None:
                             return jsonify({"error": "confluence_signal_not_found"}), 404
+                        if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
+                            signal = cache_enricher({**payload, "signals": [signal]})["signals"][0]
                         return jsonify({"generated_at": revision, "window_days": window, "signal": signal})
-                    return jsonify(result)
+                    if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
+                        payload = cache_enricher(payload)
+                    return jsonify(_public_confluence(payload, health))
             except FileNotFoundError:
                 health = None
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):

@@ -90,15 +90,20 @@ def _current(path, stamp):
         return quarter, input_sha256(store, trusted, quarter)
 
 
-def current_inputs(db_path):
-    """Use file identity only for in-process memoization, never as provenance."""
-    from .api import active_ciks
-    path = Path(db_path).resolve()
+def database_stamp(path):
+    """Include the WAL so recent commits invalidate in-process projections."""
     try:
         wal = _stamp(Path(str(path) + "-wal"))
     except FileNotFoundError:
         wal = None
-    return _current(path, (_stamp(path), wal, frozenset(active_ciks()), scan_min_funds()))
+    return _stamp(path), wal
+
+
+def current_inputs(db_path):
+    """Use file identity only for in-process memoization, never as provenance."""
+    from .api import active_ciks
+    path = Path(db_path).resolve()
+    return _current(path, (*database_stamp(path), frozenset(active_ciks()), scan_min_funds()))
 
 
 def read_cache(path):

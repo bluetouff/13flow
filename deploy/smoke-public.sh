@@ -877,7 +877,7 @@ msg = 'Confluence needs a dated, complete EDGAR refresh within the daily cache b
 done
 
 summary="$tmpdir/cockpit-summary.json"
-if curl -fsS --max-time 8 --max-filesize 2000000 "$SITE/api/signals/confluence?view=summary&window=90" -o "$summary"; then
+if curl -fsS --compressed --max-time 8 --max-filesize 2000000 "$SITE/api/signals/confluence?view=summary&window=90" -o "$summary"; then
   json_check "Cockpit compact ranking keeps all signals" "$summary" "
 import json, pathlib, sys
 full = json.loads(pathlib.Path(sys.argv[1]).with_name('confluence-90.json').read_text())
@@ -905,6 +905,43 @@ msg = 'The detailed signal differs from the published snapshot.'
   fi
 else
   bad "Cockpit compact ranking" "unavailable or over its response budget"
+fi
+
+flows="$tmpdir/cockpit-flows.json"
+if curl -fsS --compressed --max-time 8 --max-filesize 2000000 "$SITE/api/consensus/cockpit" -o "$flows"; then
+  json_check "Cockpit compact 13F flows" "$flows" "
+import re
+ok = (
+    data.get('schema') == '13flow/consensus-cockpit/v1'
+    and re.fullmatch(r'[0-9a-f]{64}', data.get('revision', ''))
+    and re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}', data.get('date', ''))
+    and type(data.get('funds_tracked')) is int and data['funds_tracked'] >= 2
+    and all(rows and all(len(row) == n and row[3] >= 2 for row in rows)
+            for rows, n in [(data.get('buys'), 4), (data.get('holdings'), 5)])
+)
+msg = 'Expected both 13F rankings in one compact response.'
+"
+  if read -r cusip revision < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["buys"][0][0],p["revision"])' "$flows") \
+      && curl -fsS --max-time 8 --max-filesize 100000 --get "$SITE/api/consensus/cockpit" \
+        --data 'book=buys' --data-urlencode "cusip=$cusip" --data-urlencode "revision=$revision" \
+        -o "$tmpdir/cockpit-flow-detail.json"; then
+    json_check "Cockpit on-demand fund detail" "$tmpdir/cockpit-flow-detail.json" "
+import json, pathlib, sys
+summary = json.loads(pathlib.Path(sys.argv[1]).with_name('cockpit-flows.json').read_text())
+row = data['row']
+ok = (
+    data.get('revision') == summary['revision']
+    and [row[k] for k in ('cusip', 'ticker', 'issuer', 'n_funds')] == summary['buys'][0]
+    and len(row['funds']) == len(row['moves']) == row['n_funds']
+    and set(row['moves']) <= {'NEW', 'ADD'}
+)
+msg = 'Detail needs the selected row and its managers from the same ranking.'
+"
+  else
+    bad "Cockpit on-demand fund detail" "detail unavailable"
+  fi
+else
+  bad "Cockpit compact 13F flows" "unavailable or over its response budget"
 fi
 
 compact="$tmpdir/watch-compact.json"
@@ -947,7 +984,7 @@ ok = (
     and type(data.get('head')) is int and data['head'] > 0
     and data['head'] == journal.get('head')
     and 0 < data['funds'] <= data['active']
-    and isinstance(pages, list) and 1 <= len(pages) <= 48
+    and isinstance(pages, list) and 1 <= len(pages) <= 16
     and all(re.fullmatch('[a-f0-9]{64}', digest) for digest in pages)
     and len(set(pages)) == len(pages)
 )

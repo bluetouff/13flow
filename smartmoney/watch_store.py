@@ -209,23 +209,16 @@ def _stable(row):
 
 
 PAGE_BYTES = 1_900_000
-# Keep the Watch reader and the public smoke check in sync.
-PAGE_LIMIT = 48
-SYMBOL_LIMIT = 20_000
-HISTORY_LIMIT = 10
+PAGE_LIMIT = 16
 
 
-def _publish(db, rows):
+def _publish(db, rows, history_limit=10):
     """Content-addressed public chunks, independent of user lists. One atomic manifest."""
-    if not 0 < len(rows) <= SYMBOL_LIMIT:
-        raise ValueError("Watch symbol budget exhausted")
     manifest = []
     parts = []
     size = 2
 
     def flush():
-        if len(manifest) >= PAGE_LIMIT:
-            raise ValueError("Watch page budget exhausted")
         payload = "{" + ",".join(parts) + "}"
         digest = hashlib.sha256(payload.encode()).hexdigest()
         db.execute("INSERT OR IGNORE INTO pages VALUES(?,?)", (digest, payload))
@@ -235,7 +228,7 @@ def _publish(db, rows):
     for symbol, row in sorted(rows.items()):
         history = []
         for at, reasons, raw in db.execute("""SELECT observed,reasons,payload FROM observations
-                WHERE ticker=? ORDER BY seq DESC LIMIT ?""", (symbol, HISTORY_LIMIT)):
+                WHERE ticker=? ORDER BY seq DESC LIMIT ?""", (symbol, history_limit)):
             event = json.loads(raw) or {}
             tags = json.loads(reasons)
             filings = sorted(event.get("managers", []),
@@ -253,17 +246,23 @@ def _publish(db, rows):
         public = {k: v for k, v in row.items() if k not in {"pDates", "panel", "expired"}}
         public["history"] = history
         part = encode(symbol) + ":" + encode(public)
-        if len(part) + 2 > PAGE_BYTES:
+        if len(part) > PAGE_BYTES - 3 and history_limit > 1:
+            return _publish(db, rows, history_limit // 2)
+        if len(part) > PAGE_BYTES - 3:
             raise ValueError("Oversized observation")
-        added = len(part) + bool(parts)
-        if size + added > PAGE_BYTES:
+        if size + len(part) + 1 > PAGE_BYTES:
             flush()
             size = 2
-            added = len(part)
         parts.append(part)
-        size += added
+        size += len(part) + 1
     if parts:
         flush()
+    if len(manifest) > PAGE_LIMIT and history_limit > 1:
+        # Older readers accept at most 16 pages. Keep every manager, symbol
+        # and latest change. All prior observations remain in the database.
+        return _publish(db, rows, history_limit // 2)
+    if not manifest or len(manifest) > PAGE_LIMIT:
+        raise ValueError("Watch page budget exhausted")
     db.executemany("DELETE FROM pages WHERE digest=?",
                    [(key,) for key, in db.execute("SELECT digest FROM pages") if key not in manifest])
     return manifest

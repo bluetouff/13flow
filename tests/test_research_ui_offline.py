@@ -1,10 +1,13 @@
 """Exercise the server-rendered research views without network access."""
+import gzip
 import json
+import sqlite3
 
+from smartmoney import api
 from smartmoney.api import create_app
 from smartmoney.db import Store
 from tests.confluence_fixtures import dated_cache
-from tests.test_db_offline import AAPL, _save
+from tests.test_db_offline import AAPL, NVDA, _save
 
 
 def _client(tmp_path, monkeypatch, *, empty=False):
@@ -60,6 +63,93 @@ def test_research_ui_without_data_remains_navigable(tmp_path, monkeypatch):
     for name in ("site.js", "site.css", "cockpit.css", "confluence.js", "flow.svg", "mark.svg"):
         assert client.get("/assets/ui/" + name).status_code == 200
     assert client.get("/assets/ui/dashboard.html").status_code == 404
+    flows = client.get("/api/consensus/cockpit").json
+    assert flows["date"] is None and flows["funds_tracked"] == 0
+    assert flows["buys"] == flows["holdings"] == []
+
+
+def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, monkeypatch):
+    path = tmp_path / "market.db"
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "1")
+    monkeypatch.delenv("SMARTMONEY_DEMO", raising=False)
+    with Store(str(path)) as store:
+        for cik in ("0000000001", "0000000002"):
+            _save(store, cik, "Fund " + cik, "PM", cik + "-1", "13F-HR", "2026-02-13",
+                  "2025-12-31", [("Apple", AAPL, 700, 10, "")])
+            _save(store, cik, "Fund " + cik, "PM", cik + "-2", "13F-HR", "2026-05-12",
+                  "2026-03-31", [("Apple", AAPL, 700, 10, ""), ("Nvidia", NVDA, 500, 5, "")])
+        store.apply_resolution(AAPL, "AAPL", None, "test", 1)
+        store.apply_resolution(NVDA, "NVDA", None, "test", 1)
+
+    client = create_app(str(path)).test_client()
+    base = "/api/consensus/cockpit"
+    full_buys = client.get("/api/consensus/buys?min_funds=2").json
+    full_holds = client.get("/api/consensus/holdings?min_funds=2").json
+    calls = []
+    real_moves = api.consensus_moves
+
+    def count_moves(*args, **kwargs):
+        calls.append(True)
+        return real_moves(*args, **kwargs)
+
+    monkeypatch.setattr(api, "consensus_moves", count_moves)
+    response = client.get(base)
+    summary = response.json
+    assert summary["schema"] == "13flow/consensus-cockpit/v1"
+    assert summary["date"] == full_buys["date"] == full_holds["date"] == "2026-03-31"
+    assert summary["funds_tracked"] == 2
+    columns = ("cusip", "ticker", "issuer", "n_funds")
+    assert summary["buys"] == [[row[key] for key in columns] for row in full_buys["rows"]]
+    assert summary["holdings"] == [[row[key] for key in (*columns, "total_value")] for row in full_holds["rows"]]
+    assert len(calls) == 1
+    assert "Accept-Encoding" in response.vary
+    packed = client.get(base, headers={"Accept-Encoding": "gzip"})
+    assert packed.content_encoding == "gzip" and gzip.decompress(packed.data) == response.data
+    assert client.get(base, headers={"Accept-Encoding": "gzip;q=0"}).data == response.data
+
+    query = {"book": "buys", "cusip": NVDA, "revision": summary["revision"]}
+    row = client.get(base, query_string=query).json["row"]
+    assert set(zip(row["funds"], row["moves"])) == set(zip(full_buys["rows"][0]["funds"],
+                                                           full_buys["rows"][0]["moves"]))
+    holding = client.get(base, query_string={**query, "book": "holdings"}).json["row"]
+    assert holding == next(row for row in full_holds["rows"] if row["cusip"] == NVDA)
+    assert client.get(base, query_string={**query, "cusip": "ABSENT"}).status_code == 404
+    assert client.get(base, query_string={**query, "book": "unknown"}).status_code == 400
+    assert client.get(base, query_string={**query, "revision": "x"}).status_code == 400
+    assert len(calls) == 1  # both rankings and details reuse the same snapshot
+
+    writer = sqlite3.connect(path)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("UPDATE holdings SET issuer='Nvidia Updated' WHERE cusip=?", (NVDA,))
+        writer.commit()
+        assert path.with_name("market.db-wal").exists()
+        assert client.get(base, query_string=query).status_code == 409
+        fresh = client.get(base).json
+        assert fresh["buys"][0][2] == "Nvidia Updated"
+        assert fresh["revision"] != summary["revision"] and len(calls) == 2
+    finally:
+        writer.close()
+
+
+def test_dashboard_status_reuses_snapshot_and_follows_database_update(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    calls = []
+    real_quality = api.data_quality_report
+
+    def count_quality(*args, **kwargs):
+        calls.append(True)
+        return real_quality(*args, **kwargs)
+
+    monkeypatch.setattr(api, "data_quality_report", count_quality)
+    assert "3 funds" in client.get("/app").get_data(as_text=True)
+    assert "3 funds" in client.get("/app").get_data(as_text=True)
+    assert len(calls) == 1
+    with Store(str(tmp_path / "ui.db")) as store:
+        _save(store, "0000000004", "Next", "PM", "Next-1", "13F-HR", "2026-05-12",
+              "2026-03-31", [("Nvidia", NVDA, 500, 5, "")])
+    assert "4 funds" in client.get("/app").get_data(as_text=True)
+    assert len(calls) == 2
 
 
 def test_navigation_links_to_support_in_the_page_language(tmp_path, monkeypatch):

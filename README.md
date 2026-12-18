@@ -611,10 +611,10 @@ The pages are public and identical for all consumers. Match personal lists local
 After a single-fund or full 13F sync, or a completed 90-day precompute, the ingest process updates
 `watch-v1.db` in the cache directory. The source database opens read-only. Changed filings
 and newly resolved symbols update the portfolio cache. History, pages and the journal cursor
-commit together. Each symbol carries up to ten changes since its baseline. The feed
-allows up to 48 pages at 1,900,000 bytes each and 20,000 symbols. If a budget is
-exceeded, the transaction aborts and keeps the previous snapshot; it never
-shortens histories to fit. The database keeps the complete history. Dates refer to
+commit together. Each symbol carries up to ten changes since its baseline. When that
+history would exceed the 16-page limit, the feed shortens the history for all symbols
+together and retains all current positions and at least the latest observation. The
+database keeps the complete history. Dates refer to
 observations, filings and quarter ends. No trade date is inferred from a 13F.
 
 To build the panel offline, run `python run.py --db <database> --watch-panel` as the ingest

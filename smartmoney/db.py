@@ -335,19 +335,24 @@ class Store:
         cik_sql, cik_args = _cik_filter(ciks)
         cur = self.conn.execute(
             f"""
+            WITH selected AS MATERIALIZED (
+                SELECT lf.accession, lf.cik
+                FROM latest_filings lf
+                JOIN portfolio_filings pf ON pf.accession = lf.accession
+                WHERE lf.report_date = ? {cik_sql}
+                  AND pf.composition_status = 'complete' AND pf.total_value > 0
+                  AND NOT EXISTS (SELECT 1 FROM filing_unit_flags u WHERE u.accession=lf.accession)
+            )
             SELECT h.cusip                         AS cusip,
                    MAX(h.ticker)                   AS ticker,
                    MAX(h.issuer)                   AS issuer,
                    COUNT(DISTINCT lf.cik)          AS n_funds,
                    SUM(h.value_usd)                AS total_value,
                    GROUP_CONCAT(DISTINCT fn.label) AS funds
-            FROM latest_filings lf
+            FROM selected lf
             JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
-            JOIN portfolio_filings pf ON pf.accession = lf.accession
             JOIN funds fn   ON fn.cik = lf.cik
-            WHERE lf.report_date = ? {cik_sql}
-              AND pf.composition_status = 'complete' AND pf.total_value > 0
-              AND NOT EXISTS (SELECT 1 FROM filing_unit_flags u WHERE u.accession=lf.accession)
+            WHERE h.accession IN (SELECT accession FROM selected)
               AND h.cusip NOT IN ('','000000000') AND h.shares > 0 AND h.value_usd > 0
             GROUP BY h.cusip
             HAVING n_funds >= ?

@@ -28,6 +28,8 @@ routes=(
   "/api/signals/confluence?window=30"
   "/api/signals/confluence?window=90"
   "/api/signals/confluence?window=180"
+  "/api/signals/confluence?view=summary&window=90"
+  "/api/consensus/cockpit"
   "/"
   "/app"
   "/signals"
@@ -64,7 +66,7 @@ sample_route() {
   status="OK"
   for ((i = 1; i <= SAMPLES; i++)); do
     read -r code seconds < <(
-      curl -sS -o /dev/null -w '%{http_code} %{time_total}' --max-time "$MAX_TIME" "$SITE$route" \
+      curl -sS --compressed -o /dev/null -w '%{http_code} %{time_total}' --max-time "$MAX_TIME" "$SITE$route" \
         || printf '000 0'
     )
     ms=$(ms_from_seconds "$seconds")

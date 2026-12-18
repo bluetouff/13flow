@@ -34,11 +34,13 @@ import io
 import json
 import os
 import re
+import sqlite3
 import struct
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from html import escape as html_escape
+from pathlib import Path
 from typing import Optional
 
 import functools
@@ -50,6 +52,7 @@ from flask import (
 from werkzeug.exceptions import HTTPException
 
 from .analytics import consensus_moves
+from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
 from .diff import Move, diff_portfolios
@@ -1653,6 +1656,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             s.close()
 
     # ---- consensus ------------------------------------------------------
+    def _consensus_buy_rows(s, ciks, date, min_funds):
+        return [
+            {"cusip": m.cusip, "ticker": m.ticker, "issuer": m.issuer,
+             "n_funds": m.n_funds, "funds": m.funds, "moves": m.moves}
+            for m in consensus_moves(s, ciks, date, min_funds=min_funds)
+        ]
+
     @app.get("/api/consensus/holdings")
     def consensus_holdings():
         date = request.args.get("date")
@@ -1676,14 +1686,68 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         try:
             trusted, gate = _trusted_active_ciks(s)
             date = date or gate["current_quarter"]
-            ciks = list(trusted)
-            rows = consensus_moves(s, ciks, date, min_funds=min_funds)
-            return jsonify({"date": date, "rows": [{
-                "cusip": m.cusip, "ticker": m.ticker, "issuer": m.issuer,
-                "n_funds": m.n_funds, "funds": m.funds, "moves": m.moves,
-            } for m in rows]})
+            return jsonify({"date": date, "rows": _consensus_buy_rows(s, list(trusted), date, min_funds)})
         finally:
             s.close()
+
+    def _market_stamp():
+        from .confluence_cache import database_stamp
+
+        path = Path(db_path).resolve()
+        return path, database_stamp(path), frozenset(active_ciks())
+
+    @functools.lru_cache(maxsize=1)
+    def _cockpit_flows(path, _db_stamp, _registry):
+        # Both rankings and the count must describe the same SQLite snapshot.
+        with Store(str(path), read_only=True) as s:
+            s.conn.execute("BEGIN")
+            trusted, gate = _trusted_active_ciks(s)
+            period = gate["current_quarter"]
+            funds_tracked = gate["summary"]["active_funds"]
+            buys = _consensus_buy_rows(s, sorted(trusted), period, 2) if period else []
+            holdings = s.consensus_holdings(period, 2, trusted) if period else []
+
+        # Keep equal ranks stable across workers and repeated requests.
+        buys.sort(key=lambda row: (-row["n_funds"], row["cusip"]))
+        holdings.sort(key=lambda row: (-row["n_funds"], -row["total_value"], row["cusip"]))
+        evidence = {"buys": {row["cusip"]: row for row in buys},
+                    "holdings": {row["cusip"]: row for row in holdings}}
+        revision = hashlib.sha256(app.json.dumps(
+            [period, funds_tracked, evidence], separators=(",", ":"),
+        ).encode()).hexdigest()
+
+        def rank(rows, *columns):
+            return [[row[field] for field in ("cusip", "ticker", "issuer", "n_funds", *columns)]
+                    for row in rows]
+
+        summary = app.json.dumps({
+            "schema": "13flow/consensus-cockpit/v1", "date": period,
+            "funds_tracked": funds_tracked, "revision": revision,
+            "buys": rank(buys), "holdings": rank(holdings, "total_value"),
+        }, separators=(",", ":")).encode()
+        return summary, revision, evidence
+
+    @app.get("/api/consensus/cockpit")
+    def consensus_cockpit():
+        args = request.args
+        book, cusip, revision = (args.get(k, "") for k in ("book", "cusip", "revision"))
+        if args and (set(args) != {"book", "cusip", "revision"}
+                     or any(len(values) != 1 for _, values in args.lists())
+                     or book not in {"buys", "holdings"} or not 0 < len(cusip) <= 64
+                     or not re.fullmatch(r"[a-f0-9]{64}", revision)):
+            return jsonify(error="invalid_consensus_detail"), 400
+        try:
+            summary, current, evidence = _cockpit_flows(*_market_stamp())
+        except (OSError, sqlite3.Error, ValueError):
+            return jsonify(error="consensus_unavailable"), 503
+        if not args:
+            return ranking_response(summary)
+        if current != revision:
+            return jsonify(error="consensus_snapshot_changed"), 409
+        row = evidence[book].get(cusip)
+        if row is None:
+            return jsonify(error="consensus_security_not_found"), 404
+        return jsonify(revision=revision, row=row)
 
     # ---- compare --------------------------------------------------------
     @app.get("/api/compare")
@@ -4864,10 +4928,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     def live_status_payload() -> dict:
         return _cached_public_payload("live_status", _live_status_payload)
 
-    def _live_status_payload() -> dict:
+    def _live_status_payload(*, source=None) -> dict:
         generated_at = _now_iso()
-        s = store()
+        s = Store(str(source), read_only=True) if source is not None else store()
         try:
+            s.conn.execute("BEGIN")
             active = _public_active_ciks(s)
             active_values = tuple(sorted(active))
             funds = len(active)
@@ -6914,8 +6979,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return jsonify(pro_offer_payload())
 
     # ---- dashboard ------------------------------------------------------
-    def _dashboard_live_status() -> dict[str, str]:
-        status = live_status_payload()
+    @functools.lru_cache(maxsize=1)
+    def _dashboard_live_status(path, _db_stamp, _registry) -> dict[str, str]:
+        status = _live_status_payload(source=path)
         counts = status["counts"]
         quality = status["quality_summary"]
         latest_s = status["latest_13f_quarter"] or "n/a"
@@ -6956,7 +7022,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _inject_dashboard_live_status(markup: str) -> str:
         try:
-            status = _dashboard_live_status()
+            status = _dashboard_live_status(*_market_stamp())
             is_live = status["src_text"] == "LIVE · EDGAR"
         except Exception as e:  # noqa: BLE001
             app.logger.warning("dashboard live-status injection failed: %s", e)

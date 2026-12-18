@@ -262,26 +262,22 @@ def test_unit_correction_invalidates_existing_watch_observation():
 
 
 def test_watch_budget_preserves_symbols_and_stored_history(monkeypatch):
-    monkeypatch.setattr(watch_store, "PAGE_BYTES", 2000)
+    monkeypatch.setattr(watch_store, "PAGE_LIMIT", 1)
+    monkeypatch.setattr(watch_store, "PAGE_BYTES", 800)
     db = sqlite3.connect(":memory:")
     db.executescript(watch_store.SCHEMA)
-    rows = {f"T{i:02d}": dict(adds=1, trims=0, entries=0, exits=0) for i in range(48)}
+    rows = {ticker: dict(adds=1, trims=0, entries=0, exits=0) for ticker in ("AAPL", "MSFT")}
     for symbol in rows:
         for day in range(10):
             db.execute("INSERT INTO observations(ticker,observed,reasons,payload) VALUES(?,?,?,?)",
                        (symbol, f"2026-12-{day+1:02d}T00:00:00+00:00", '["coverage"]', json.dumps(rows[symbol])))
     with db:
-        digests = watch_store._publish(db, rows)
-    assert len(digests) == 48
-    payload = {}
-    for (page,) in db.execute("SELECT payload FROM pages"):
-        assert len(page.encode()) <= watch_store.PAGE_BYTES
-        payload.update(json.loads(page))
+        digest, = watch_store._publish(db, rows)
+    payload = json.loads(db.execute("SELECT payload FROM pages WHERE digest=?", (digest,)).fetchone()[0])
     assert set(payload) == set(rows)
-    assert all(len(v["history"]) == 10 for v in payload.values())
     assert all(v["history"][0]["observed"].startswith("2026-12-10") for v in payload.values())
+    assert db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 20
     with pytest.raises(ValueError, match="budget"), db:
-        watch_store._publish(db, {**rows, "T48": {**rows["T00"], "issuer": "A" * 800}})
-    assert {digest for (digest,) in db.execute("SELECT digest FROM pages")} == set(digests)
-    assert db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 480
+        watch_store._publish(db, {**rows, **{str(i): rows["AAPL"] for i in range(30)}})
+    assert db.execute("SELECT digest FROM pages").fetchall() == [(digest,)]
     db.close()
