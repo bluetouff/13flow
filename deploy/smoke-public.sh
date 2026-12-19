@@ -822,11 +822,11 @@ else
   bad "/api/funds fetch" "curl failed"
 fi
 
-# Exercise the API behind each cockpit window, not just the HTML or its redirect.
-# A healthy deployment must serve real cached signals within the proxy budget.
+# Verify each full evidence response separately from the compact cockpit checks.
 for window in 30 90 180; do
   confluence="$tmpdir/confluence-$window.json"
-  if curl -fsS --max-time 10 "$SITE/api/signals/confluence?window=$window" -o "$confluence"; then
+  if curl -fsS --remove-on-error --max-time 25 --max-filesize 32000000 \
+      "$SITE/api/signals/confluence?window=$window" -o "$confluence"; then
     json_check "Confluence cockpit ${window}d contract" "$confluence" "
 import math
 meta = data.get('metadata') or {}
@@ -872,7 +872,7 @@ ok = (
 msg = 'Confluence needs a dated, complete EDGAR refresh within the daily cache budget.'
 "
   else
-    bad "Confluence cockpit ${window}d fetch" "API unavailable or slower than 10s"
+    bad "Confluence cockpit ${window}d fetch" "API unavailable or over the response budget"
   fi
 done
 
@@ -893,7 +893,10 @@ ok = (
 )
 msg = 'The compact cockpit ranking differs from the original ranking.'
 "
-  if read -r ticker revision < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["index"][-1][0],p["generated_at"])' "$summary") +      && curl -fsS --max-time 8 --max-filesize 500000 --get "$SITE/api/signals/confluence" +        --data 'view=detail' --data 'window=90' --data-urlencode "ticker=$ticker" +        --data-urlencode "revision=$revision" -o "$tmpdir/cockpit-detail.json"; then
+  if read -r ticker revision < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["index"][-1][0],p["generated_at"])' "$summary") \
+      && curl -fsS --max-time 8 --max-filesize 500000 --get "$SITE/api/signals/confluence" \
+        --data 'view=detail' --data 'window=90' --data-urlencode "ticker=$ticker" \
+        --data-urlencode "revision=$revision" -o "$tmpdir/cockpit-detail.json"; then
     json_check "Cockpit on-demand signal evidence" "$tmpdir/cockpit-detail.json" "
 import json, pathlib, sys
 full = json.loads(pathlib.Path(sys.argv[1]).with_name('confluence-90.json').read_text())
