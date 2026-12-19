@@ -283,6 +283,27 @@ if [[ ${1:-} == --zen && ! -f "$APP_DIR/smartmoney/trump.py" ]]; then
   )
 fi
 
+# Prepare the new read model before the backup and service stop.
+if [[ ${1:-} == --zen ]]; then
+  # Stage only the exact candidate's Python package, outside the private Git
+  # checkout. The live workers keep serving until the offline job succeeds.
+  (
+    stage=$(mktemp -d /var/tmp/13flow-views.XXXXXXXX)
+    trap 'rm -rf -- "$stage"' EXIT
+    install -d -o root -g "$WEB_GROUP" -m 750 "$stage/smartmoney"
+    install -o root -g "$WEB_GROUP" -m 640 "$SRC"/smartmoney/*.py "$stage/smartmoney/"
+    chgrp "$WEB_GROUP" "$stage"
+    chmod 750 "$stage"
+    cd "$stage"
+    runuser -u flowingest -g "$WEB_GROUP" -- "$APP_DIR/.venv/bin/python" -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from smartmoney.public_projection import publish
+publish("/var/lib/13flow/13flow.db", "/var/lib/13flow")
+' "$stage"
+  )
+fi
+
 backup="$BACKUP_DIR/13flow-backup-before-safe-deploy-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"
 config_backup="${backup}-etc"
 # A partial backup must never be rsynced back over the live application.
@@ -448,6 +469,15 @@ fi
 systemctl daemon-reload
 
 echo "==> [8/8] Restart and verify local services"
+if [[ ${1:-} == --zen ]]; then
+  # Publish before Gunicorn reads the shared snapshot, not after worker fork.
+  # 13flow-deploy holds edgar-ingest.lock. The CLI --watch-panel would relock it.
+  cd "$APP_DIR"
+  echo "Calcul du panel Watch hors ligne"
+  runuser -u flowingest -g "$WEB_GROUP" -- env SMARTMONEY_CACHE_DIR=/var/lib/13flow \
+    .venv/bin/python -B -c 'from smartmoney.watch_store import refresh
+print(refresh("/var/lib/13flow/13flow.db", "/var/lib/13flow"))'
+fi
 systemctl reset-failed 13flow 13flow-pro 13flow-mcp || true
 systemctl restart 13flow
 if service_exists 13flow-pro.service; then
@@ -467,12 +497,6 @@ wait_url "13flow MCP" "http://127.0.0.1:8849/healthz" 20 1
 wait_url "13flow agent statistics" "http://127.0.0.1:8849/stats" 20 1
 systemctl reload apache2
 if [[ ${1:-} == --zen ]]; then
-  # 13flow-deploy holds edgar-ingest.lock. The CLI --watch-panel would relock it.
-  cd "$APP_DIR"
-  echo "Calcul du panel Watch hors ligne"
-  runuser -u flowingest -g "$WEB_GROUP" -- env SMARTMONEY_CACHE_DIR=/var/lib/13flow \
-    .venv/bin/python -B -c 'from smartmoney.watch_store import refresh
-print(refresh("/var/lib/13flow/13flow.db", "/var/lib/13flow"))'
   # 13flow-deploy runs the public smoke and Watch reader under its locks.
   trap - ERR
   exit 0

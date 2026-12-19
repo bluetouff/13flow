@@ -342,6 +342,8 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
         digest = hashlib.sha256((encode(meta) + payload).encode()).hexdigest()
         db.execute("INSERT OR REPLACE INTO weight_pairs VALUES (1,?,?)", (digest, payload))
         db.execute("INSERT OR REPLACE INTO meta VALUES (1,?)", (encode(meta),))
+    from .public_projection import publish_optional
+    publish_optional(db_path, directory)
     return {"symbols": len(rows), "loaded": loaded, "head": meta["head"]}
 
 

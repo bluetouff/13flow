@@ -1,0 +1,164 @@
+"""Cross-process reuse stays private, optional and bound to the exact input."""
+import json
+from pathlib import Path
+import runpy
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+from smartmoney import api, public_projection, trump
+from smartmoney.db import Store
+from smartmoney.watch_store import refresh
+from tests.test_trump_offline import seed
+from tests.test_watch_panel_offline import client
+
+ROUTES = ("/api/consensus/cockpit", "/api/consensus/buys?min_funds=1",
+          "/api/consensus/holdings?min_funds=1", "/api/watchlist/discover",
+          "/api/watchlist/discover?min_score=50", "/api/live-status")
+
+
+def test_cross_worker_reuse_matches_database_without_recalculation(tmp_path, monkeypatch):
+    path = seed(tmp_path)
+    monkeypatch.setattr(api, "_now_iso", lambda: "2026-10-10T00:00:00+00:00")
+    http = client(tmp_path, monkeypatch)
+    expected = [http.get(url).json for url in ROUTES]
+    refresh(path, tmp_path)
+    cache = tmp_path / public_projection.FILE
+    assert cache.stat().st_mode & 0o777 == 0o640
+    stamp = cache.stat().st_mtime_ns
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("worker recomputed an already published result")
+
+    monkeypatch.setattr(api, "consensus_moves", unexpected)
+    monkeypatch.setattr(Store, "consensus_holdings", unexpected)
+    monkeypatch.setattr(Store, "coverage", unexpected)
+    monkeypatch.setattr("requests.sessions.Session.request", unexpected)
+    public_projection.publish(path, tmp_path)
+    assert cache.stat().st_mtime_ns == stamp
+    for _ in range(3):
+        worker = client(tmp_path, monkeypatch)
+        assert [worker.get(url).json for url in ROUTES] == expected
+        assert worker.get("/" + cache.name).status_code == 404
+        assert worker.get("/api/watch/v1/panel").json.get("key") is None
+        assert all(str(tmp_path) not in str(payload) for payload in expected)
+
+
+@pytest.mark.parametrize("damage", ["truncated", "checksum", "implementation", "symlink", "missing"])
+def test_invalid_projection_recalculates_but_never_writes(tmp_path, monkeypatch, damage):
+    path = seed(tmp_path)
+    public_projection.publish(path, tmp_path)
+    file = tmp_path / public_projection.FILE
+    expected = client(tmp_path, monkeypatch).get(ROUTES[0]).json
+    if damage == "truncated":
+        file.write_text("{")
+    elif damage == "checksum":
+        doc = json.loads(file.read_text())
+        doc["data"]["holdings"][2] = []
+        file.write_text(json.dumps(doc))
+    elif damage == "implementation":
+        monkeypatch.setattr(public_projection, "_implementation", lambda: "changed")
+    else:
+        file.rename(tmp_path / "old")
+        if damage == "symlink":
+            file.symlink_to(tmp_path / "old")
+    original = file.read_bytes() if file.exists() else None
+    calls = []
+    moves = api.consensus_moves
+
+    def compute(*a, **kw):
+        calls.append(True)
+        return moves(*a, **kw)
+
+    monkeypatch.setattr(api, "consensus_moves", compute)
+    worker = client(tmp_path, monkeypatch)
+    assert worker.get(ROUTES[0]).json == expected
+    assert calls == [True]
+    assert (file.read_bytes() if file.exists() else None) == original
+
+
+def test_deploy_requires_verified_projection_but_watch_can_continue(tmp_path, monkeypatch):
+    path = seed(tmp_path)
+    monkeypatch.setattr(public_projection, "atomic_json", lambda *args: None)
+    with pytest.raises(ValueError, match="could not be verified"):
+        public_projection.publish(path, tmp_path)
+    assert refresh(path, tmp_path)["symbols"] > 0
+    assert client(tmp_path, monkeypatch).get(ROUTES[0]).status_code == 200
+
+
+def test_preload_preserves_snapshot_checks_after_fork_and_wal_commit(tmp_path, monkeypatch):
+    path = seed(tmp_path)
+    refresh(path, tmp_path)
+    worker = client(tmp_path, monkeypatch)
+    assert worker.application.extensions["warm_public_market"]()
+    monkeypatch.setattr(trump, "_snapshot", lambda *_: pytest.fail("loaded twice"))
+    monkeypatch.setattr(trump, "build_comparison", lambda *_: pytest.fail("ranked twice"))
+    assert worker.get("/api/trump").status_code == 200
+    assert worker.get("/api/exposure?ticker=AAPL").status_code == 200
+    assert worker.get("/api/stocks/aapl").json["holder_count"] > 0
+    before = worker.get(ROUTES[0]).json
+    with sqlite3.connect(path) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("UPDATE holdings SET ticker='ReVisEd' WHERE ticker='AAPL'")
+        writer.commit()
+        with pytest.raises(ValueError, match="not checkpointed"):
+            public_projection.publish(path, tmp_path)
+        assert worker.get("/api/stocks/AAPL").json["holder_count"] == 0
+        assert worker.get("/api/stocks/REVISED").json["holder_count"] > 0
+        assert worker.get(ROUTES[0]).json["revision"] != before["revision"]
+        assert worker.get("/api/trump").status_code == 503
+        assert worker.get("/api/exposure?ticker=AAPL").status_code == 503
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_prepare_before_stop_with_isolated_package(tmp_path, fail):
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "deploy/deploy-code-safe.sh").read_text()
+    start = script.index("# Prepare the new read model")
+    end = script.index('backup="$BACKUP_DIR/')
+    assert start < end < script.index("systemctl stop 13flow-mcp")
+    assert script.index("from smartmoney.watch_store import refresh") < script.rindex("systemctl restart 13flow\n")
+    path = seed(tmp_path)
+    phase = (script[start:end].replace("/var/tmp/", str(tmp_path) + "/")
+             .replace("/var/lib/13flow/13flow.db", str(path))
+             .replace("/var/lib/13flow", str(tmp_path))
+             .replace("-o root -g \"$WEB_GROUP\"", ""))
+    stubs = """
+set -Eeuo pipefail
+set -- --zen
+APP_DIR=$PWD WEB_GROUP=fixture
+chgrp() { :; }
+runuser() {
+  [[ "$1 $2 $3 $4 $5" == "-u flowingest -g fixture --" ]]
+  shift 6
+  if [[ "$FAIL" == 1 ]]; then return 73; fi
+  "$PYTHON" "$@"
+}
+"""
+    result = subprocess.run(["bash", "-c", stubs + phase + 'echo READY'], cwd=tmp_path,
+                            env={"PATH": "/usr/bin:/bin", "SRC": str(root),
+                                 "PYTHON": sys.executable, "FAIL": str(int(fail))},
+                            capture_output=True, text=True)
+    assert result.returncode == (73 if fail else 0), result.stderr
+    assert ("READY" in result.stdout) != fail
+    assert not list(tmp_path.glob("13flow-views.*"))
+    assert (tmp_path / public_projection.FILE).exists() != fail
+    if not fail:
+        from smartmoney.confluence_cache import database_stamp
+        version = path.resolve(), database_stamp(path), frozenset(api.active_ciks())
+        assert public_projection.read(tmp_path, version) is not None
+
+
+def test_preload_is_public_readonly_only(tmp_path, monkeypatch):
+    config = Path(__file__).resolve().parents[1] / "gunicorn.conf.py"
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "1")
+    monkeypatch.setenv("SMARTMONEY_DEMO", "0")
+    monkeypatch.setenv("SMARTMONEY_PRO_API", "0")
+    assert runpy.run_path(str(config))["preload_app"]
+    monkeypatch.setenv("SMARTMONEY_PRO_API", "1")
+    assert not runpy.run_path(str(config))["preload_app"]
+    monkeypatch.delenv("SMARTMONEY_PRO_API")
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "0")
+    assert not runpy.run_path(str(config))["preload_app"]

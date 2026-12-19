@@ -1678,6 +1678,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     @functools.lru_cache(maxsize=2)
     def _current_consensus_book(path, _db_stamp, _registry, book):
+        prepared = _prepared_market((path, _db_stamp, _registry))
+        if prepared is not None:
+            return prepared[book]
         return _consensus_book(path, book)
 
     def _consensus_response(book):
@@ -1703,6 +1706,12 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
         path = Path(db_path).resolve()
         return path, database_stamp(path), frozenset(active_ciks())
+
+    @functools.lru_cache(maxsize=1)
+    def _prepared_market(version):
+        from .public_projection import read
+        if read_only and not demo_mode:
+            return read(_cache_dir, version)
 
     @functools.lru_cache(maxsize=1)
     def _cockpit_flows(path, _db_stamp, _registry):
@@ -1980,18 +1989,23 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             },
         ]
 
-    def _stock_positions(s: Store, tickers: list[str], gate: dict):
-        """Read just the requested ordinary shares, including exits and amendments."""
+    def _stock_scope(s, active):
+        quality = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
+        gate = quality["quality_gate"]
+        # DISTINCT uses the existing covering ticker index. Preserve SQLite's
+        # UPPER semantics even on historical mixed-case resolutions.
+        spellings = {}
+        for ticker, in s.conn.execute("SELECT DISTINCT ticker FROM holdings WHERE ticker IS NOT NULL"):
+            if isinstance(ticker, str) and ticker.isascii() and 1 <= len(ticker) <= 12:
+                spellings.setdefault(ticker.upper(), []).append(ticker)
         latest = gate["current_quarter"]
         trusted = gate["trusted_ciks"]
-        current, previous, positions = {}, {}, {}
-        holders = {ticker: [] for ticker in tickers}
+        current, previous, filings = {}, {}, {}
         if not trusted or not latest:
-            return current, previous, positions, holders
+            return quality, spellings, current, previous, filings
 
         # Select filings independently of the ticker: an exit still needs its
         # current filing, and a fund may have skipped the preceding quarter.
-        filings = {}
         for row in s.conn.execute(
             f"""SELECT f.*, fn.label FROM latest_filings lf
                 JOIN portfolio_filings f ON f.accession=lf.accession
@@ -2006,15 +2020,21 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             filings[row["accession"]] = filing
             period = current if row["report_date"] == latest else previous
             period[row["cik"]] = filing
-        if filings:
+        return quality, spellings, current, previous, filings
+
+    def _stock_positions(s, tickers, symbols, latest, filings):
+        """Only read matching ordinary shares, including amended positions."""
+        positions = {}
+        holders = {ticker: [] for ticker in tickers}
+        if filings and symbols:
             for row in s.conn.execute(
                 f"""SELECT accession, cusip, ticker, issuer, title_of_class,
                            value_usd, shares, weight
                     FROM share_portfolio_holdings
                     WHERE accession IN ({_placeholders(filings)}) AND put_call=''
-                      AND UPPER(ticker) IN ({_placeholders(tickers)})
+                      AND ticker IN ({_placeholders(symbols)})
                     ORDER BY accession, cusip""",
-                (*filings, *tickers),
+                (*filings, *symbols),
             ):
                 ticker = row["ticker"].upper()
                 filing = filings[row["accession"]]
@@ -2029,7 +2049,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     })
         for rows in holders.values():
             rows.sort(key=lambda r: (-r["value_usd"], r["cik"], r["cusip"]))
-        return current, previous, positions, holders
+        return positions, holders
 
     def _stock_move(prev_pos, curr_pos) -> str:
         if curr_pos is not None and prev_pos is None:
@@ -2110,18 +2130,27 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _stock_payloads(tickers: list[str]) -> list[dict]:
         # One snapshot and one quality decision for the entire validated watchlist.
+        version = _market_stamp() if read_only else None
         with store() as s:
             s.conn.execute("BEGIN")
             active = _public_active_ciks(s)
-            quality = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
+            # The first SELECT pinned this transaction. Never combine a cached
+            # filing scope with a different SQLite snapshot (including WAL).
+            if version and _market_stamp() == version:
+                scope = _cached_public_payload("stock_scope", lambda: _stock_scope(s, active),
+                                               version=version, immutable_snapshot=True)
+            else:
+                scope = _stock_scope(s, active)
+            quality, spellings, current, previous, filings = scope
             gate = quality["quality_gate"]
             latest = gate["current_quarter"]
-            current, previous, positions, holders = _stock_positions(s, tickers, gate)
+            symbols = [raw for t in tickers for raw in spellings.get(t, ())]
+            positions, holders = _stock_positions(s, tickers, symbols, latest, filings)
             # Excluded holders affect confidence, never values or movements. The
             # exclusion window uses the dataset's prior date, not each fund's.
             excluded = gate["excluded_ciks"]
             affected_by_ticker = {t: set() for t in tickers}
-            if excluded:
+            if excluded and symbols:
                 for row in s.conn.execute(
                     f"""WITH selected AS (
                             SELECT cik, accession FROM latest_filings
@@ -2131,8 +2160,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         SELECT DISTINCT lf.cik, UPPER(h.ticker) AS ticker FROM selected lf
                         JOIN share_portfolio_holdings h ON h.accession=lf.accession
                         WHERE h.accession IN (SELECT accession FROM selected)
-                          AND UPPER(h.ticker) IN ({_placeholders(tickers)}) AND h.put_call=''""",
-                    (*excluded, latest, latest, *tickers),
+                          AND h.ticker IN ({_placeholders(symbols)}) AND h.put_call=''""",
+                    (*excluded, latest, latest, *symbols),
                 ):
                     affected_by_ticker[row["ticker"]].add(row["cik"])
 
@@ -2520,6 +2549,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     @functools.lru_cache(maxsize=1)
     def _watchlist_discovery_snapshot(version):
+        prepared = _prepared_market(version)
+        if prepared is not None:
+            return prepared["discovery"]
         with Store(str(version[0]), read_only=True) as s:
             s.conn.execute("BEGIN")
             return _build_discovery(s)
@@ -4913,12 +4945,21 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "history": rows,
         })
 
-    def live_status_payload() -> dict:
-        return _cached_public_payload("live_status", _live_status_payload)
+    @functools.lru_cache(maxsize=1)
+    def _market_status(version):
+        return _live_status_payload(version)
 
-    def _live_status_payload(*, source=None) -> dict:
+    def live_status_payload() -> dict:
+        version = _market_stamp()
+        return _cached_public_payload(
+            "live_status", lambda: {**_market_status(version), "generated_at": _now_iso()},
+            version=version,
+        )
+
+    def _live_status_payload(version) -> dict:
         generated_at = _now_iso()
-        s = Store(str(source), read_only=True) if source is not None else store()
+        prepared = _prepared_market(version)
+        s = Store(str(version[0]), read_only=True)
         try:
             s.conn.execute("BEGIN")
             active = _public_active_ciks(s)
@@ -4954,11 +4995,14 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                    LIMIT 12""",
                 accession_args,
             ).fetchall()
-            coverage = s.coverage(latest, active) if latest else {
-                "overall_value_share": None,
-                "value_unresolved": None,
-                "per_fund": [],
-            }
+            if prepared is not None and _market_stamp() == version:
+                coverage = prepared["coverage"]
+            else:
+                coverage = s.coverage(latest, active) if latest else {
+                    "overall_value_share": None,
+                    "value_unresolved": None,
+                    "per_fund": [],
+                }
             quality_report = data_quality_report(s, limit=1, active_ciks=active, include_gate=True)
             quality = quality_report["summary"]
             gate = quality_report["quality_gate"]
@@ -6969,7 +7013,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     # ---- dashboard ------------------------------------------------------
     @functools.lru_cache(maxsize=1)
     def _dashboard_live_status(path, _db_stamp, _registry) -> dict[str, str]:
-        status = _live_status_payload(source=path)
+        status = _market_status((path, _db_stamp, _registry))
         counts = status["counts"]
         quality = status["quality_summary"]
         latest_s = status["latest_13f_quarter"] or "n/a"
@@ -7396,11 +7440,20 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return jsonify(error="exposure_unavailable"), 503
         return jsonify(data) if data else (jsonify(error="not_comparable"), 404)
 
+    def _trump_ranking(panel, base, lookup):
+        from .trump import build_comparison
+        version = panel["revision"], lookup["revision"] if lookup else None
+        ranking = _cached_public_payload(
+            "trump_ranking_" + base, lambda: build_comparison(panel, base, lookup),
+            version=version, immutable_snapshot=True,
+        )
+        return version, ranking
+
     @app.get("/trump")
     @app.get("/fr/trump")
     @app.get("/api/trump")
     def trump_watch():
-        from .trump import build_comparison, compare, issuer_activity, read_panel, sector_chart
+        from .trump import compare, issuer_activity, read_panel, sector_chart
         from .trump_sectors import DIVISIONS, reference
         from .trump_form4 import people_activity
         from .trump_people import OWNERS, PEOPLE
@@ -7447,11 +7500,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         return jsonify(error="sector_unavailable"), 503
                     if view in {"weight", "divergent"} and not panel["weights"] and request.path == "/api/trump":
                         return jsonify(error="exposure_unavailable"), 503
-                    comparison_version = panel["revision"], lookup["revision"] if lookup else None
-                    prepared = _cached_public_payload(
-                        "trump_ranking_" + base, lambda: build_comparison(panel, base, lookup),
-                        version=comparison_version, immutable_snapshot=True,
-                    )
+                    comparison_version, prepared = _trump_ranking(panel, base, lookup)
                     data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
@@ -10146,6 +10195,42 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
     def mentions_legales():
         return redirect("/legal", code=301)
 
+    def build_market_projection(version):
+        with Store(str(version[0]), read_only=True) as s:
+            s.conn.execute("BEGIN")
+            active = _public_active_ciks(s)
+            latest = _latest_filings_date(s, "MAX", active)
+            if not latest:
+                raise ValueError("No current market")
+            return {
+                "buys": _consensus_book(version[0], "buys"),
+                "holdings": _consensus_book(version[0], "holdings"),
+                "discovery": _build_discovery(s),
+                "coverage": s.coverage(latest, active),
+            }
+
+    app.extensions["build_market_projection"] = build_market_projection
+
+    def warm_public_market():
+        # No HTTP requests, request-local state, quotes or open SQLite connections
+        # across fork. Never build missing consensus books on the startup path.
+        from .trump import read_panel
+        if (not read_only or pro_enabled or demo_mode
+                or _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO"))
+                or not _env_int("SMARTMONEY_PUBLIC_PAYLOAD_CACHE_SECONDS", 30, 0, 300)):
+            return False
+        version = _market_stamp()
+        prepared = _prepared_market(version)
+        panel = read_panel(_cache_dir, db_path, _cached_public_payload, require_groups=False)
+        if panel and panel["selected"] and panel["others"]:
+            from .trump_sectors import reference
+            lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
+            _trump_ranking(panel, "others", lookup)
+        if prepared is not None:
+            _cockpit_flows(*version)
+        return panel is not None and prepared is not None
+
+    app.extensions["warm_public_market"] = warm_public_market
     return app
 
 

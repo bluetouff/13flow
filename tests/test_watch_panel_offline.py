@@ -48,6 +48,8 @@ def page(api):
 
 
 def test_read_only_incremental_and_independent(tmp_path, monkeypatch):
+    # Freeze only the response clock; persisted event times must remain identical.
+    monkeypatch.setattr("smartmoney.api._now_iso", lambda: "2026-05-01T00:00:00+00:00")
     path = tmp_path / "market.db"
     seed(path)
     api = client(tmp_path, monkeypatch)

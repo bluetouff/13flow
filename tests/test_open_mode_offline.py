@@ -1276,10 +1276,17 @@ def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, mon
     assert moves[one]["previous_quarter"] == "2025-12-31"
     assert moves[one]["filing"]["source_accessions"] == ["A2", "A3"]
     assert moves[one]["filing"]["total_value"] == 700
+    # The spelling index is populated once per market snapshot, not per ticker.
+    assert sum("SELECT DISTINCT ticker FROM holdings" in sql for sql in queries) == 1
+    cold_count = len(queries)
+    queries.clear()
+    assert client.get("/api/stocks/aapl").json == single
     count = len(queries)
+    assert count < cold_count
     queries.clear()
     batch = client.get("/api/watchlist/preview?tickers=AAPL,MSFT,MISSING,aapl").get_json()
     assert len(queries) == count
+    assert not any("SELECT DISTINCT ticker FROM holdings" in sql for sql in queries)
     assert sum("portfolio_holdings" in sql for sql in queries) == 2  # trusted and excluded
     items = {item["ticker"]: item for item in batch["items"]}
     assert len(batch["items"]) == 3
