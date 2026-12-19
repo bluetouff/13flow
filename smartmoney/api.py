@@ -41,7 +41,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from html import escape as html_escape
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import functools
 import secrets
@@ -1989,6 +1989,17 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             },
         ]
 
+    class StockScope(NamedTuple):
+        quality: dict
+        spellings: dict
+        current: dict
+        previous: dict
+        filings: dict
+        excluded: dict
+        amendments: dict
+        ordinary: tuple
+        typed: bool
+
     def _stock_scope(s, active):
         quality = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
         gate = quality["quality_gate"]
@@ -2001,9 +2012,6 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         latest = gate["current_quarter"]
         trusted = gate["trusted_ciks"]
         current, previous, filings = {}, {}, {}
-        if not trusted or not latest:
-            return quality, spellings, current, previous, filings
-
         # Select filings independently of the ticker: an exit still needs its
         # current filing, and a fund may have skipped the preceding quarter.
         for row in s.conn.execute(
@@ -2020,36 +2028,78 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             filings[row["accession"]] = filing
             period = current if row["report_date"] == latest else previous
             period[row["cik"]] = filing
-        return quality, spellings, current, previous, filings
+        # Excluded holders affect confidence, not values. Their comparison uses
+        # the previous dataset date, not the previous filing for each manager.
+        excluded = gate["excluded_ciks"]
+        affected = {acc: cik for cik, acc in s.conn.execute(
+            f"""SELECT cik, accession FROM latest_filings
+                WHERE cik IN ({_placeholders(excluded)})
+                  AND report_date IN (?, (SELECT MAX(report_date) FROM filings WHERE report_date<?))""",
+            (*excluded, latest, latest),
+        )} if excluded else {}
+        selected = filings.keys() | affected.keys()
+        composed = {acc for acc, in s.conn.execute("SELECT DISTINCT accession FROM filing_components")
+                    if acc in selected}
+        # The composition view computes weights over the entire filing before
+        # filtering tickers. Do this once per snapshot, never once per symbol.
+        amendments = {}
+        if composed:
+            for row in s.conn.execute(
+                f"""SELECT accession, cusip, ticker, issuer, title_of_class, value_usd, shares, weight
+                    FROM share_portfolio_holdings
+                    WHERE accession IN ({_placeholders(composed)}) AND put_call='' AND ticker IS NOT NULL
+                    ORDER BY accession, cusip""", tuple(composed),
+            ):
+                if row["ticker"].isascii():
+                    amendments.setdefault(row["ticker"].upper(), []).append(row)
+        ordinary = tuple(selected - composed)
+        # Legacy snapshots predate the distinction between shares and debt.
+        typed = any(r[1] == "sh_prn_type" for r in s.conn.execute("PRAGMA table_info(holdings)"))
+        return StockScope(quality, spellings, current, previous, filings, affected, amendments, ordinary, typed)
 
-    def _stock_positions(s, tickers, symbols, latest, filings):
+    def _stock_positions(s, tickers, scope):
         """Only read matching ordinary shares, including amended positions."""
+        latest = scope.quality["quality_gate"]["current_quarter"]
+        symbols = [raw for t in tickers for raw in scope.spellings.get(t, ())]
         positions = {}
         holders = {ticker: [] for ticker in tickers}
-        if filings and symbols:
-            for row in s.conn.execute(
+        affected_by_ticker = {ticker: set() for ticker in tickers}
+
+        def matching():
+            for ticker in tickers:
+                yield from scope.amendments.get(ticker, ())
+            if not scope.ordinary or not symbols:
+                return
+            shares = "AND sh_prn_type='SH'" if scope.typed else ""
+            yield from s.conn.execute(
                 f"""SELECT accession, cusip, ticker, issuer, title_of_class,
                            value_usd, shares, weight
-                    FROM share_portfolio_holdings
-                    WHERE accession IN ({_placeholders(filings)}) AND put_call=''
+                    FROM holdings
+                    WHERE accession IN ({_placeholders(scope.ordinary)}) AND put_call='' {shares}
                       AND ticker IN ({_placeholders(symbols)})
                     ORDER BY accession, cusip""",
-                (*filings, *symbols),
-            ):
-                ticker = row["ticker"].upper()
-                filing = filings[row["accession"]]
-                # All CUSIPs count as holders. As in load_portfolio, the first
-                # matching ordinary-share position drives each fund's move.
-                positions.setdefault((row["accession"], ticker), row)
-                if filing["report_date"] == latest:
-                    holders[ticker].append({
-                        **{k: filing[k] for k in ("label", "cik", "report_date", "filing_date",
-                                                 "form", "n_positions", "composition_status")},
-                        **row,
-                    })
+                (*scope.ordinary, *symbols),
+            )
+
+        for row in matching():
+            ticker = row["ticker"].upper()
+            acc = row["accession"]
+            if acc in scope.excluded:
+                affected_by_ticker[ticker].add(scope.excluded[acc])
+                continue
+            filing = scope.filings[acc]
+            # All CUSIPs count as holders. The first matching ordinary-share
+            # position in CUSIP order drives the fund's move.
+            positions.setdefault((acc, ticker), row)
+            if filing["report_date"] == latest:
+                holders[ticker].append({
+                    **{k: filing[k] for k in ("label", "cik", "report_date", "filing_date",
+                                             "form", "n_positions", "composition_status")},
+                    **row,
+                })
         for rows in holders.values():
             rows.sort(key=lambda r: (-r["value_usd"], r["cik"], r["cusip"]))
-        return positions, holders
+        return positions, holders, affected_by_ticker
 
     def _stock_move(prev_pos, curr_pos) -> str:
         if curr_pos is not None and prev_pos is None:
@@ -2141,29 +2191,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                version=version, immutable_snapshot=True)
             else:
                 scope = _stock_scope(s, active)
-            quality, spellings, current, previous, filings = scope
+            quality, current, previous = scope.quality, scope.current, scope.previous
             gate = quality["quality_gate"]
             latest = gate["current_quarter"]
-            symbols = [raw for t in tickers for raw in spellings.get(t, ())]
-            positions, holders = _stock_positions(s, tickers, symbols, latest, filings)
-            # Excluded holders affect confidence, never values or movements. The
-            # exclusion window uses the dataset's prior date, not each fund's.
-            excluded = gate["excluded_ciks"]
-            affected_by_ticker = {t: set() for t in tickers}
-            if excluded and symbols:
-                for row in s.conn.execute(
-                    f"""WITH selected AS (
-                            SELECT cik, accession FROM latest_filings
-                            WHERE cik IN ({_placeholders(excluded)})
-                              AND report_date IN (?, (SELECT MAX(report_date) FROM filings WHERE report_date<?))
-                        )
-                        SELECT DISTINCT lf.cik, UPPER(h.ticker) AS ticker FROM selected lf
-                        JOIN share_portfolio_holdings h ON h.accession=lf.accession
-                        WHERE h.accession IN (SELECT accession FROM selected)
-                          AND h.ticker IN ({_placeholders(symbols)}) AND h.put_call=''""",
-                    (*excluded, latest, latest, *symbols),
-                ):
-                    affected_by_ticker[row["ticker"]].add(row["cik"])
+            positions, holders, affected_by_ticker = _stock_positions(s, tickers, scope)
 
         excluded_funds = [d for d in gate["funds"] if not d["signal_eligible"]]
         trusted = sorted(gate["comparable_ciks"])
@@ -10228,6 +10259,13 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             _trump_ranking(panel, "others", lookup)
         if prepared is not None:
             _cockpit_flows(*version)
+        with Store(str(version[0]), read_only=True) as s:
+            s.conn.execute("BEGIN")
+            active = _public_active_ciks(s)
+            if _market_stamp() != version:
+                return False
+            _cached_public_payload("stock_scope", lambda: _stock_scope(s, active),
+                                   version=version, immutable_snapshot=True)
         return panel is not None and prepared is not None
 
     app.extensions["warm_public_market"] = warm_public_market

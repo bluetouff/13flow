@@ -1278,6 +1278,7 @@ def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, mon
     assert moves[one]["filing"]["total_value"] == 700
     # The spelling index is populated once per market snapshot, not per ticker.
     assert sum("SELECT DISTINCT ticker FROM holdings" in sql for sql in queries) == 1
+    assert any("FROM share_portfolio_holdings" in sql for sql in queries)
     cold_count = len(queries)
     queries.clear()
     assert client.get("/api/stocks/aapl").json == single
@@ -1287,7 +1288,10 @@ def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, mon
     batch = client.get("/api/watchlist/preview?tickers=AAPL,MSFT,MISSING,aapl").get_json()
     assert len(queries) == count
     assert not any("SELECT DISTINCT ticker FROM holdings" in sql for sql in queries)
-    assert sum("portfolio_holdings" in sql for sql in queries) == 2  # trusted and excluded
+    # One indexed read covers trusted and excluded managers; no amendment
+    # aggregation on the warm path, even when requesting a different ticker.
+    assert not any("portfolio_holdings" in sql for sql in queries)
+    assert sum("FROM holdings" in sql and "ticker IN" in sql for sql in queries) == 1
     items = {item["ticker"]: item for item in batch["items"]}
     assert len(batch["items"]) == 3
     assert items["AAPL"]["top_movements"] == single["movements"]
@@ -1296,6 +1300,13 @@ def test_watchlist_batches_filings_and_keeps_each_funds_comparison(tmp_path, mon
     assert items["MSFT"]["top_movements"][0]["curr_shares"] == 70
     assert items["MSFT"]["confidence"]["status"] == "ok"
     assert items["MISSING"]["confidence"]["status"] == "thin"
+    amended = client.get("/api/stocks/MSFT").json
+    assert amended["total_value_usd"] == 700 and amended["holders"][0]["weight"] == 1
+    with Store(path) as s:
+        s.conn.execute("UPDATE holdings SET ticker='OTHER' WHERE accession='A3'")
+    # Conflicting tickers on a composed security must not expose either raw lot.
+    for symbol in ("MSFT", "OTHER"):
+        assert client.get("/api/stocks/" + symbol).json["holder_count"] == 0
 
 
 def test_ticker_flow_stable_order_for_equal_values_and_multiple_cusips(tmp_path, monkeypatch):

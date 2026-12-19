@@ -2,6 +2,7 @@
 """User-run activation: qualify caches before changing the served release."""
 import argparse
 import fcntl
+import hashlib
 import json
 import re
 import math
@@ -34,6 +35,8 @@ STAMPED_FILES = [Path("/etc/systemd/system/13flow.service.d/version.conf"),
                  Path("/etc/systemd/system/13flow-pro.service.d/version.conf"),
                  Path("/etc/13flow/13flow-mcp.env")]
 CACHES = [f"confluence-{w}.json" for w in (30, 90, 180)] + ["confluence-history.jsonl"]
+# Pin the tested 48-page reader, independently of unrelated Watch releases.
+WATCH_READER = "45af8887972c7722c1b81e9b91f28b23355a5a1352a95ad79ea7d01cf25a2c56"
 # A release gets longer slices than the scheduled worker. Keep the combined
 # scan budget below the 24-hour lifetime of completed issuer checkpoints.
 SLICE_MINUTES = 90
@@ -259,11 +262,15 @@ def _activate(args, *, quality, check_watch=None):
     candidate.chmod(0o750)
     watch_db = DATA / "watch-v1.db"
     watch_target = candidate / watch_db.name
-    inputs = [DB, watch_db, DATA / "watch-reference.json", *(DATA / name for name in CACHES)]
+    reference = DATA / "watch-reference.json"
+    projection = DATA / "market-projection.json"
+    inputs = [DB, watch_db, reference, *(DATA / name for name in CACHES)]
+    if args.add_funds:
+        inputs.append(projection)
     stamps = {path: snapshot_stamp(path) for path in inputs} if quality else {}
     existing = {}
     for index, target in enumerate([*(DATA / name for name in CACHES), *TARGETS, *STAMPED_FILES,
-                                    *CONFLUENCE_UNITS, WORKER_ENV]):
+                                    *CONFLUENCE_UNITS, WORKER_ENV, *([reference, projection] if args.add_funds else [])]):
         if target.is_symlink():
             raise SystemExit("Unexpected target symlink; no changes made.")
         backup = saved / str(index)
@@ -325,12 +332,13 @@ def _activate(args, *, quality, check_watch=None):
             baseline.write_text(json.dumps({
                 "gate": {k: gate[k] for k in ("current_quarter", "trusted_ciks", "comparable_ciks", "excluded_ciks")},
                 "stream": journal["stream_id"], "head": journal["head"],
+                "previous_db": str(DB) if args.add_funds else None,
             }))
             os.chown(baseline, 0, gid)
             baseline.chmod(0o640)
             existing[DB] = backup_market(saved, candidate, uid, gid)
             print(f"SQLite backup verified: {existing[DB]}", flush=True)
-        for item in (watch_db, DATA / "watch-reference.json"):
+        for item in (watch_db, reference):
             if item.is_symlink() or (item.exists() and not item.is_file()):
                 raise RuntimeError("Unexpected Watch cache target")
             if item.exists():
@@ -361,7 +369,10 @@ def _activate(args, *, quality, check_watch=None):
             # Freeze names in the staging directory now that the unit has exited.
             os.chown(candidate, 0, gid)
             candidate.chmod(0o750)
-            for name in [DB.name, watch_db.name, *CACHES]:
+            outputs = [DB.name, watch_db.name, *CACHES]
+            if args.add_funds and (reference.exists() or os.path.lexists(candidate / reference.name)):
+                outputs.append(reference.name)
+            for name in outputs:
                 staged = candidate / name
                 if not snapshot_stamp(staged) or staged.stat().st_uid != uid:
                     raise RuntimeError(f"Missing or unsafe candidate output: {name}")
@@ -420,6 +431,16 @@ def _activate(args, *, quality, check_watch=None):
             os.replace(candidate / name, DATA / name)
         if watch_target.is_file() and not watch_target.is_symlink():
             os.replace(watch_target, watch_db)
+        if args.add_funds:
+            if (candidate / reference.name).exists():
+                os.replace(candidate / reference.name, reference)
+            # The staged read model is bound to the old path and inode stamp.
+            # Rebuild it as the ingest user before any worker starts.
+            run(["runuser", "-u", "flowingest", "-g", "flowapp", "--",
+                 APP / ".venv/bin/python", "-I", "-B", "-c",
+                 "import sys; sys.path.insert(0,sys.argv[1]); "
+                 "from smartmoney.public_projection import publish; publish(sys.argv[2],sys.argv[3])",
+                 source, DB, DATA])
         deploy_dir = work / "deployment"
         deploy_dir.mkdir(mode=0o700)
         log = saved / "deploy.log"
@@ -534,6 +555,10 @@ def main(argv=None):
         _, stream, head = zen["producer"](args.previous_sha)
         watch = zen["watch_release"](home)
         digest = zen["verify_watch"](watch, operator)
+        if args.add_funds:
+            reader = watch / "deploy/watch-panel.mjs"
+            if hashlib.sha256(reader.read_bytes()).hexdigest() != WATCH_READER:
+                raise RuntimeError("Install the verified 48-page Watch reader before adding funds")
         probe = Path(__file__).with_name("smoke-watch.mjs").read_bytes()
 
         def check_watch():

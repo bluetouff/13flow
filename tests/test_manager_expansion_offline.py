@@ -12,7 +12,7 @@ from smartmoney.confluence_cache import input_sha256
 from smartmoney.db import Store
 from smartmoney.edgar import Filing
 from smartmoney.quality import quality_gate_report
-from smartmoney.registry import ARCHIVES, SUPERINVESTORS, VERIFIED_CIKS, active_ciks, by_label
+from smartmoney.registry import ADDITIONAL_MANAGERS, ARCHIVES, SUPERINVESTORS, VERIFIED_CIKS, active_ciks, by_label
 from smartmoney.tracker import Tracker
 from smartmoney.watch_store import refresh
 from tests.test_db_offline import AAPL, KO, MSFT, _save
@@ -35,6 +35,7 @@ def collection_date(monkeypatch):
             return cls(2026, 12, 16)
 
     monkeypatch.setattr(tracker, "date", Today)
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", [FUND])
 
 
 class Archive:
@@ -77,6 +78,8 @@ def seed(store):
 
 
 def test_registry_and_existing_confluence_fingerprint(monkeypatch):
+    assert len(ADDITIONAL_MANAGERS) == 100
+    assert {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS} <= VERIFIED_CIKS
     assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
     assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
     assert not (active_ciks() & (set(ARCHIVES) | {"0000017018", "0001372349", "0001688906", "0002069999"}))
@@ -199,6 +202,19 @@ def test_addition_requires_a_filing_and_leaves_future_amendments_to_sync(monkeyp
         assert sec.reads == 3 and store.load_portfolio(CIK).total_value == 220
 
 
+def test_addition_ignores_absent_incumbents_and_never_redownloads_a_known_cik(monkeypatch):
+    sec = Archive()
+    sec.add(Q1, [(AAPL, 100, 10, "")])
+    sec.add(Q2, [(AAPL, 200, 20, "")])
+    with Store(":memory:") as store:
+        seed(store)
+        quality_release.expand_registry(store, sec, add_funds=True)
+        assert sec.listed == [CIK] and sec.reads == 2
+        with pytest.raises(ValueError, match="No new verified"):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        assert sec.listed == [CIK] and sec.reads == 2
+
+
 def test_addition_with_no_usable_baseline_cannot_activate_a_partial_lot(monkeypatch):
     monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [by_label("Berkshire Hathaway"), FUND])
     monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {OLD, CIK})
@@ -223,6 +239,8 @@ def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monk
             store.conn.backup(target)
         target.close()
     fingerprint = source.read_bytes()
+    refresh(path, candidate)
+    original_watch = (candidate / "watch-v1.db").read_bytes()
     monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(candidate))
     monkeypatch.setenv("SEC_UA", "offline")
     monkeypatch.setattr(quality_release, "PARENT", OLD)
@@ -235,15 +253,21 @@ def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monk
     sec.add(Q2, [(AAPL, 200, 20, "")])
     with pytest.raises(SystemExit):
         quality_release.main(["--db", str(source)])
+    monkeypatch.delenv("MASSIVE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="Missing Massive"):
+        quality_release.main(["--db", str(path), "--add-funds"])
+    monkeypatch.setenv("MASSIVE_API_KEY", "fixture")
     with monkeypatch.context() as context:
         context.setattr(quality_release, "PARENT", "0000000002")
         with pytest.raises(ValueError, match="Missing previous"):
             quality_release.main(["--db", str(path), "--add-funds"])
     assert sec.listed == []
     quality_release.main(["--db", str(path), "--add-funds"])
+    assert (candidate / "watch-v1.db").read_bytes() == original_watch
     with pytest.raises(ValueError, match="No new verified"):
         quality_release.main(["--db", str(path), "--add-funds"])
     assert sec.listed == [CIK]
+    assert sec.remaining == 103
     assert source.read_bytes() == fingerprint
     with Store(str(path), read_only=True) as store:
         assert len(store.stored_accessions(CIK)) == 2
@@ -262,22 +286,26 @@ def test_unit_correction_invalidates_existing_watch_observation():
 
 
 def test_watch_budget_preserves_symbols_and_stored_history(monkeypatch):
-    monkeypatch.setattr(watch_store, "PAGE_LIMIT", 1)
-    monkeypatch.setattr(watch_store, "PAGE_BYTES", 800)
+    monkeypatch.setattr(watch_store, "PAGE_BYTES", 2000)
     db = sqlite3.connect(":memory:")
     db.executescript(watch_store.SCHEMA)
-    rows = {ticker: dict(adds=1, trims=0, entries=0, exits=0) for ticker in ("AAPL", "MSFT")}
+    rows = {f"T{i:02d}": dict(adds=1, trims=0, entries=0, exits=0) for i in range(48)}
     for symbol in rows:
         for day in range(10):
             db.execute("INSERT INTO observations(ticker,observed,reasons,payload) VALUES(?,?,?,?)",
                        (symbol, f"2026-12-{day+1:02d}T00:00:00+00:00", '["coverage"]', json.dumps(rows[symbol])))
     with db:
-        digest, = watch_store._publish(db, rows)
-    payload = json.loads(db.execute("SELECT payload FROM pages WHERE digest=?", (digest,)).fetchone()[0])
+        digests = watch_store._publish(db, rows)
+    assert len(digests) == 48
+    payload = {}
+    for (page,) in db.execute("SELECT payload FROM pages"):
+        assert len(page.encode()) <= watch_store.PAGE_BYTES
+        payload.update(json.loads(page))
     assert set(payload) == set(rows)
+    assert all(len(v["history"]) == 10 for v in payload.values())
     assert all(v["history"][0]["observed"].startswith("2026-12-10") for v in payload.values())
-    assert db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 20
     with pytest.raises(ValueError, match="budget"), db:
-        watch_store._publish(db, {**rows, **{str(i): rows["AAPL"] for i in range(30)}})
-    assert db.execute("SELECT digest FROM pages").fetchall() == [(digest,)]
+        watch_store._publish(db, {**rows, "T48": {**rows["T00"], "issuer": "A" * 800}})
+    assert {digest for (digest,) in db.execute("SELECT digest FROM pages")} == set(digests)
+    assert db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 480
     db.close()

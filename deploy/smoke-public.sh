@@ -987,7 +987,7 @@ ok = (
     and type(data.get('head')) is int and data['head'] > 0
     and data['head'] == journal.get('head')
     and 0 < data['funds'] <= data['active']
-    and isinstance(pages, list) and 1 <= len(pages) <= 16
+    and isinstance(pages, list) and 1 <= len(pages) <= 48
     and all(re.fullmatch('[a-f0-9]{64}', digest) for digest in pages)
     and len(set(pages)) == len(pages)
 )

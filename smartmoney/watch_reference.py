@@ -6,11 +6,11 @@ import os
 import sqlite3
 import time
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import requests
 
-from .watch_metrics import SYMBOL
+from .watch_metrics import INDEX_SYMBOL, SYMBOL
 
 
 def load_reference(path, periods):
@@ -25,7 +25,7 @@ def load_reference(path, periods):
 def _validate(doc, periods):
     result = {}
     for symbol, data in doc["symbols"].items():
-        if not SYMBOL.fullmatch(symbol):
+        if not INDEX_SYMBOL.fullmatch(symbol):
             raise ValueError("Invalid reference symbol")
         ref = {}
         # Ticker Overview results may lack industry, market cap or both.
@@ -74,6 +74,56 @@ def _get(path, params, key, *, max_bytes=2_000_000):
         return payload
 
 
+def check_expansion(path, periods, missing, universe):
+    """Resolve newly ambiguous comparisons on a private candidate only."""
+    from .confluence_checkpoint import atomic_json
+    from .validation_prices import provider_symbol
+
+    if path.is_symlink():
+        raise ValueError("Invalid reference location")
+    saved = load_reference(path, periods) if path.exists() else {}
+    pending = {t for t in missing if "splits" not in saved.get(t, {})}
+    if not pending:
+        return
+    aliases = {provider_symbol(t, "massive"): t for t in pending}
+    if (len(aliases) != len(pending) or not all(INDEX_SYMBOL.fullmatch(t) for t in pending)
+            or any(provider_symbol(t, "massive") in aliases for t in universe - pending)):
+        raise ValueError("Ambiguous Watch symbol mapping")
+    key = os.environ.get("MASSIVE_API_KEY")
+    if not key:
+        raise ValueError("Massive reference required for ambiguous Watch comparisons")
+    # One complete dated market-wide list, never a request per symbol.
+    page = _get("/stocks/v1/splits", {
+        "execution_date.gte": (date.fromisoformat(periods[-1]) + timedelta(days=1)).isoformat(),
+        "execution_date.lte": periods[0], "limit": 5000,
+    }, key)
+    if (not page or page.get("status") != "OK" or page.get("next_url")
+            or not isinstance(page.get("results"), list) or not 0 < len(page["results"]) < 5000):
+        raise ValueError("Incomplete Massive split history")
+    events = {t: [] for t in pending}
+    for event in page["results"]:
+        day = date.fromisoformat(event["execution_date"]).isoformat()
+        ticker = event["ticker"]
+        if (not periods[-1] < day <= periods[0] or not isinstance(ticker, str)
+                or not ticker or ticker != ticker.strip() or not ticker.isprintable()):
+            raise ValueError("Invalid Massive corporate action")
+        symbol = aliases.get(provider_symbol(ticker, "massive"))
+        if symbol:
+            events[symbol].append({"ticker": symbol, "execution_date": day})
+    doc = {"asOf": periods[0], "from": periods[-1], "symbols": {}}
+    if saved:
+        doc = json.loads(path.read_bytes())
+    checked = datetime.now(timezone.utc).isoformat()
+    for symbol, results in events.items():
+        data = doc["symbols"].setdefault(symbol, {})
+        data.update(splits={"status": "OK", "results": results}, splitsCheckedAt=checked)
+    _validate(doc, periods)
+    if len(json.dumps(doc)) > 16_000_000:
+        raise ValueError("Reference export too large")
+    atomic_json(path, doc)
+    print(f"Watch: {len(pending)} split histories checked.", flush=True)
+
+
 def collect(directory, limit):
     """Explicit, resumable import from the public 13F universe only."""
     from .confluence_checkpoint import atomic_json
@@ -103,12 +153,12 @@ def collect(directory, limit):
             if saved["asOf"] == periods[0] and saved["from"] == periods[-1]:
                 _validate(saved, periods)
                 doc = saved
-        pending = [s for s in symbols if s not in doc["symbols"]]
+        pending = [s for s in symbols if "checkedAt" not in doc["symbols"].get(s, {})]
         for i, ticker in enumerate(pending[:limit], 1):
             if i > 1:
                 time.sleep(13)
             overview = _get("/v3/reference/tickers/" + ticker, {"date": periods[0]}, key)
-            record = {"checkedAt": datetime.now(timezone.utc).isoformat()}
+            record = {**doc["symbols"].get(ticker, {}), "checkedAt": datetime.now(timezone.utc).isoformat()}
             if overview is not None:
                 details = overview["results"]
                 record["overview"] = {k: details[k] for k in ("ticker", "market_cap", "currency_name", "sic_description")

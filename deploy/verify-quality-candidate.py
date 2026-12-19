@@ -3,12 +3,71 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
+import statistics
 import sys
+import time
+from contextlib import closing
+
+
+def verify_history(previous_db, candidate_db, periods, symbols):
+    """Run on closed snapshots before switching workers. Never attach writable live data."""
+    from smartmoney.watch_reference import load_reference
+    before, after = previous_db.parent, candidate_db.parent
+    watch = "watch-v1.db"
+    for source, target, tables in (
+        (previous_db, candidate_db, ("funds", "filings", "holdings", "filing_events")),
+        (before / watch, after / watch, ("observations",)),
+    ):
+        with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("ATTACH DATABASE ? AS prior", (source.as_uri() + "?mode=ro",))
+            for table in tables:
+                # Both identifiers come from the fixed lists above.
+                delta = f"SELECT * FROM prior.{table} EXCEPT SELECT * FROM main.{table}"
+                if db.execute(f"SELECT 1 FROM ({delta}) LIMIT 1").fetchone():
+                    raise RuntimeError(f"Historical rows changed: {table}")
+            if target.name == watch:
+                previous = {r[0] for r in db.execute("SELECT ticker FROM prior.current")}
+                current = {r[0] for r in db.execute("SELECT ticker FROM main.current")}
+                if not previous or current != symbols:
+                    raise RuntimeError("Watch manifest differs from stored symbols")
+                removed = previous - symbols
+                if removed:
+                    facts = load_reference(after / "watch-reference.json", periods)
+                    for ticker in removed:
+                        dates = facts.get(ticker, {}).get("splits", [])
+                        if not any(periods[1] < day <= periods[0] for day in dates):
+                            raise RuntimeError("Unexplained Watch symbol loss")
+    history = "confluence-history.jsonl"
+    with (before / history).open("rb") as old, (after / history).open("rb") as new:
+        while chunk := old.read(1024 * 1024):
+            if chunk != new.read(len(chunk)):
+                raise RuntimeError("Confluence history changed")
+        if not new.read(1):
+            raise RuntimeError("No new Confluence history")
+    print(f"History verified: filings, positions, journal, observations, signals; {len(removed)} splits.")
+
+
+def verify_stock_cpu(client):
+    if not client.application.extensions["warm_public_market"]():
+        raise RuntimeError("Candidate market preload failed")
+    for route in ("/stocks/", "/api/stocks/"):
+        samples = []
+        for ticker in ("AAPL", "MSFT", "AMZN", "GOOGL", "META", "NVDA", "TSLA"):
+            start = time.process_time()
+            response = client.get(route + ticker)
+            samples.append(1000 * (time.process_time() - start))
+            if response.status_code != 200:
+                raise RuntimeError("Missing stock detail")
+        median = statistics.median(samples)
+        print(f"{route} CPU ms: median={median:.2f} max={max(samples):.2f}")
+        if median >= 100 or max(samples) >= 500:
+            raise RuntimeError("Candidate stock CPU budget exceeded")
 
 
 def verify(client, sha, baseline=None):
     from smartmoney.watch_metrics import INDEX_SYMBOL
-    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT
+    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT, SYMBOL_LIMIT
 
     def get(path):
         response = client.get(path)
@@ -67,8 +126,16 @@ def verify(client, sha, baseline=None):
             net = counts[0] + counts[1] - counts[2] - counts[3]
             breadth[0 if net > 0 else 1 if net < 0 else 2] += 1
         symbols.update(rows)
-    if len(symbols) > 20_000 or breadth != panel["segments"]["all"]:
+    if len(symbols) > SYMBOL_LIMIT or breadth != panel["segments"]["all"]:
         raise RuntimeError("Incomplete Watch panel")
+    if baseline and baseline.get("previous_db"):
+        from smartmoney.registry import ADDITIONAL_MANAGERS
+        expected = set(baseline["gate"]["comparable_ciks"]) | {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
+        if (set(gate["comparable_ciks"]) != expected or panel["funds"] != len(expected)
+                or journal["head"] <= baseline["head"]):
+            raise RuntimeError("Incomplete manager expansion")
+        verify_history(Path(baseline["previous_db"]), Path(os.environ["SMARTMONEY_DB"]), panel["periods"], symbols)
+        verify_stock_cpu(client)
     from smartmoney.trump_profiles import PROFILES
     selected = set(gate["comparable_ciks"]) & PROFILES.keys()
     if selected:

@@ -4,6 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import filing_events
@@ -11,7 +14,7 @@ from .db import Store
 from .edgar import Filing
 from .filing_checks import refresh_units
 from .quality import data_quality_report, quality_gate_report
-from .registry import ARCHIVES, VERIFIED_CIKS, VERIFIED_MANAGERS, active_ciks, by_label
+from .registry import ADDITIONAL_MANAGERS, ARCHIVES, VERIFIED_CIKS, VERIFIED_MANAGERS, active_ciks, by_label
 from .repair import RepairClient, match_stored, repair_pending, verified_portfolio
 from .tracker import Tracker
 
@@ -105,10 +108,19 @@ def expand_registry(store, client, *, add_funds=False):
     """Keep the original repair path separate from incremental registry releases."""
     targets = VERIFIED_CIKS
     if add_funds:
-        present = {row[0] for row in store.conn.execute("SELECT DISTINCT cik FROM filings")}
-        targets = VERIFIED_CIKS - present
+        # A missing historical manager is not an invitation to backfill it.
+        # Limit the importer to the release roster, even on an incomplete copy.
+        roster = {fund.cik.zfill(10) for fund in ADDITIONAL_MANAGERS}
+        if len(roster) != len(ADDITIONAL_MANAGERS) or not roster <= VERIFIED_CIKS:
+            raise ValueError("Invalid manager addition roster")
+        present = {row[0].zfill(10) for row in store.conn.execute(
+            "SELECT cik FROM funds UNION SELECT cik FROM filings")}
+        targets = roster - present
         if not targets:
             raise ValueError("No new verified managers in this release")
+        # One submissions index, two filings, and headroom for amendments
+        # or recent index shards. Do not change the rate or repair budget.
+        client.remaining = min(400, 3 * len(targets) + 100)
         print(f"13F: {len(targets)} new managers, {len(VERIFIED_CIKS & present)} already stored.", flush=True)
     previous = quality_gate_report(store, active_ciks=active_ciks() - targets)
     if not previous["trusted_ciks"]:
@@ -129,10 +141,10 @@ def expand_registry(store, client, *, add_funds=False):
             or not set(previous["trusted_ciks"]).issubset(gate["trusted_ciks"])
             or not set(previous["excluded_ciks"]).issubset(gate["excluded_ciks"])
             or not set(previous["comparable_ciks"]).issubset(gate["comparable_ciks"])
-            or not VERIFIED_CIKS.issubset({f["cik"] for f in gate["funds"]})
-            or not VERIFIED_CIKS.intersection(gate["comparable_ciks"])):
+            or not targets.issubset({f["cik"] for f in gate["funds"]})
+            or (not add_funds and not targets.intersection(gate["comparable_ciks"]))):
         raise ValueError("Unexpected change to the reporting universe")
-    pending = targets - set(gate["comparable_ciks"])
+    pending = (roster if add_funds else targets) - set(gate["comparable_ciks"])
     if add_funds and pending:
         detail = ", ".join(
             f"{fund['label']} ({'/'.join(reason['code'] for reason in fund['reasons'])})"
@@ -144,6 +156,40 @@ def expand_registry(store, client, *, add_funds=False):
     return {"gate": gate["summary"], "excluded": gate["excluded_ciks"],
             "new_comparable": len(targets.intersection(gate["comparable_ciks"])),
             "new_pending": len(targets.difference(gate["comparable_ciks"]))}
+
+
+def check_watch_expansion(store, directory):
+    """Preview Watch without advancing its cursor or writing observations."""
+    from .watch_metrics import calculate
+    from .watch_reference import check_expansion, load_reference
+    from .watch_store import _panel, state
+
+    path = directory / "watch-v1.db"
+    reference = directory / "watch-reference.json"
+    if path.is_symlink() or not path.is_file() or reference.is_symlink():
+        raise ValueError("Missing or unsafe Watch snapshot")
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("BEGIN")
+        prior = state(db)
+        old = {row[0] for row in db.execute("SELECT ticker FROM current")}
+        panel, meta, _ = _panel(store, db, prior, datetime.now(timezone.utc).date().isoformat())
+        db.rollback()
+    periods = meta["periods"]
+    if (not old or prior["periods"] != periods or prior["stream"] != meta["stream"]
+            or not set(prior["funds"]).issubset(meta["funds"])):
+        raise ValueError("Watch comparison perimeter changed")
+    facts = load_reference(reference, periods) if reference.exists() else {}
+    rows, _ = calculate(panel, periods, facts)
+    missing = old - rows.keys()
+    if not missing:
+        return
+    check_expansion(reference, periods, missing, old | rows.keys())
+    facts = load_reference(reference, periods)
+    rows, _ = calculate(panel, periods, facts)
+    lost = old - rows.keys()
+    if any(not any(periods[1] < day <= periods[0] for day in facts[t]["splits"]) for t in lost):
+        raise ValueError("Unexplained Watch symbol loss")
+    print(f"Watch: {len(missing) - len(lost)} restored, {len(lost)} confirmed splits excluded.", flush=True)
 
 
 def main(argv=None):
@@ -158,6 +204,8 @@ def main(argv=None):
             or path.resolve().parent == Path("/var/lib/13flow")
             or path.stat().st_nlink != 1):
         parser.error("Expected an isolated market candidate in the staging directory")
+    if args.add_funds and not os.environ.get("MASSIVE_API_KEY"):
+        raise ValueError("Missing Massive reference access. No import started.")
     client = RepairClient(os.environ["SEC_UA"])
     with Store(str(path)) as store:
         # Already migrated snapshots must not repeat the historical repairs.
@@ -166,6 +214,8 @@ def main(argv=None):
                 raise ValueError("Missing previous 13F migration, registry addition cancelled")
             prepare(store, client)
         print(json.dumps(expand_registry(store, client, add_funds=args.add_funds)), flush=True)
+        if args.add_funds:
+            check_watch_expansion(store, path.parent)
 
 
 if __name__ == "__main__":

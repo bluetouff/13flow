@@ -1,5 +1,6 @@
 """Exercise the release transaction locally, with no root commands or network."""
 import ast
+import hashlib
 import importlib.util
 import io
 import json
@@ -43,6 +44,10 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
     seen = []
     lock = tmp_path / "watch.lock"
     watch = tmp_path / "watch"
+    reader = watch / "deploy/watch-panel.mjs"
+    reader.parent.mkdir(parents=True)
+    reader.write_bytes(b"fixture")
+    monkeypatch.setattr(release, "WATCH_READER", hashlib.sha256(reader.read_bytes()).hexdigest())
     digests = iter(["initial", "changed" if changed else "initial"])
     zen = runpy.run_path(str(SCRIPT.with_name("13flow-deploy")))
     zen.update(WATCH_LOCK=lock, trusted=lambda *a: None, check_services=lambda: seen.append("services"),
@@ -71,6 +76,14 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
     monkeypatch.setenv("SUDO_USER", "operator")
     monkeypatch.setattr(release.pwd, "getpwnam", lambda _: SimpleNamespace(pw_dir=str(tmp_path), pw_uid=1000))
     args = [mode, "--sha", SHA, "--previous-sha", PREVIOUS]
+    if mode == "--add-funds":
+        with monkeypatch.context() as context:
+            context.setattr(release, "WATCH_READER", "0" * 64)
+            context.setitem(zen, "verify_watch", lambda *a: "initial")
+            with pytest.raises(RuntimeError, match="48-page"):
+                release.main(args)
+            assert seen == ["services"]
+            seen.clear()
     if changed:
         with pytest.raises(RuntimeError, match="Watch changed"):
             release.main(args)
@@ -225,7 +238,10 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         candidate = next(data.glob("13flow-cache-*/candidate"))
         if quality:
             assert json.loads((candidate.parent / "baseline.json").read_text()) == {
-                "gate": baseline, "stream": journal["stream_id"], "head": 10}
+                "gate": baseline, "stream": journal["stream_id"], "head": 10,
+                "previous_db": str(release.DB) if args.add_funds else None}
+            if args.add_funds:
+                (candidate / "watch-reference.json").write_text("new reference")
             _insert(candidate / release.DB.name, "new market")
             _insert(candidate / watch.name, "new watch")
             assert _messages(release.DB) == ["live market"]
@@ -258,8 +274,13 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
             return replace(src, dst)
 
         monkeypatch.setattr(release.os, "replace", fail_partial)
+    additions = quality and failure_phase in ("reader", None)
+    if additions:
+        for name in ("watch-reference.json", "market-projection.json"):
+            (data / name).write_text("previous content")
+            previous_files.append(data / name)
     args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout",
-                           quality_release=quality, add_funds=False)
+                           quality_release=quality and not additions, add_funds=additions)
     def check_watch():
         assert _messages(release.DB) == ["live market", "new market"]
         raise RuntimeError("Reader rejected candidate")
@@ -273,6 +294,9 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         assert all(path.read_text() == "previous content" for path in previous_files)
     else:
         release.activate(args)
+        if additions:
+            assert (data / "watch-reference.json").read_text() == "new reference"
+            assert any(cmd[0] == "runuser" and str(release.DB) in cmd for cmd in commands)
         assert json.loads((data / "confluence-90.json").read_text())["kpis"]["n_signals"] == 1
         if not quality:
             assert (data / "watch-v1.db").read_text() == "candidate Watch history"
@@ -372,6 +396,55 @@ def test_quality_driver_stages_once_when_confluence_yields(release, tmp_path, mo
     for quality in (False, True):
         body = release.driver_body(tmp_path, candidate, tmp_path / "probe.py", SHA, quality)
         assert "--reuse-form4-lists" not in body and "--add-funds" not in body
+
+
+def test_candidate_rejects_lost_history_and_unexplained_symbols(tmp_path):
+    verify = runpy.run_path(str(SCRIPT.with_name("verify-quality-candidate.py")))["verify_history"]
+    before, after = tmp_path / "old", tmp_path / "new"
+    periods = ["2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30"]
+    for folder in (before, after):
+        folder.mkdir()
+        with closing(sqlite3.connect(folder / "market.db")) as db, db:
+            for table in ("funds", "filings", "holdings", "filing_events"):
+                db.execute(f"CREATE TABLE {table} (value TEXT)")
+                db.execute(f"INSERT INTO {table} VALUES ('original')")
+        with closing(sqlite3.connect(folder / "watch-v1.db")) as db, db:
+            db.executescript("CREATE TABLE observations(seq INTEGER); INSERT INTO observations VALUES(1);"
+                             "CREATE TABLE current(ticker TEXT); INSERT INTO current VALUES('AAPL');")
+            if folder == before:
+                db.execute("INSERT INTO current VALUES ('ABC')")
+        (folder / "confluence-history.jsonl").write_bytes(b"first\n")
+    args = before / "market.db", after / "market.db", periods, {"AAPL"}
+    ref = after / "watch-reference.json"
+    for date in (periods[1], periods[0]):
+        ref.write_text(json.dumps({"asOf": periods[0], "from": periods[-1], "symbols": {
+            "ABC": {"splits": {"status": "OK", "results": [{"ticker": "ABC", "execution_date": date}]}}}}))
+        with pytest.raises(RuntimeError, match="Unexplained" if date == periods[1] else "No new"):
+            verify(*args)
+    history = after / "confluence-history.jsonl"
+    history.write_bytes(b"other\nnew\n")
+    with pytest.raises(RuntimeError, match="history changed"):
+        verify(*args)
+    history.write_bytes(b"first\nnew\n")
+    verify(*args)
+    for file, table in (("watch-v1.db", "observations"), ("market.db", "holdings")):
+        with closing(sqlite3.connect(after / file)) as db, db:
+            db.execute(f"DELETE FROM {table}")
+        with pytest.raises(RuntimeError, match=table):
+            verify(*args)
+
+
+def test_stock_cpu_gate_blocks_slow_or_unprepared_workers(monkeypatch):
+    verify = runpy.run_path(str(SCRIPT.with_name("verify-quality-candidate.py")))["verify_stock_cpu"]
+    client = SimpleNamespace(application=SimpleNamespace(extensions={"warm_public_market": lambda: False}),
+                             get=lambda route: SimpleNamespace(status_code=200))
+    with pytest.raises(RuntimeError, match="preload"):
+        verify(client)
+    client.application.extensions["warm_public_market"] = lambda: True
+    with monkeypatch.context() as context:
+        context.setattr(verify.__globals__["time"], "process_time", iter(range(14)).__next__)
+        with pytest.raises(RuntimeError, match="CPU budget"):
+            verify(client)
 
 
 def test_staged_candidate_uses_the_real_read_only_api(release, tmp_path, monkeypatch):

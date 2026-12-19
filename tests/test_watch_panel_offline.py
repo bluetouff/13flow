@@ -292,6 +292,44 @@ def test_resolution_without_new_filing_is_seen(tmp_path, monkeypatch):
     assert set(page(api)) == {"AAPL", "MSFT"}
 
 
+def test_addition_checks_only_missing_symbols_and_preserves_split_dates(tmp_path, monkeypatch):
+    from smartmoney import watch_reference
+    path = tmp_path / "watch-reference.json"
+    path.write_text(json.dumps({"asOf": PERIODS[0], "from": PERIODS[-1], "symbols": {
+        "AAPL": {"overview": {"ticker": "AAPL", "sic_description": "Computers"}}}}))
+    missing = {"LEN/B", "AAPL"}
+    universe = missing | {"MSFT"}
+    monkeypatch.delenv("MASSIVE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="required"):
+        watch_reference.check_expansion(path, PERIODS, missing, universe)
+    with pytest.raises(ValueError, match="Ambiguous"):
+        watch_reference.check_expansion(path, PERIODS, missing, universe | {"LEN.B"})
+    monkeypatch.setenv("MASSIVE_API_KEY", "fixture")
+    calls = []
+    events = [{"ticker": "LEN.B", "execution_date": PERIODS[0]},
+              {"ticker": "MSFT", "execution_date": PERIODS[1]}]
+    def get(route, params, key):
+        assert route == "/stocks/v1/splits"
+        assert params == {"limit": 5000, "execution_date.gte": "2025-04-01", "execution_date.lte": PERIODS[0]}
+        calls.append(route)
+        return reply
+    monkeypatch.setattr(watch_reference, "_get", get)
+    initial = path.read_bytes()
+    for reply in (None, {"status": "OK", "results": []},
+                  {"status": "OK", "results": events, "next_url": "pending"},
+                  {"status": "OK", "results": [{"ticker": "AAPL", "execution_date": PERIODS[-1]}]}):
+        with pytest.raises(ValueError):
+            watch_reference.check_expansion(path, PERIODS, missing, universe)
+        assert path.read_bytes() == initial
+    calls.clear()
+    reply = {"status": "OK", "results": events}
+    for _ in range(2):
+        watch_reference.check_expansion(path, PERIODS, missing, universe)
+    assert len(calls) == 1
+    assert load_reference(path, PERIODS) == {
+        "LEN/B": {"splits": [PERIODS[0]]}, "AAPL": {"splits": [], "sector": "Computers"}}
+
+
 def test_reference_collector_resumes_without_recording_provider_payload(tmp_path, monkeypatch):
     from smartmoney import watch_reference
     path = tmp_path / "market.db"
