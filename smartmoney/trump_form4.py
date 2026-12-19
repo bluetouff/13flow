@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
-from .confluence_cache import read_cache
+from .confluence_cache import read_cache, snapshot_stamp
 from .forms4 import Form4Client, _safe_xml, _txt, _value_of
 from .trump_people import OWNERS, PEOPLE
 from .watch_metrics import ACCESSION
@@ -139,8 +139,8 @@ def refresh_owners(directory, client, observed):
     return len(rows)
 
 
-def _snapshot(path):
-    data = read_cache(path)
+def _snapshot(path, stamp):
+    data = read_cache(path, stamp=stamp)
     since = date.fromisoformat(data["since"])
     observed = datetime.fromisoformat(data["observed"])
     if (data["owners"] != sorted(OWNERS) or observed.utcoffset() != timedelta(0)
@@ -159,9 +159,9 @@ def _snapshot(path):
 def people_activity(directory, cached, person="", fund="", kind="", query="", page=1):
     path = Path(directory) / FILE
     try:
-        stat = path.lstat()
-        observed, docs = cached("trump_people", lambda: _snapshot(path),
-                                version=(stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        stamp = snapshot_stamp(path)
+        observed, docs = cached("trump_people", lambda: _snapshot(path, stamp),
+                                version=stamp, immutable_snapshot=True)
         if not timedelta() <= datetime.now(timezone.utc) - observed <= timedelta(hours=48):
             return None
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):

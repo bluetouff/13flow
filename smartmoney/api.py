@@ -656,6 +656,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _cached_public_payload(name: str, factory, *, version=None, immutable_snapshot=False):
         ttl = _env_int("SMARTMONEY_PUBLIC_PAYLOAD_CACHE_SECONDS", 30, 0, 300)
+        # Derived public summaries (product, readiness, security, etc.) must
+        # also expire on a 13F correction, even within their short TTL.
+        if ttl > 0 and version is None and read_only:
+            version = _market_stamp()
         now = time.time()
         if ttl > 0:
             cached = public_payload_cache.get(name)
@@ -1536,28 +1540,43 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     def funds():
         return jsonify(_fund_directory())
 
+    def _market_view(name, build):
+        # Writable stores can be initialized on their first read. Only a
+        # published read-only database has a usable identity before opening.
+        version = _market_stamp() if read_only else None
+
+        def factory():
+            prepared = _prepared_market(version) if version else None
+            if prepared is not None:
+                return prepared[name]
+            with store() as s:
+                s.conn.execute("BEGIN")
+                return build(s, _public_active_ciks(s))
+
+        if not version:
+            return factory()
+        return _cached_public_payload(name, factory, version=version, immutable_snapshot=True)
+
     def _fund_directory() -> list[dict]:
-        s = store()
-        try:
-            active = _public_active_ciks(s)
-            rows = _fund_rows(s, active)
-            timelines = s.fund_value_timelines(active)
-            out = []
-            for r in rows:
-                cik = r["cik"]
-                series = timelines[cik]
-                latest = series[-1] if series else None
-                out.append({
-                    "cik": cik, "label": r["label"], "manager": r["manager"],
-                    "latest_quarter": latest["report_date"] if latest else None,
-                    "n_quarters": len(series),
-                    "aum": latest["total_value"] if latest else None,
-                    "n_positions": latest["n_positions"] if latest else None,
-                    "aum_series": [{"q": x["report_date"], "aum": x["total_value"]} for x in series],
-                })
-            return out
-        finally:
-            s.close()
+        return _market_view("funds", _fund_snapshot)
+
+    def _fund_snapshot(s, active):
+        rows = _fund_rows(s, active)
+        timelines = s.fund_value_timelines(active)
+        out = []
+        for r in rows:
+            cik = r["cik"]
+            series = timelines[cik]
+            latest = series[-1] if series else None
+            out.append({
+                "cik": cik, "label": r["label"], "manager": r["manager"],
+                "latest_quarter": latest["report_date"] if latest else None,
+                "n_quarters": len(series),
+                "aum": latest["total_value"] if latest else None,
+                "n_positions": latest["n_positions"] if latest else None,
+                "aum_series": [{"q": x["report_date"], "aum": x["total_value"]} for x in series],
+            })
+        return out
 
     @app.get("/api/events/filings")
     def filing_events_ep():
@@ -4996,18 +5015,15 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "history": rows,
         })
 
-    @functools.lru_cache(maxsize=1)
-    def _market_status(version):
-        return _live_status_payload(version)
-
     def live_status_payload() -> dict:
         version = _market_stamp()
-        return _cached_public_payload(
-            "live_status", lambda: {**_market_status(version), "generated_at": _now_iso()},
-            version=version,
-        )
+        live, _ = _market_status(version)
+        return {**live, "generated_at": _now_iso()}
 
-    def _live_status_payload(version) -> dict:
+    @functools.lru_cache(maxsize=1)
+    def _market_status(version):
+        # Keep coverage and the quality gate with the status they describe.
+        # The full report is internal: never include it in the public status.
         generated_at = _now_iso()
         prepared = _prepared_market(version)
         s = Store(str(version[0]), read_only=True)
@@ -5048,13 +5064,14 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             ).fetchall()
             if prepared is not None and _market_stamp() == version:
                 coverage = prepared["coverage"]
+                quality_report = quality_view(prepared["quality"], 100.0, 1)
             else:
                 coverage = s.coverage(latest, active) if latest else {
                     "overall_value_share": None,
                     "value_unresolved": None,
                     "per_fund": [],
                 }
-            quality_report = data_quality_report(s, limit=1, active_ciks=active, include_gate=True)
+                quality_report = data_quality_report(s, limit=1, active_ciks=active, include_gate=True)
             quality = quality_report["summary"]
             gate = quality_report["quality_gate"]
         finally:
@@ -5119,7 +5136,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "quarantined_funds": gate["summary"]["quarantined_funds"],
             },
             "public_endpoints": ["/api/live-status", "/api/version", "/api/funds", "/api/data-quality"],
-        }
+        }, quality_report
 
     @app.get("/api/live-status")
     def live_status_ep():
@@ -6009,17 +6026,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
 
     def coverage_quality_payload() -> dict:
-        return _cached_public_payload("coverage_quality", _coverage_quality_payload)
-
-    def _coverage_quality_payload() -> dict:
-        live = live_status_payload()
-        s = store()
-        try:
-            active = _public_active_ciks(s)
-            report = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
-            gate = report["quality_gate"]
-        finally:
-            s.close()
+        live, report = _market_status(_market_stamp())
+        gate = report["quality_gate"]
         excluded = [f for f in gate.get("funds", []) if not f.get("signal_eligible")]
         trusted = [f for f in gate.get("funds", []) if f.get("signal_eligible")]
         return {
@@ -6942,52 +6950,56 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         state["day_count"] = int(state.get("day_count", 0)) + 1
         return {"token_hash": key, "limits": limits, "remaining_day": max(0, int(limits["per_day"]) - state["day_count"])}, None
 
+    def _trust_snapshot(s, active):
+        # Resolve the latest revision before excluding incomplete amendment chains.
+        rows = []
+        latest = s.latest_filing_metadata(active)
+        accessions = [r["accession"] for r in latest if r["composition_status"] == "complete"]
+        if accessions:
+            # Bound parameters let SQLite seek into both branches of
+            # portfolio_holdings. Each selected accession represents one fund.
+            cur = s.conn.execute(
+                f"""SELECT COALESCE(NULLIF(ticker, ''), cusip) AS symbol,
+                       COUNT(DISTINCT accession) AS fund_count,
+                       SUM(COALESCE(value_usd, 0)) AS value_usd,
+                       COUNT(*) AS position_count
+                FROM portfolio_holdings
+                WHERE accession IN ({_placeholders(accessions)})
+                  AND accession NOT IN (SELECT accession FROM filing_unit_flags)
+                  AND cusip NOT IN ('','000000000') AND shares>0 AND value_usd>0
+                  AND COALESCE(NULLIF(ticker, ''), cusip) IS NOT NULL
+                GROUP BY symbol
+                ORDER BY value_usd DESC, fund_count DESC, symbol ASC
+                LIMIT 250""",
+                accessions,
+            )
+            rows = [dict(r) for r in cur]
+        return {
+            "data_as_of": max((r["data_as_of"] for r in latest if r["data_as_of"] is not None), default=None),
+            "latest_13f_quarter": max((r["report_date"] for r in latest), default=None),
+            "rows": rows,
+        }
+
     def trust_artifact_payload() -> dict:
-        def factory():
-            rows = []
-            with store() as s:
-                # Read dates and holdings from the same snapshot. Select each fund's
-                # latest revision before excluding incomplete amendment chains.
-                s.conn.execute("BEGIN")
-                latest = s.latest_filing_metadata(_public_active_ciks(s))
-                accessions = [r["accession"] for r in latest if r["composition_status"] == "complete"]
-                if accessions:
-                    # Bound parameters let SQLite seek into both branches of
-                    # portfolio_holdings. Each selected accession represents one fund.
-                    cur = s.conn.execute(
-                        f"""SELECT COALESCE(NULLIF(ticker, ''), cusip) AS symbol,
-                               COUNT(DISTINCT accession) AS fund_count,
-                               SUM(COALESCE(value_usd, 0)) AS value_usd,
-                               COUNT(*) AS position_count
-                        FROM portfolio_holdings
-                        WHERE accession IN ({_placeholders(accessions)})
-                          AND accession NOT IN (SELECT accession FROM filing_unit_flags)
-                          AND cusip NOT IN ('','000000000') AND shares>0 AND value_usd>0
-                          AND COALESCE(NULLIF(ticker, ''), cusip) IS NOT NULL
-                        GROUP BY symbol
-                        ORDER BY value_usd DESC, fund_count DESC, symbol ASC
-                        LIMIT 250""",
-                        accessions,
-                    )
-                    rows = [dict(r) for r in cur]
-            return {
-                "app": "13flow",
-                "generated_at": _now_iso(),
-                "git_sha": _git_sha(),
-                "artifact_type": "trust_layer_not_alpha",
-                "scope": "latest complete public 13F portfolios aggregated by symbol across tracked active funds",
-                "ticker_count": len(rows),
-                "sample_limit": 250,
-                "larger_than_legacy_25_ticker_validation_sample": len(rows) > 25,
-                "legacy_validation_sample_tickers": 25,
-                "public_validation_claim": False,
-                "alpha_claim": False,
-                "value_claim": "trust layer: source-linked coverage, quality boundary and machine-readable evidence; not signal alpha",
-                "data_as_of": max((r["data_as_of"] for r in latest if r["data_as_of"] is not None), default=None),
-                "latest_13f_quarter": max((r["report_date"] for r in latest), default=None),
-                "rows": rows,
-            }
-        return _cached_public_payload("trust_artifact", factory)
+        snapshot = _market_view("trust", _trust_snapshot)
+        rows = snapshot["rows"]
+        return {
+            "app": "13flow",
+            "generated_at": _now_iso(),
+            "git_sha": _git_sha(),
+            "artifact_type": "trust_layer_not_alpha",
+            "scope": "latest complete public 13F portfolios aggregated by symbol across tracked active funds",
+            "ticker_count": len(rows),
+            "sample_limit": 250,
+            "larger_than_legacy_25_ticker_validation_sample": len(rows) > 25,
+            "legacy_validation_sample_tickers": 25,
+            "public_validation_claim": False,
+            "alpha_claim": False,
+            "value_claim": "trust layer: source-linked coverage, quality boundary and machine-readable evidence; not signal alpha",
+            "data_as_of": snapshot["data_as_of"],
+            "latest_13f_quarter": snapshot["latest_13f_quarter"],
+            "rows": rows,
+        }
 
     @app.get("/api/sandbox/key")
     def sandbox_key_ep():
@@ -7064,7 +7076,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     # ---- dashboard ------------------------------------------------------
     @functools.lru_cache(maxsize=1)
     def _dashboard_live_status(path, _db_stamp, _registry) -> dict[str, str]:
-        status = _market_status((path, _db_stamp, _registry))
+        status, _ = _market_status((path, _db_stamp, _registry))
         counts = status["counts"]
         quality = status["quality_summary"]
         latest_s = status["latest_13f_quarter"] or "n/a"
@@ -7507,16 +7519,51 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
         return version, ranking
 
+    def _trump_fragment(data, lang, *, level="holdings", base="others", view="all", query="",
+                        person="", fund="", kind="", sector="", measure="absolute", display="table"):
+        from .trump import sector_chart
+        from .trump_sectors import DIVISIONS
+        from .trump_people import OWNERS, PEOPLE
+        from .trump_profiles import GROUPS, PROFILES
+        from .watch_metrics import SYMBOL
+
+        fr = lang == "fr"
+        path = "/fr/trump" if fr else "/trump"
+        funds = {} if demo_mode else {f["cik"]: f for f in _fund_directory() if f["latest_quarter"]}
+        return render_template(
+            "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
+            query=query, view=view, base=base, path=path, valid_symbol=SYMBOL.fullmatch,
+            sector=sector, measure=measure, display=display, divisions=DIVISIONS,
+            chart=sector_chart(data, measure) if data and data.get("sectors") else None,
+            level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
+            covered_funds={c for owner in OWNERS.values() for c in owner.funds},
+            sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),
+        )
+
+    def _trump_default(panel, lookup, lang):
+        # The caller has already checked Watch age, journal and current 13F inputs.
+        # Only the two public fragments and the default API body can be retained.
+        from .trump import compare
+        version, prepared = _trump_ranking(panel, "others", lookup)
+
+        def render():
+            data = compare(panel, prepared=prepared)
+            return jsonify(data).get_data() if lang is None else _trump_fragment(data, lang)
+
+        return _cached_public_payload(
+            "trump_body_" + (lang or "api"), render,
+            version=(version, _market_stamp()), immutable_snapshot=True,
+        )
+
     @app.get("/trump")
     @app.get("/fr/trump")
     @app.get("/api/trump")
     def trump_watch():
-        from .trump import compare, issuer_activity, read_panel, sector_chart
+        from .trump import compare, issuer_activity, read_panel
         from .trump_sectors import DIVISIONS, reference
         from .trump_form4 import people_activity
-        from .trump_people import OWNERS, PEOPLE
-        from .trump_profiles import GROUPS, PROFILES
-        from .watch_metrics import SYMBOL
+        from .trump_people import OWNERS
+        from .trump_profiles import PROFILES
 
         level = request.args.get("level", "holdings")
         base = request.args.get("base", "others")
@@ -7544,48 +7591,35 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or not re.fullmatch(r"[A-Z0-9./-]{0,12}", query) or not re.fullmatch(r"[1-9][0-9]{0,5}", page)):
             abort(400)
         data = None
-        comparison_version = None
+        lang = "fr" if request.path == "/fr/trump" else "en"
         if not demo_mode and not _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
             if level == "people":
                 data = people_activity(_cache_dir, _cached_public_payload, person, fund, kind, query, int(page))
             else:
                 panel = read_panel(_cache_dir, db_path, _cached_public_payload)
                 if panel and level == "issuers":
-                    data = issuer_activity(panel, _cache_dir, db_path, _cached_public_payload, fund, kind, query, int(page))
+                    data = issuer_activity(panel, app.extensions["confluence_snapshot"], db_path,
+                                           _cached_public_payload, fund, kind, query, int(page))
                 elif panel:
                     lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
                     if sector and not lookup and request.path == "/api/trump":
                         return jsonify(error="sector_unavailable"), 503
                     if view in {"weight", "divergent"} and not panel["weights"] and request.path == "/api/trump":
                         return jsonify(error="exposure_unavailable"), 503
-                    comparison_version, prepared = _trump_ranking(panel, base, lookup)
+                    if (base == "others" and view == "all" and not query and page == "1"
+                            and not sector and measure == "absolute" and display == "table"):
+                        if request.path == "/api/trump":
+                            return Response(_trump_default(panel, lookup, None), mimetype="application/json")
+                        body = _trump_default(panel, lookup, lang)
+                        return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
+                    _, prepared = _trump_ranking(panel, base, lookup)
                     data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
             return jsonify(data) if data else (jsonify(error=error), 503)
 
-        fr = request.path == "/fr/trump"
-        lang = "fr" if fr else "en"
-        funds = {} if demo_mode else {f["cik"]: f for f in _cached_public_payload("overview_funds", _fund_directory)
-                                      if f["latest_quarter"]}
-        def fragment():
-            return render_template(
-                "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
-                query=query, view=view, base=base, path=request.path, valid_symbol=SYMBOL.fullmatch,
-                sector=sector, measure=measure, display=display, divisions=DIVISIONS,
-                chart=sector_chart(data, measure) if data and data.get("sectors") else None,
-                level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
-                covered_funds={c for owner in OWNERS.values() for c in owner.funds},
-                sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),
-            )
-
-        # Only the two canonical public fragments are retained; every response
-        # still receives a fresh CSP nonce and the standard no-store headers.
-        if comparison_version is not None and not request.args:
-            body = _cached_public_payload("trump_body_" + lang, fragment,
-                                          version=(comparison_version, funds))
-        else:
-            body = fragment()
+        body = _trump_fragment(data, lang, level=level, base=base, view=view, query=query,
+                               person=person, fund=fund, kind=kind, sector=sector, measure=measure, display=display)
         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
 
     @app.get("/funds")
@@ -10113,7 +10147,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
         status = "LIVE EDGAR" if live["public_state"] == "LIVE" and not live["uses_synthetic_data"] else live["public_state"]
         # Match the existing status cache policy. Do not fetch quotes, insiders
         # or run the signal pipeline for an overview page.
-        funds = _cached_public_payload("overview_funds", _fund_directory)
+        funds = _fund_directory()
         latest = live.get("latest_13f_quarter")
         ranked = sorted(
             (f for f in funds if f["latest_quarter"] == latest and f["aum"] is not None),
@@ -10287,6 +10321,8 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
                 raise ValueError("No current market")
             quality = _quality_snapshot(s)
             return {
+                "funds": _fund_snapshot(s, active),
+                "trust": _trust_snapshot(s, active),
                 "quality": quality,
                 "stocks": _stock_directory(s, quality["quality_gate"]),
                 "buys": _consensus_book(version[0], "buys"),
@@ -10311,9 +10347,15 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
         if panel and panel["selected"] and panel["others"]:
             from .trump_sectors import reference
             lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
-            _trump_ranking(panel, "others", lookup)
+            if prepared is not None:
+                with app.app_context():
+                    for lang in ("en", "fr", None):
+                        _trump_default(panel, lookup, lang)
+            else:
+                _trump_ranking(panel, "others", lookup)
         if prepared is not None:
             _cockpit_flows(*version)
+            _market_status(version)
             # Share the encoded rankings before fork. Only file contents are
             # memoized: each reader still checks time and its current 13F scope.
             from .confluence_cache import cache_statuses

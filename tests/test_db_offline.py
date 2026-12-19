@@ -181,6 +181,9 @@ def test_fund_lists_read_histories_once_and_keep_empty_funds(tmp_path, monkeypat
     statements.clear()
     html = client.get("/funds").get_data(as_text=True)
     assert "Empty" in html and "Inactive" not in html and "2 positions" in html
+    assert not statements, "HTML must reuse the same fund histories as the API"
+    monkeypatch.setenv("SMARTMONEY_PUBLIC_PAYLOAD_CACHE_SECONDS", "0")
+    assert client.get("/funds").get_data(as_text=True).count("2 positions") == 1
     assert sum("portfolio_filings" in sql for sql in statements) == 1
 
 

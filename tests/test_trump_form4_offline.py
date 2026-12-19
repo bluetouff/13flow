@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -130,6 +131,29 @@ def test_atomic_resumption_and_read_only_owner_filters(tmp_path, monkeypatch):
     assert not (tmp_path / "watch-v1.db").exists()
 
 
+def test_people_snapshot_expires_without_a_file_change(tmp_path, monkeypatch):
+    from smartmoney import trump_form4
+
+    seed(tmp_path)
+    http = client(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc)
+    f4, _ = collector(tmp_path, monkeypatch, now)
+    refresh_owners(tmp_path, f4, now)
+    url = "/api/trump?level=people"
+    assert http.get(url).status_code == 200
+    monkeypatch.setattr(trump_form4, "_snapshot", lambda *_: pytest.fail("unnecessary reload"))
+    monkeypatch.setattr(time, "time", lambda: now.timestamp() + 120)
+    assert http.get(url).status_code == 200
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now + timedelta(hours=48, seconds=1)
+
+    monkeypatch.setattr(trump_form4, "datetime", Later)
+    assert http.get(url).status_code == 503
+
+
 @pytest.mark.parametrize("case", ["stale", "future", "roster", "invalid", "tampered", "private", "symlink"])
 def test_owner_cache_failures(tmp_path, monkeypatch, case):
     seed(tmp_path)
@@ -185,6 +209,16 @@ def test_held_issuers_current_verified_and_no_exits(tmp_path, monkeypatch):
     r = api.get("/api/trump?level=issuers")
     assert r.status_code == 200 and r.json["covered"] == r.json["held"] == 2 and "private-canary" not in r.text
     assert r.json["with_sales"] == r.json["with_purchases"] == 1
+    with monkeypatch.context() as reuse:
+        from smartmoney import confluence_cache, trump
+        reuse.setattr(time, "time", lambda: datetime.now(timezone.utc).timestamp() + 120)
+        reuse.setattr(trump, "_issuer_rows", lambda *_: pytest.fail("rebuilt issuer ranking"))
+        assert api.get("/api/trump?level=issuers&kind=P").json["matched"] == 1
+        clock = datetime.now(timezone.utc) + timedelta(hours=27)
+        from smartmoney.api_signals import confluence_cache_metadata
+        reuse.setattr(confluence_cache, "confluence_cache_metadata",
+                      lambda receipt: confluence_cache_metadata(receipt, now=clock))
+        assert api.get("/api/trump?level=issuers").status_code == 503
     assert api.get("/api/trump?level=issuers&kind=S").json["rows"][0]["ticker"] == "MSFT"
     assert api.get("/api/trump?level=issuers&fund=0001393825").json["matched"] == 1
     assert 'href="/signals/AAPL"' in api.get("/fr/trump?level=issuers").text
@@ -195,7 +229,9 @@ def test_held_issuers_current_verified_and_no_exits(tmp_path, monkeypatch):
 
     panel = read_panel(tmp_path, path, uncached)
     panel["rows"]["AAPL"] = ([("0002059583", "exits", "1"), ("0001067983", "adds", "2")], True)
-    assert issuer_activity(panel, tmp_path, path, uncached)["held"] == 1
+    with api.application.app_context():
+        snapshot_for = api.application.extensions["confluence_snapshot"]
+        assert issuer_activity(panel, snapshot_for, path, uncached)["held"] == 1
     for change in ({"input_sha256": "a" * 64}, {"report_date": "2020-06-30"}):
         metadata = payload["metadata"]["universe_coverage"]
         metadata.update(input_sha256=digest, report_date=quarter)

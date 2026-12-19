@@ -149,7 +149,7 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
     assert create_app(str(path)).test_client().get("/api/trump").status_code == 503
 
 
-def test_comparison_reuses_rankings_across_views_and_expiring_html(tmp_path, monkeypatch):
+def test_comparison_reuses_rankings_and_default_pages_until_inputs_change(tmp_path, monkeypatch):
     from smartmoney import api as api_module, trump
 
     path = seed(tmp_path)
@@ -187,7 +187,12 @@ def test_comparison_reuses_rankings_across_views_and_expiring_html(tmp_path, mon
     elapsed = api_module.time.time() + 60
     monkeypatch.setattr(api_module.time, "time", lambda: elapsed)
     assert http.get("/trump").status_code == 200
-    assert renders == ["en", "fr", "en"]
+    assert http.get("/fr/trump").status_code == 200
+    with monkeypatch.context() as reuse:
+        reuse.setattr(trump, "compare", lambda *_a, **_kw: pytest.fail("rebuilt default comparison"))
+        assert http.get("/api/trump?base=others&view=all&page=1&q=").json == first_rank
+        assert 'data-panel="ready"' in http.get("/trump?level=holdings").text
+    assert renders == ["en", "fr"]
     assert builds == ["others", "global"]
 
     # A new reference changes results even though the 13F journal hasn't moved.
@@ -198,7 +203,30 @@ def test_comparison_reuses_rankings_across_views_and_expiring_html(tmp_path, mon
     (tmp_path / FILE).write_text(json.dumps({"data": prices, "sha256": hashlib.sha256(encode(prices).encode()).hexdigest()}))
     changed = http.get("/api/trump?q=AAPL").json
     assert changed["rows"][0]["selection"]["exposure"]["price_date"] == prices["date"]
+    assert http.get("/api/trump").json != first_rank
+    assert http.get("/trump").status_code == 200
+    assert renders == ["en", "fr", "en"]
     assert builds == ["others", "global", "others"]
+
+
+def test_unchanged_watch_panel_expires_even_after_preload(tmp_path, monkeypatch):
+    from smartmoney import watch_api
+
+    path = seed(tmp_path)
+    refresh(path, tmp_path)
+    http = client(tmp_path, monkeypatch)
+    assert http.application.extensions["warm_public_market"]()
+    observed = datetime.fromisoformat(http.get("/api/trump").json["observed"])
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return observed + timedelta(hours=36, seconds=1)
+
+    monkeypatch.setattr(watch_api, "datetime", Later)
+    assert http.get("/api/trump").status_code == 503
+    for url in ("/trump", "/fr/trump"):
+        assert 'data-panel="unavailable"' in http.get(url).text
 
 
 @pytest.mark.parametrize("case", ["stale", "tampered", "revision", "unmatched", "page_bytes"])

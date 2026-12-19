@@ -1206,6 +1206,25 @@ else
   bad "$history_url" "fetch failed or exceeded 10s"
 fi
 
+json_check "Trust, funds and status share one filing snapshot" "$tmpdir/_api_trust-artifact.json" "
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1]).parent
+live = json.loads((root / 'live-status.json').read_text())
+product = json.loads((root / 'product-status.json').read_text())['data']
+funds = json.loads((root / 'funds.json').read_text())
+quality = json.loads((root / '_api_data-quality.json').read_text())
+ok = (
+    data['data_as_of'] == live['data_as_of'] == product['data_as_of']
+    and data['latest_13f_quarter'] == live['latest_13f_quarter'] == product['latest_13f_quarter']
+    and live['counts']['funds'] == len(funds)
+    and live['quality_summary'] == product['quality_summary']
+    and live['quality_summary']['current_quarter'] == quality['quality_gate']['current_quarter']
+    and 0 < len(data['rows']) == data['ticker_count'] <= data['sample_limit'] == 250
+    and all(set(row) == {'symbol', 'fund_count', 'value_usd', 'position_count'} for row in data['rows'])
+)
+msg = 'Public 13F views disagree.'
+"
+
 quality="$tmpdir/_api_data-quality.json"
 if [[ -s "$quality" ]]; then
   json_check "Quality gate, comparison scope and snapshots" "$quality" "

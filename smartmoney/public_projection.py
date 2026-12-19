@@ -54,8 +54,12 @@ def read(directory, version):
                 return None
         items, latest, gate = data["discovery"]
         quality = data["quality"]
+        trust = data["trust"]
         if (not isinstance(items, list) or not isinstance(gate, dict)
                 or data["buys"][:2] != data["holdings"][:2]
+                or not isinstance(data["funds"], list)
+                or not isinstance(trust["rows"], list) or len(trust["rows"]) > 250
+                or not {"data_as_of", "latest_13f_quarter"} <= trust.keys()
                 or gate["current_quarter"] != data["buys"][0]
                 or quality["quality_gate"] != gate
                 or not isinstance(quality["warnings"], list)

@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
-from .confluence_cache import cache_health, database_stamp, read_cache
+from .confluence_cache import cache_health, database_stamp
 from .exposure import filing_values, read_pairs, summarize
 from .exposure_prices import reference as price_reference
 from .trump_profiles import PROFILES
@@ -209,48 +209,56 @@ def sector_chart(data, measure):
             "scale": scale}
 
 
-def issuer_activity(panel, directory, market_path, cached, fund="", kind="", query="", page=1):
+def _issuer_rows(panel, snapshot):
+    """Project the verified ranking once, retaining only public issuer fields."""
+    selected = set(panel["selected"])
+    holdings = {}
+    for ticker, (moves, _) in panel["rows"].items():
+        holders = [c for c, move, _ in moves if c in selected and move != "exits"]
+        if holders:
+            holdings[ticker] = holders
+    rows = []
+    if len(snapshot.details) != len(snapshot.rows):
+        raise ValueError("Duplicate issuer")
+    for ticker, raw in snapshot.details.items():
+        if not INDEX_SYMBOL.fullmatch(ticker):
+            raise ValueError("Invalid issuer")
+        if ticker not in holdings:
+            continue
+        signal = json.loads(raw)
+        insider = signal["insider"]
+        buy, sell = insider["buy_value_usd"], insider["sell_value_usd"]
+        if (not all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in (buy, sell))
+                or type(insider["n_buyers"]) is not int or insider["n_buyers"] < 0
+                or insider["window_days"] != 90 or not isinstance(signal["issuer_name"], str)):
+            raise ValueError("Invalid issuer data")
+        rows.append({"ticker": ticker, "issuer": signal["issuer_name"], "holders": holdings[ticker],
+                     "buy_usd": buy, "sell_usd": sell, "buyers": insider["n_buyers"]})
+    return holdings, rows
+
+
+def issuer_activity(panel, snapshot_for, market_path, cached, fund="", kind="", query="", page=1):
     """Filter the existing verified 90-day feed to current positions, excluding exits."""
-    path = Path(directory) / "confluence-90.json"
     try:
-        stamp = path.lstat()
-        payload = cached("trump_issuers", lambda: read_cache(path),
-                         version=(stamp.st_ino, stamp.st_mtime_ns, stamp.st_size))
-        scope = payload["metadata"]["universe_coverage"]
+        snapshot = snapshot_for(90)
+        scope = snapshot.receipt["metadata"]["universe_coverage"]
         if (scope["report_date"] != panel["periods"][0] or scope["input_sha256"] != panel["input_sha256"]
-                or not cache_health(market_path, 90, payload=payload)["edgar_refresh_verified"]):
+                or not cache_health(market_path, 90, receipt=snapshot.receipt)["edgar_refresh_verified"]):
             return None
-        selected = set(panel["selected"])
-        holdings = {}
-        for ticker, (moves, _) in panel["rows"].items():
-            holders = [c for c, move, _ in moves if c in selected and move != "exits"]
-            if holders and (not fund or fund in holders):
-                holdings[ticker] = holders
-        rows = []
-        seen = set()
-        for signal in payload["signals"]:
-            ticker = signal["ticker"]
-            if ticker in seen or not INDEX_SYMBOL.fullmatch(ticker):
-                return None
-            seen.add(ticker)
-            if ticker not in holdings:
-                continue
-            insider = signal["insider"]
-            buy, sell = insider["buy_value_usd"], insider["sell_value_usd"]
-            if (not all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in (buy, sell))
-                    or type(insider["n_buyers"]) is not int or insider["n_buyers"] < 0
-                    or insider["window_days"] != 90 or not isinstance(signal["issuer_name"], str)):
-                return None
-            rows.append({"ticker": ticker, "issuer": signal["issuer_name"], "holders": holdings[ticker],
-                         "buy_usd": buy, "sell_usd": sell, "buyers": insider["n_buyers"]})
+        holdings, rows = cached("trump_issuers", lambda: _issuer_rows(panel, snapshot),
+                                version=(panel["revision"], snapshot.stamp), immutable_snapshot=True)
+        held = len(holdings)
+        if fund:
+            held = sum(fund in holders for holders in holdings.values())
+            rows = [r for r in rows if fund in r["holders"]]
         key = "sell_usd" if kind == "S" else "buy_usd"
         ranked = sorted((r for r in rows if query in r["ticker"] and (not kind or r[key] > 0)),
                         key=lambda r: (-r[key], r["ticker"]))
         pages = max(1, (len(ranked) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(page, pages)
-        return {"schema": "13flow/trump/issuers/v1", "observed": payload["generated_at"],
+        return {"schema": "13flow/trump/issuers/v1", "observed": snapshot.receipt["generated_at"],
                 "report_date": scope["report_date"], "window_days": 90, "selection_ciks": panel["selected"],
-                "held": len(holdings), "covered": len(rows), "matched": len(ranked),
+                "held": held, "covered": len(rows), "matched": len(ranked),
                 "with_purchases": sum(r["buy_usd"] > 0 for r in rows),
                 "with_sales": sum(r["sell_usd"] > 0 for r in rows),
                 "page": page, "pages": pages, "rows": ranked[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]}

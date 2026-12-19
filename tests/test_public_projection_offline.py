@@ -16,7 +16,8 @@ from tests.test_watch_panel_offline import client
 
 ROUTES = ("/api/consensus/cockpit", "/api/consensus/buys?min_funds=1",
           "/api/consensus/holdings?min_funds=1", "/api/watchlist/discover",
-          "/api/watchlist/discover?min_score=50", "/api/live-status")
+          "/api/watchlist/discover?min_score=50", "/api/live-status", "/api/trust-artifact",
+          "/api/product-status", "/api/funds")
 
 
 def test_quality_never_combines_a_cached_report_with_newer_checks(tmp_path, monkeypatch):
@@ -57,6 +58,9 @@ def test_cross_worker_reuse_matches_database_without_recalculation(tmp_path, mon
     monkeypatch.setattr(api, "consensus_moves", unexpected)
     monkeypatch.setattr(Store, "consensus_holdings", unexpected)
     monkeypatch.setattr(Store, "coverage", unexpected)
+    monkeypatch.setattr(Store, "fund_value_timelines", unexpected)
+    monkeypatch.setattr(Store, "latest_filing_metadata", unexpected)
+    monkeypatch.setattr(api, "data_quality_report", unexpected)
     monkeypatch.setattr("requests.sessions.Session.request", unexpected)
     public_projection.publish(path, tmp_path)
     assert cache.stat().st_mtime_ns == stamp
@@ -64,9 +68,11 @@ def test_cross_worker_reuse_matches_database_without_recalculation(tmp_path, mon
         worker = client(tmp_path, monkeypatch)
         assert [worker.get(url).json for url in ROUTES] == expected
         with monkeypatch.context() as no_query:
-            no_query.setattr(api, "data_quality_report", unexpected)
             no_query.setattr(api, "public_quality_inputs", unexpected)
             no_query.setattr(api, "_trusted_active_ciks", unexpected)
+            for url in ("/coverage", "/fr/coverage", "/status", "/fr/status",
+                        "/trust-artifact", "/fr/trust-artifact"):
+                assert worker.get(url).status_code == 200
             first = worker.get("/stocks")
             second = worker.get("/stocks")
             assert stocks and stocks in first.data and stocks in second.data
@@ -127,7 +133,22 @@ def test_preload_preserves_snapshot_checks_after_fork_and_wal_commit(tmp_path, m
     assert worker.application.extensions["warm_public_market"]()
     monkeypatch.setattr(trump, "_snapshot", lambda *_: pytest.fail("loaded twice"))
     monkeypatch.setattr(trump, "build_comparison", lambda *_: pytest.fail("ranked twice"))
-    assert worker.get("/api/trump").status_code == 200
+    with monkeypatch.context() as warm:
+        warm.setattr(trump, "compare", lambda *_a, **_kw: pytest.fail("reassembled default data"))
+        render = api.render_template
+
+        def navigation_only(template, **context):
+            assert template == "navigation.html"
+            return render(template, **context)
+
+        warm.setattr(api, "render_template", navigation_only)
+        assert worker.get("/api/trump").status_code == 200
+        assert b'data-panel="ready"' in worker.get("/trump").data
+        assert b'data-panel="ready"' in worker.get("/fr/trump").data
+    assert b"AAPL" in worker.get("/api/trust-artifact").data
+    assert b"Renamed" not in worker.get("/api/funds").data
+    assert b"Renamed" not in worker.get("/coverage").data
+    assert b"Renamed" not in worker.get("/fr/coverage").data
     assert worker.get("/api/exposure?ticker=AAPL").status_code == 200
     assert worker.get("/api/stocks/aapl").json["holder_count"] > 0
     assert b"/stocks/AAPL" in worker.get("/stocks").data
@@ -145,6 +166,12 @@ def test_preload_preserves_snapshot_checks_after_fork_and_wal_commit(tmp_path, m
         directory = worker.get("/stocks")
         assert b"/stocks/REVISED" in directory.data and b"/stocks/AAPL" not in directory.data
         assert b"Renamed" in worker.get("/api/data-quality").data
+        assert b"Renamed" in worker.get("/api/funds").data
+        for url in ("/api/trust-artifact", "/trust-artifact", "/fr/trust-artifact"):
+            trust = worker.get(url).data
+            assert b"ReVisEd" in trust and b"AAPL" not in trust
+        for url in ("/coverage", "/fr/coverage", "/api/live-status"):
+            assert b"Renamed" in worker.get(url).data
         assert worker.get(ROUTES[0]).json["revision"] != before["revision"]
         assert worker.get("/api/trump").status_code == 503
         assert worker.get("/api/exposure?ticker=AAPL").status_code == 503
