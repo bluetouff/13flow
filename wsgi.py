@@ -13,6 +13,7 @@ Run, from the project root:
 import os
 
 from smartmoney.api import create_app
+from smartmoney.request_cost import install as install_request_cost
 
 _provider = None
 if os.environ.get("SMARTMONEY_VALUE", "").lower() in ("1", "true", "yes"):
@@ -21,3 +22,4 @@ if os.environ.get("SMARTMONEY_VALUE", "").lower() in ("1", "true", "yes"):
 
 app = create_app(os.environ.get("SMARTMONEY_DB", "/var/lib/13flow/13flow.db"),
                  provider=_provider)
+install_request_cost(app)

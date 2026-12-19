@@ -1663,32 +1663,40 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             for m in consensus_moves(s, ciks, date, min_funds=min_funds)
         ]
 
-    @app.get("/api/consensus/holdings")
-    def consensus_holdings():
-        date = request.args.get("date")
-        min_funds = clean_int(request.args.get("min_funds"), 3, 1, 50)
-        s = store()
-        try:
+    def _consensus_book(path, book, date=None):
+        with Store(str(path), read_only=True) as s:
+            s.conn.execute("BEGIN")
             trusted, gate = _trusted_active_ciks(s)
             date = date or gate["current_quarter"]
-            return jsonify({
-                "date": date,
-                "rows": s.consensus_holdings(date, min_funds, trusted),
-            })
-        finally:
-            s.close()
+            if not date:
+                return date, gate["summary"]["active_funds"], []
+            if book == "holdings":
+                rows = s.consensus_holdings(date, 1, trusted)
+            else:
+                rows = _consensus_buy_rows(s, sorted(trusted), date, 1)
+            return date, gate["summary"]["active_funds"], rows
+
+    @functools.lru_cache(maxsize=2)
+    def _current_consensus_book(path, _db_stamp, _registry, book):
+        return _consensus_book(path, book)
+
+    def _consensus_response(book):
+        requested = request.args.get("date")
+        min_funds = clean_int(request.args.get("min_funds"), 3, 1, 50)
+        path, stamp, registry = _market_stamp()
+        date, _, rows = _current_consensus_book(path, stamp, registry, book)
+        if requested and requested != date:
+            # Keep arbitrary historical dates out of the hot current-quarter cache.
+            date, _, rows = _consensus_book(path, book, requested)
+        return jsonify(date=date, rows=[row for row in rows if row["n_funds"] >= min_funds])
+
+    @app.get("/api/consensus/holdings")
+    def consensus_holdings():
+        return _consensus_response("holdings")
 
     @app.get("/api/consensus/buys")
     def consensus_buys():
-        date = request.args.get("date")
-        min_funds = clean_int(request.args.get("min_funds"), 3, 1, 50)
-        s = store()
-        try:
-            trusted, gate = _trusted_active_ciks(s)
-            date = date or gate["current_quarter"]
-            return jsonify({"date": date, "rows": _consensus_buy_rows(s, list(trusted), date, min_funds)})
-        finally:
-            s.close()
+        return _consensus_response("buys")
 
     def _market_stamp():
         from .confluence_cache import database_stamp
@@ -1699,13 +1707,15 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @functools.lru_cache(maxsize=1)
     def _cockpit_flows(path, _db_stamp, _registry):
         # Both rankings and the count must describe the same SQLite snapshot.
-        with Store(str(path), read_only=True) as s:
-            s.conn.execute("BEGIN")
-            trusted, gate = _trusted_active_ciks(s)
-            period = gate["current_quarter"]
-            funds_tracked = gate["summary"]["active_funds"]
-            buys = _consensus_buy_rows(s, sorted(trusted), period, 2) if period else []
-            holdings = s.consensus_holdings(period, 2, trusted) if period else []
+        market = (path, _db_stamp, _registry)
+        period, funds_tracked, all_buys = _current_consensus_book(*market, "buys")
+        holdings_period, holdings_funds, all_holdings = _current_consensus_book(*market, "holdings")
+        # A writer can commit between the two read transactions. Do not combine
+        # books from different snapshots even when the displayed quarter agrees.
+        if (period, funds_tracked) != (holdings_period, holdings_funds) or _market_stamp() != market:
+            raise ValueError("Consensus inputs changed during projection")
+        buys = [row for row in all_buys if row["n_funds"] >= 2]
+        holdings = [row for row in all_holdings if row["n_funds"] >= 2]
 
         # Keep equal ranks stable across workers and repeated requests.
         buys.sort(key=lambda row: (-row["n_funds"], row["cusip"]))
@@ -2367,53 +2377,49 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "items": items,
         }
 
-    def _discover_watchlist_tickers(candidate_limit: int) -> tuple[list[dict], str | None, dict]:
-        s = store()
-        try:
-            trusted, gate = _trusted_active_ciks(s)
-            if not trusted:
-                return [], None, gate
-            latest = gate["current_quarter"]
-            if not latest:
-                return [], None, gate
-            values = tuple(sorted(trusted))
-            rows = s.conn.execute(
-                f"""
-                WITH selected AS (
-                    SELECT cik, accession FROM latest_filings
-                    WHERE report_date=? AND cik IN ({_placeholders(values)})
-                )
-                SELECT UPPER(TRIM(h.ticker)) AS ticker,
-                       MAX(h.issuer) AS issuer,
-                       COUNT(DISTINCT lf.cik) AS holder_count,
-                       SUM(h.value_usd) AS total_value_usd
-                FROM selected lf
-                JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
-                WHERE h.accession IN (SELECT accession FROM selected)
-                  AND h.ticker IS NOT NULL
-                  AND TRIM(h.ticker) != ''
-                GROUP BY UPPER(TRIM(h.ticker))
-                ORDER BY holder_count DESC, total_value_usd DESC, ticker ASC
-                LIMIT ?
-                """,
-                (latest, *values, candidate_limit),
-            ).fetchall()
-            candidates = []
-            seen: set[str] = set()
-            for row in rows:
-                ticker = (row["ticker"] or "").upper()
-                if ticker in seen or not re.fullmatch(r"[A-Z0-9.\-]{1,12}", ticker):
-                    continue
-                seen.add(ticker)
-                candidates.append({
-                    "ticker": ticker,
-                    "issuer": row["issuer"],
-                    "holder_count": row["holder_count"],
-                    "total_value_usd": row["total_value_usd"],
-                })
-            return candidates, latest, gate
-        finally:
-            s.close()
+    def _discover_watchlist_tickers(s: Store, candidate_limit: int) -> tuple[list[tuple[int, dict]], str | None, dict]:
+        trusted, gate = _trusted_active_ciks(s)
+        if not trusted:
+            return [], None, gate
+        latest = gate["current_quarter"]
+        if not latest:
+            return [], None, gate
+        values = tuple(sorted(trusted))
+        rows = s.conn.execute(
+            f"""
+            WITH selected AS (
+                SELECT cik, accession FROM latest_filings
+                WHERE report_date=? AND cik IN ({_placeholders(values)})
+            )
+            SELECT UPPER(TRIM(h.ticker)) AS ticker,
+                   MAX(h.issuer) AS issuer,
+                   COUNT(DISTINCT lf.cik) AS holder_count,
+                   SUM(h.value_usd) AS total_value_usd
+            FROM selected lf
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            WHERE h.accession IN (SELECT accession FROM selected)
+              AND h.ticker IS NOT NULL
+              AND TRIM(h.ticker) != ''
+            GROUP BY UPPER(TRIM(h.ticker))
+            ORDER BY holder_count DESC, total_value_usd DESC, ticker ASC
+            LIMIT ?
+            """,
+            (latest, *values, candidate_limit),
+        ).fetchall()
+        candidates = []
+        seen: set[str] = set()
+        for rank, row in enumerate(rows):
+            ticker = (row["ticker"] or "").upper()
+            if ticker in seen or not re.fullmatch(r"[A-Z0-9.\-]{1,12}", ticker):
+                continue
+            seen.add(ticker)
+            candidates.append((rank, {
+                "ticker": ticker,
+                "issuer": row["issuer"],
+                "holder_count": row["holder_count"],
+                "total_value_usd": row["total_value_usd"],
+            }))
+        return candidates, latest, gate
 
     def _split_filter_values(raw, allowed: set[str], label: str, upper: bool = False) -> set[str]:
         from werkzeug.exceptions import BadRequest
@@ -2512,91 +2518,63 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 return False
         return True
 
-    def _watchlist_discovery_payload(limit: int = 25, filters: dict | None = None) -> dict:
-        filters = filters or _watchlist_discovery_filters({})
-        safe_limit = max(1, min(100, int(limit or 25)))
-        candidate_limit = 200 if _discovery_filter_active(filters) else max(safe_limit, min(200, safe_limit * 3))
-        candidates, latest, gate = _discover_watchlist_tickers(candidate_limit)
+    @functools.lru_cache(maxsize=1)
+    def _watchlist_discovery_snapshot(version):
+        with Store(str(version[0]), read_only=True) as s:
+            s.conn.execute("BEGIN")
+            return _build_discovery(s)
+
+    def _build_discovery(s):
+        candidates, latest, gate = _discover_watchlist_tickers(s, 200)
         if not candidates:
-            return {
-                "metadata": {
-                    "version": "watchlist_discovery_v1",
-                    "source": "trusted_ticker_flow",
-                    "selection": "latest trusted 13F holdings ranked by fund count, value and ticker flow score",
-                    "human_review_required_for_routine_publication": False,
-                    "latest_13f_quarter": latest,
-                    "candidate_count": 0,
-                    "candidate_scan_limit": candidate_limit,
-                    "returned_count": 0,
-                    "filtered_count": 0,
-                    "filters": _discovery_filters_payload(filters),
-                    "rank_basis": _watchlist_rank_basis(),
-                    "quality_gate": gate.get("summary", {}),
-                    "quality_gate_detail": {
-                        "policy": gate.get("policy", {}),
-                        "excluded_funds": [
-                            d for d in gate.get("funds", [])
-                            if not d.get("signal_eligible")
-                        ][:25],
-                    },
-                },
-                "summary": {"alerts": 0, "watch": 0, "monitor": 0, "blocked": 0},
-                "items": [],
-            }
-        candidate_by_ticker = {c["ticker"]: c for c in candidates}
+            return [], latest, gate
+        candidate_by_ticker = {c["ticker"]: (rank, c) for rank, c in candidates}
         tickers = tuple(candidate_by_ticker)
         trusted = tuple(sorted(set(gate.get("trusted_ciks") or [])))
-        current_rows: list[dict] = []
-        previous_rows: list[dict] = []
-        if trusted and tickers and latest:
-            s = store()
-            try:
-                current_rows = [dict(r) for r in s.conn.execute(
-                    f"""
-                    WITH selected AS (
-                        SELECT cik, report_date, accession FROM latest_filings
-                        WHERE report_date=? AND cik IN ({_placeholders(trusted)})
-                    )
-                    SELECT fn.label, lf.cik, lf.report_date, f.accession, f.filing_date,
-                           f.form, f.total_value, f.n_positions,
-                           h.cusip, UPPER(TRIM(h.ticker)) AS ticker, h.issuer,
-                           h.title_of_class, h.value_usd, h.shares, h.weight
-                    FROM selected lf
-                    JOIN portfolio_filings f ON f.accession = lf.accession
-                    JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
-                    JOIN funds fn ON fn.cik = lf.cik
-                    WHERE h.accession IN (SELECT accession FROM selected)
-                      AND UPPER(TRIM(h.ticker)) IN ({_placeholders(tickers)})
-                    """,
-                    (latest, *trusted, *tickers),
-                ).fetchall()]
-                previous_rows = [dict(r) for r in s.conn.execute(
-                    f"""
-                    WITH previous_latest AS (
-                        SELECT cik, MAX(report_date) AS report_date
-                        FROM latest_filings
-                        WHERE report_date < ?
-                          AND cik IN ({_placeholders(trusted)})
-                        GROUP BY cik
-                    ), selected AS (
-                        SELECT lf.cik, lf.report_date, lf.accession FROM previous_latest pl
-                        JOIN latest_filings lf ON lf.cik = pl.cik AND lf.report_date = pl.report_date
-                    )
-                    SELECT fn.label, lf.cik, lf.report_date, f.accession, f.filing_date,
-                           f.form, f.total_value, f.n_positions,
-                           h.cusip, UPPER(TRIM(h.ticker)) AS ticker, h.issuer,
-                           h.title_of_class, h.value_usd, h.shares, h.weight
-                    FROM selected lf
-                    JOIN portfolio_filings f ON f.accession = lf.accession
-                    JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
-                    JOIN funds fn ON fn.cik = lf.cik
-                    WHERE h.accession IN (SELECT accession FROM selected)
-                      AND UPPER(TRIM(h.ticker)) IN ({_placeholders(tickers)})
-                    """,
-                    (latest, *trusted, *tickers),
-                ).fetchall()]
-            finally:
-                s.close()
+        current_rows = [dict(r) for r in s.conn.execute(
+            f"""
+            WITH selected AS (
+                SELECT cik, report_date, accession FROM latest_filings
+                WHERE report_date=? AND cik IN ({_placeholders(trusted)})
+            )
+            SELECT fn.label, lf.cik, lf.report_date, f.accession, f.filing_date,
+                   f.form, f.total_value, f.n_positions,
+                   h.cusip, UPPER(TRIM(h.ticker)) AS ticker, h.issuer,
+                   h.title_of_class, h.value_usd, h.shares, h.weight
+            FROM selected lf
+            JOIN portfolio_filings f ON f.accession = lf.accession
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN funds fn ON fn.cik = lf.cik
+            WHERE h.accession IN (SELECT accession FROM selected)
+              AND UPPER(TRIM(h.ticker)) IN ({_placeholders(tickers)})
+            """,
+            (latest, *trusted, *tickers),
+        ).fetchall()]
+        previous_rows = [dict(r) for r in s.conn.execute(
+            f"""
+            WITH previous_latest AS (
+                SELECT cik, MAX(report_date) AS report_date
+                FROM latest_filings
+                WHERE report_date < ?
+                  AND cik IN ({_placeholders(trusted)})
+                GROUP BY cik
+            ), selected AS (
+                SELECT lf.cik, lf.report_date, lf.accession FROM previous_latest pl
+                JOIN latest_filings lf ON lf.cik = pl.cik AND lf.report_date = pl.report_date
+            )
+            SELECT fn.label, lf.cik, lf.report_date, f.accession, f.filing_date,
+                   f.form, f.total_value, f.n_positions,
+                   h.cusip, UPPER(TRIM(h.ticker)) AS ticker, h.issuer,
+                   h.title_of_class, h.value_usd, h.shares, h.weight
+            FROM selected lf
+            JOIN portfolio_filings f ON f.accession = lf.accession
+            JOIN share_portfolio_holdings h ON h.accession = lf.accession AND h.put_call = ''
+            JOIN funds fn ON fn.cik = lf.cik
+            WHERE h.accession IN (SELECT accession FROM selected)
+              AND UPPER(TRIM(h.ticker)) IN ({_placeholders(tickers)})
+            """,
+            (latest, *trusted, *tickers),
+        ).fetchall()]
 
         current_by_ticker: dict[str, list[dict]] = {}
         current_by_fund = {ticker: {} for ticker in tickers}
@@ -2617,7 +2595,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "excluded_funds_count": len(excluded_funds),
         }
         items = []
-        for ticker, candidate in candidate_by_ticker.items():
+        for ticker, (rank, candidate) in candidate_by_ticker.items():
             holders = current_by_ticker.get(ticker, [])
             movements = []
             current = current_by_fund[ticker]
@@ -2676,7 +2654,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             triggers = _watchlist_triggers(stock)
             action = _watchlist_action(triggers)
             movement_codes = sorted({m["move"] for m in movements})
-            items.append({
+            items.append((rank, {
                 "ticker": ticker,
                 "action": action,
                 "triggers": triggers,
@@ -2693,11 +2671,21 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "sec_company_search": f"https://www.sec.gov/edgar/search/#/q={ticker}",
                 },
                 "discovery": candidate,
-            })
+            }))
 
-        if _discovery_filter_active(filters):
+        items.sort(key=lambda entry: _watchlist_rank_key(entry[1]))
+        return items, latest, gate
+
+    def _watchlist_discovery_payload(limit: int = 25, filters: dict | None = None) -> dict:
+        filters = filters or _watchlist_discovery_filters({})
+        safe_limit = max(1, min(100, int(limit or 25)))
+        filtered = _discovery_filter_active(filters)
+        candidate_limit = 200 if filtered else min(200, safe_limit * 3)
+        snapshot, latest, gate = _watchlist_discovery_snapshot(_market_stamp())
+        items = [item for rank, item in snapshot if rank < candidate_limit]
+        candidate_count = len(items)
+        if filtered:
             items = [item for item in items if _discovery_item_matches_filters(item, filters)]
-        items.sort(key=_watchlist_rank_key)
         filtered_count = len(items)
         items = items[:safe_limit]
         return {
@@ -2707,16 +2695,16 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "selection": "latest trusted 13F holdings ranked by fund count, value and ticker flow score",
                 "human_review_required_for_routine_publication": False,
                 "latest_13f_quarter": latest,
-                "candidate_count": len(candidates),
+                "candidate_count": candidate_count,
                 "candidate_scan_limit": candidate_limit,
                 "returned_count": len(items),
                 "filtered_count": filtered_count,
                 "filters": _discovery_filters_payload(filters),
                 "rank_basis": _watchlist_rank_basis(),
-                "quality_gate": gate_summary,
+                "quality_gate": gate.get("summary", {}),
                 "quality_gate_detail": {
                     "policy": gate.get("policy", {}),
-                    "excluded_funds": excluded_funds[:25],
+                    "excluded_funds": [d for d in gate.get("funds", []) if not d.get("signal_eligible")][:25],
                 },
             },
             "summary": {

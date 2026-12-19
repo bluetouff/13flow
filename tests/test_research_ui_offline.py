@@ -81,10 +81,7 @@ def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, m
         store.apply_resolution(AAPL, "AAPL", None, "test", 1)
         store.apply_resolution(NVDA, "NVDA", None, "test", 1)
 
-    client = create_app(str(path)).test_client()
     base = "/api/consensus/cockpit"
-    full_buys = client.get("/api/consensus/buys?min_funds=2").json
-    full_holds = client.get("/api/consensus/holdings?min_funds=2").json
     calls = []
     real_moves = api.consensus_moves
 
@@ -93,6 +90,9 @@ def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, m
         return real_moves(*args, **kwargs)
 
     monkeypatch.setattr(api, "consensus_moves", count_moves)
+    client = create_app(str(path)).test_client()
+    full_buys = client.get("/api/consensus/buys?min_funds=2").json
+    full_holds = client.get("/api/consensus/holdings?min_funds=2").json
     response = client.get(base)
     summary = response.json
     assert summary["schema"] == "13flow/consensus-cockpit/v1"
@@ -130,6 +130,46 @@ def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, m
         assert fresh["revision"] != summary["revision"] and len(calls) == 2
     finally:
         writer.close()
+
+
+def test_legacy_consensus_and_discovery_reuse_snapshot_across_query_variants(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    with Store(str(tmp_path / "ui.db")) as store:
+        store.apply_resolution(AAPL, "AAPL", None, "test", 1)
+    gates, buys = [], []
+    real_gate, real_buys = api._trusted_active_ciks, api.consensus_moves
+
+    def gate(*args, **kwargs):
+        gates.append(True)
+        return real_gate(*args, **kwargs)
+
+    def moves(*args, **kwargs):
+        buys.append(True)
+        return real_buys(*args, **kwargs)
+
+    monkeypatch.setattr(api, "_trusted_active_ciks", gate)
+    monkeypatch.setattr(api, "consensus_moves", moves)
+    base = "/api/consensus/buys"
+    initial = client.get(base + "?min_funds=1").json
+    for min_funds in (2, 3, 5):
+        other = client.get(base, query_string={"min_funds": min_funds, "date": initial["date"]}).json
+        assert other["rows"] == [r for r in initial["rows"] if r["n_funds"] >= min_funds]
+    assert len(buys) == 1
+    discover = "/api/watchlist/discover"
+    detail = client.get(discover + "?limit=1").json
+    assert detail["items"][0]["ticker"] == "AAPL"
+    assert detail["metadata"]["candidate_scan_limit"] == 3
+    assert client.get(discover + "?min_score=100").json["items"] == []
+    assert client.get(discover + "?limit=2").json["items"][0] == detail["items"][0]
+    assert len(gates) == 2  # one consensus book, one discovery universe
+    with sqlite3.connect(tmp_path / "ui.db") as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("UPDATE holdings SET issuer='Corrected' WHERE cusip=?", (AAPL,))
+        writer.commit()
+        updated = client.get(discover + "?limit=1").json
+        assert updated["items"][0]["discovery"]["issuer"] == "Corrected"
+        assert client.get(base + "?min_funds=1").status_code == 200
+        assert len(gates) == 4 and len(buys) == 2
 
 
 def test_dashboard_status_reuses_snapshot_and_follows_database_update(tmp_path, monkeypatch):
