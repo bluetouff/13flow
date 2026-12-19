@@ -18,10 +18,13 @@ must not silently fall back to sample data.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Protocol
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from .cockpit import ranking_response
 from .crosssignal import (
@@ -276,6 +279,48 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                            *, db_path=None) -> Blueprint:
     bp = Blueprint("signals", __name__)
 
+    @lru_cache(maxsize=3)
+    def cockpit_snapshot(path, stamp, window):
+        from .confluence_cache import read_cache, snapshot_receipt
+
+        payload = read_cache(path, stamp=stamp)
+        receipt = snapshot_receipt(payload, window)
+        # Cache bytes, not three expanded trees of portfolio data per worker.
+        # The receipt is rechecked on every request, independently of this cache.
+        summaries = {}
+        try:
+            summary = _dashboard_summary(_public_confluence(payload))
+        except (KeyError, TypeError):
+            # Older receipts can support a detail without the ranking's fields.
+            pass
+        else:
+            for state in ("fresh", "stale"):
+                summary["metadata"].update(served_from_cache=True, cache_status=state,
+                                           edgar_refresh_verified=state == "fresh")
+                summaries[state] = jsonify(summary).get_data()
+        details = {}
+        for signal in payload["signals"]:
+            ticker = signal["ticker"]
+            if ticker not in details:
+                details[ticker] = current_app.json.dumps(signal, separators=(",", ":")).encode()
+        legacy_metadata = None if payload["metadata"].get("institutional_enrichment") else payload["metadata"]
+        return receipt, summaries, details, legacy_metadata
+
+    def from_cockpit(snapshot, view, window, ticker, revision, health):
+        receipt, summaries, details, legacy_metadata = snapshot
+        if view == "summary":
+            return ranking_response(summaries[health["cache_status"]])
+        if revision != receipt["generated_at"]:
+            return jsonify({"error": "confluence_snapshot_changed"}), 409
+        detail = details.get(ticker)
+        if detail is None:
+            return jsonify({"error": "confluence_signal_not_found"}), 404
+        signal = json.loads(detail)
+        if cache_enricher and legacy_metadata is not None:
+            signal = cache_enricher({"generated_at": revision, "kpis": {},
+                                      "metadata": dict(legacy_metadata), "signals": [signal]})["signals"][0]
+        return jsonify({"generated_at": revision, "window_days": window, "signal": signal})
+
     @bp.get("/api/signals/confluence")
     def confluence():
         try:
@@ -295,34 +340,29 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
             return jsonify({"error": "invalid_confluence_view"}), 400
 
         # Fast path: serve a precomputed cache file if present (`run.py --confluence` writes it).
-        # Keeps the public tier off EDGAR entirely and makes the page instant.
+        # Keep published snapshot reads off EDGAR.
         if cache_dir:
-            from pathlib import Path
-            from .confluence_cache import cache_health, read_cache
+            from .confluence_cache import cache_health, read_cache, snapshot_stamp
             try:
-                payload = read_cache(Path(cache_dir) / f"confluence-{window}.json")
-                health = cache_health(db_path, window, payload=payload)
-                if health["cache_status"] in {"fresh", "stale"}:
-                    # Modern snapshots contain their original institutional
-                    # values. Never combine a new portfolio with an old score.
-                    if min_score:
-                        payload["signals"] = [s for s in payload["signals"] if s["score"] >= min_score]
-                        payload["kpis"]["n_signals"] = len(payload["signals"])
-                    if view == "summary":
-                        result = _dashboard_summary(_public_confluence(payload, health))
-                        return ranking_response(jsonify(result).get_data())
-                    if view == "detail":
-                        if revision != payload.get("generated_at"):
-                            return jsonify({"error": "confluence_snapshot_changed"}), 409
-                        signal = next((s for s in payload["signals"] if s["ticker"] == ticker), None)
-                        if signal is None:
-                            return jsonify({"error": "confluence_signal_not_found"}), 404
+                path = Path(cache_dir) / f"confluence-{window}.json"
+                if view and not min_score:
+                    snapshot = cockpit_snapshot(path, snapshot_stamp(path), window)
+                    health = cache_health(db_path, window, receipt=snapshot[0])
+                    if health["cache_status"] in {"fresh", "stale"}:
+                        return from_cockpit(snapshot, view, window, ticker, revision, health)
+                else:
+                    payload = read_cache(path)
+                    health = cache_health(db_path, window, payload=payload)
+                    if health["cache_status"] in {"fresh", "stale"}:
+                        if min_score:
+                            payload["signals"] = [s for s in payload["signals"] if s["score"] >= min_score]
+                            payload["kpis"]["n_signals"] = len(payload["signals"])
+                        if view == "summary":
+                            result = _dashboard_summary(_public_confluence(payload, health))
+                            return ranking_response(jsonify(result).get_data())
                         if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
-                            signal = cache_enricher({**payload, "signals": [signal]})["signals"][0]
-                        return jsonify({"generated_at": revision, "window_days": window, "signal": signal})
-                    if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
-                        payload = cache_enricher(payload)
-                    return jsonify(_public_confluence(payload, health))
+                            payload = cache_enricher(payload)
+                        return jsonify(_public_confluence(payload, health))
             except FileNotFoundError:
                 health = None
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):

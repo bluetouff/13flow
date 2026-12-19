@@ -149,7 +149,59 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
     assert create_app(str(path)).test_client().get("/api/trump").status_code == 503
 
 
-@pytest.mark.parametrize("case", ["stale", "tampered", "revision", "unmatched"])
+def test_comparison_reuses_rankings_across_views_and_expiring_html(tmp_path, monkeypatch):
+    from smartmoney import api as api_module, trump
+
+    path = seed(tmp_path)
+    refresh(path, tmp_path)
+    http = client(tmp_path, monkeypatch)
+    builds, renders = [], []
+    real_build = trump.build_comparison
+    real_render = api_module.render_template
+
+    def build(panel, base, reference):
+        builds.append(base)
+        return real_build(panel, base, reference)
+
+    def render(template, **context):
+        if template == "trump.html":
+            renders.append(context["lang"])
+        return real_render(template, **context)
+
+    monkeypatch.setattr(trump, "build_comparison", build)
+    monkeypatch.setattr(api_module, "render_template", render)
+    first = http.get("/trump")
+    second = http.get("/trump")
+    assert first.headers["Content-Security-Policy"] != second.headers["Content-Security-Policy"]
+    assert first.headers["Cache-Control"] == second.headers["Cache-Control"] == "no-store"
+    assert 'data-panel="ready"' in first.text and 'data-panel="ready"' in second.text
+    assert http.get("/fr/trump").status_code == 200
+    first_rank = http.get("/api/trump").json
+    assert http.get("/api/trump?view=higher&q=MISS").json["rows"] == []
+    assert http.get("/api/trump?view=weight&page=99").status_code == 200
+    assert http.get("/api/trump?base=global").status_code == 200
+    assert http.get("/api/trump").json == first_rank
+    assert renders == ["en", "fr"]
+    assert builds == ["others", "global"]
+
+    elapsed = api_module.time.time() + 60
+    monkeypatch.setattr(api_module.time, "time", lambda: elapsed)
+    assert http.get("/trump").status_code == 200
+    assert renders == ["en", "fr", "en"]
+    assert builds == ["others", "global"]
+
+    # A new reference changes results even though the 13F journal hasn't moved.
+    from smartmoney.exposure_prices import FILE
+    from smartmoney.watch_store import encode
+    prices = {"period": first_rank["periods"][0], "date": first_rank["periods"][0],
+              "adjusted": False, "closes": {"AAPL": 123.45}, "excluded": []}
+    (tmp_path / FILE).write_text(json.dumps({"data": prices, "sha256": hashlib.sha256(encode(prices).encode()).hexdigest()}))
+    changed = http.get("/api/trump?q=AAPL").json
+    assert changed["rows"][0]["selection"]["exposure"]["price_date"] == prices["date"]
+    assert builds == ["others", "global", "others"]
+
+
+@pytest.mark.parametrize("case", ["stale", "tampered", "revision", "unmatched", "page_bytes"])
 def test_snapshot_fails_closed_even_after_warmup(tmp_path, monkeypatch, case):
     path = seed(tmp_path)
     refresh(path, tmp_path)
@@ -165,6 +217,8 @@ def test_snapshot_fails_closed_even_after_warmup(tmp_path, monkeypatch, case):
                 meta["observed"] = (datetime.now(timezone.utc) - timedelta(hours=37)).isoformat()
             elif case == "unmatched":
                 meta["funds"] = ["0001067983"]
+            elif case == "page_bytes":
+                db.execute("UPDATE pages SET payload='{}' WHERE digest=?", (meta["pages"][0],))
             else:
                 meta["pages"] = ["a" * 64]
                 db.execute("INSERT INTO pages VALUES(?,?)", ("a" * 64, "{}"))

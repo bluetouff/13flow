@@ -654,12 +654,12 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     public_payload_cache: dict[str, tuple[float, object, object]] = {}
     sandbox_rate: dict[str, dict[str, int]] = {}
 
-    def _cached_public_payload(name: str, factory, *, version=None):
+    def _cached_public_payload(name: str, factory, *, version=None, immutable_snapshot=False):
         ttl = _env_int("SMARTMONEY_PUBLIC_PAYLOAD_CACHE_SECONDS", 30, 0, 300)
         now = time.time()
         if ttl > 0:
             cached = public_payload_cache.get(name)
-            if cached and now - cached[0] <= ttl and cached[2] == version:
+            if cached and cached[2] == version and (immutable_snapshot or now - cached[0] <= ttl):
                 return cached[1]
         payload = factory()
         if ttl > 0:
@@ -7412,7 +7412,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @app.get("/fr/trump")
     @app.get("/api/trump")
     def trump_watch():
-        from .trump import compare, issuer_activity, read_panel, sector_chart
+        from .trump import build_comparison, compare, issuer_activity, read_panel, sector_chart
         from .trump_sectors import DIVISIONS, reference
         from .trump_form4 import people_activity
         from .trump_people import OWNERS, PEOPLE
@@ -7445,6 +7445,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or not re.fullmatch(r"[A-Z0-9./-]{0,12}", query) or not re.fullmatch(r"[1-9][0-9]{0,5}", page)):
             abort(400)
         data = None
+        comparison_version = None
         if not demo_mode and not _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
             if level == "people":
                 data = people_activity(_cache_dir, _cached_public_payload, person, fund, kind, query, int(page))
@@ -7458,7 +7459,12 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         return jsonify(error="sector_unavailable"), 503
                     if view in {"weight", "divergent"} and not panel["weights"] and request.path == "/api/trump":
                         return jsonify(error="exposure_unavailable"), 503
-                    data = compare(panel, base, view, query, int(page), reference=lookup, sector=sector)
+                    comparison_version = panel["revision"], lookup["revision"] if lookup else None
+                    prepared = _cached_public_payload(
+                        "trump_ranking_" + base, lambda: build_comparison(panel, base, lookup),
+                        version=comparison_version, immutable_snapshot=True,
+                    )
+                    data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
             return jsonify(data) if data else (jsonify(error=error), 503)
@@ -7467,15 +7473,24 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         lang = "fr" if fr else "en"
         funds = {} if demo_mode else {f["cik"]: f for f in _cached_public_payload("overview_funds", _fund_directory)
                                       if f["latest_quarter"]}
-        body = render_template(
-            "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
-            query=query, view=view, base=base, path=request.path, valid_symbol=SYMBOL.fullmatch,
-            sector=sector, measure=measure, display=display, divisions=DIVISIONS,
-            chart=sector_chart(data, measure) if data and data.get("sectors") else None,
-            level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
-            covered_funds={c for owner in OWNERS.values() for c in owner.funds},
-            sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),
-        )
+        def fragment():
+            return render_template(
+                "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
+                query=query, view=view, base=base, path=request.path, valid_symbol=SYMBOL.fullmatch,
+                sector=sector, measure=measure, display=display, divisions=DIVISIONS,
+                chart=sector_chart(data, measure) if data and data.get("sectors") else None,
+                level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
+                covered_funds={c for owner in OWNERS.values() for c in owner.funds},
+                sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),
+            )
+
+        # Only the two canonical public fragments are retained; every response
+        # still receives a fresh CSP nonce and the standard no-store headers.
+        if comparison_version is not None and not request.args:
+            body = _cached_public_payload("trump_body_" + lang, fragment,
+                                          version=(comparison_version, funds))
+        else:
+            body = fragment()
         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
 
     @app.get("/funds")

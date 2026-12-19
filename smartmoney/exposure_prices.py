@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .confluence_cache import read_cache
+from .confluence_cache import read_cache, snapshot_stamp
 from .confluence_checkpoint import atomic_json
 from .watch_metrics import SYMBOL, quarters
 from .watch_store import encode
@@ -40,11 +40,12 @@ def _validate(document, period):
 def reference(directory, period, cached):
     path = Path(directory) / FILE
     try:
-        stamp = path.lstat()
-        return cached("exposure-prices", lambda: _validate(read_cache(path), period),
-                      version=(period, stamp.st_ino, stamp.st_mtime_ns, stamp.st_size))
+        stamp = snapshot_stamp(path)
+        prices, excluded = cached("exposure-prices", lambda: _validate(read_cache(path, stamp=stamp), period),
+                                  version=(period, stamp), immutable_snapshot=True)
+        return prices, excluded, stamp
     except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError, OverflowError):
-        return {}, set()
+        return {}, set(), None
 
 
 def collect(directory, period):

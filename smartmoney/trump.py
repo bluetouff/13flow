@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
-from .confluence_cache import cache_health, read_cache
+from .confluence_cache import cache_health, database_stamp, read_cache
 from .exposure import filing_values, read_pairs, summarize
 from .exposure_prices import reference as price_reference
 from .trump_profiles import PROFILES
@@ -65,18 +65,21 @@ def _snapshot(db, meta):
 def read_panel(directory, market_path, cached, *, require_groups=True):
     # Revalidate age, journal and current input digest even on cache hits.
     def project(db, meta):
-        return cached("trump", lambda: _snapshot(db, meta), version=encode(meta))
+        version = stamp, encode(meta)
+        panel = cached("trump", lambda: _snapshot(db, meta), version=version, immutable_snapshot=True)
+        return {**panel, "revision": version}
 
     try:
+        stamp = database_stamp(Path(directory) / "watch-v1.db")
         panel = _reading(Path(directory), market_path, None, project=project)
         if panel and require_groups and not (panel["selected"] and panel["others"]):
             return None
         if panel:
-            prices, excluded = price_reference(directory, panel["periods"][0], cached)
-            pairs = panel["weights"]
-            if excluded:
-                pairs = {t: v for t, v in pairs.items() if t not in excluded}
-            return {**panel, "weights": pairs, "prices": prices}
+            prices, excluded, price_revision = price_reference(directory, panel["periods"][0], cached)
+            version = panel["revision"], price_revision
+            pairs = cached("trump_weights", lambda: {t: v for t, v in panel["weights"].items() if t not in excluded},
+                           version=version, immutable_snapshot=True) if excluded else panel["weights"]
+            return {**panel, "weights": pairs, "prices": prices, "revision": version}
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
         return None
 
@@ -101,8 +104,8 @@ def _gaps(diffs, denominator):
                        "median_pp": 100 * median(diffs) / denominator}}
 
 
-def compare(panel, base="others", view="all", query="", page=1, *, reference=None, sector=""):
-    """Rank by absolute difference using exact integer numerators before rounding."""
+def build_comparison(panel, base, reference):
+    """Compute each security once for the current panel and benchmark."""
     from .api import _sec_issuer_symbol
 
     selected = set(panel["selected"])
@@ -142,29 +145,15 @@ def compare(panel, base="others", view="all", query="", page=1, *, reference=Non
                 gap = round(left["exposure"]["mean_change_bp"] - right["exposure"]["mean_change_bp"], 6)
             weighted += 1
             divergences += divergent
-        if sector and record.get("sector") != sector:
-            continue
-        if ((view == "opposite" and not opposite) or (view == "higher" and diff <= 0)
-                or (view == "lower" and diff >= 0) or (view == "divergent" and not divergent)
-                or (view == "weight" and gap is None) or query not in ticker):
-            continue
-        ranked.append((-abs(gap if view == "weight" else diff), ticker, {
+        ranked.append((-abs(diff), ticker, diff, {
             "ticker": ticker, "selection": left, "benchmark": right,
             "weight_gap_bp": gap, "divergent": divergent,
             "gap_pp": round(100 * diff / (n * m), 2), "opposite": opposite,
             "splits_checked": checked or ticker in panel.get("prices", {}), **record,
         }))
     ranked.sort()
-    pages = max(1, (len(ranked) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = min(page, pages)
-    result = []
-    for _, ticker, row in ranked[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]:
-        row["filings"] = [{"cik": cik, "move": move, "accession": acc}
-                          for cik, move, acc in panel["rows"][ticker][0]]
-        if ticker in pairs:
-            for filing in row["filings"]:
-                filing.update(filing_values(pairs[ticker][filing["cik"]]))
-        result.append(row)
+    by_weight = sorted((entry for entry in ranked if entry[3]["weight_gap_bp"] is not None),
+                       key=lambda entry: (-abs(entry[3]["weight_gap_bp"]), entry[1]))
     summary = {**_gaps(diffs, n * m), "opposite": opposed, "same": same,
                "weighted_symbols": weighted, "divergent_symbols": divergences if weighted else None,
                "neutral": len(diffs) - opposed - same, "scope": "all_symbols"}
@@ -174,11 +163,37 @@ def compare(panel, base="others", view="all", query="", page=1, *, reference=Non
                    "classified": sum(len(v) for k, v in by_sector.items() if k not in ("funds", "unknown")),
                    "funds": len(by_sector.get("funds", ())), "unknown": len(by_sector.get("unknown", ())),
                    "groups": {key: _gaps(values, n * m) for key, values in by_sector.items()}}
-    return {"schema": "13flow/trump/v1", "periods": panel["periods"], "observed": panel["observed"],
-            "summary": summary, "sectors": sectors, "sector": sector,
-            "base": base, "view": view, "selection_size": n, "benchmark_size": m,
+    header = {"schema": "13flow/trump/v1", "periods": panel["periods"], "observed": panel["observed"],
+            "summary": summary, "sectors": sectors,
+            "base": base, "selection_size": n, "benchmark_size": m,
             "selection_ciks": panel["selected"], "other_ciks": panel["others"],
-            "symbols": len(panel["rows"]), "opposite_count": opposed, "matched": len(ranked),
+            "symbols": len(panel["rows"]), "opposite_count": opposed}
+    return header, ranked, by_weight
+
+
+def compare(panel, base="others", view="all", query="", page=1, *, reference=None, sector="", prepared=None):
+    header, ranked, by_weight = prepared if prepared is not None else build_comparison(panel, base, reference)
+    if view == "weight":
+        ranked = by_weight
+    if view not in ("all", "weight") or query or sector:
+        ranked = [entry for entry in ranked if (
+            (not sector or entry[3].get("sector") == sector) and query in entry[1]
+            and (view != "opposite" or entry[3]["opposite"])
+            and (view != "higher" or entry[2] > 0) and (view != "lower" or entry[2] < 0)
+            and (view != "divergent" or entry[3]["divergent"])
+        )]
+    pages = max(1, (len(ranked) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, pages)
+    result = []
+    pairs = panel.get("weights", {})
+    for _, ticker, _, row in ranked[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]:
+        filings = [{"cik": cik, "move": move, "accession": acc}
+                   for cik, move, acc in panel["rows"][ticker][0]]
+        if ticker in pairs:
+            for filing in filings:
+                filing.update(filing_values(pairs[ticker][filing["cik"]]))
+        result.append({**row, "filings": filings})
+    return {**header, "sector": sector, "view": view, "matched": len(ranked),
             "page": page, "pages": pages, "rows": result}
 
 

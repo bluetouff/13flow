@@ -66,6 +66,7 @@ def test_legacy_cache_without_scope_is_not_served_or_rewritten(tmp_path):
 
 
 def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeypatch):
+    from smartmoney import confluence_cache
     from tests.confluence_fixtures import dated_cache
     from tests.test_watch_panel_offline import seed, client, PERIODS
 
@@ -84,7 +85,16 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     payload = dated_cache(db_path, {"signals": signals})
     path = tmp_path / "confluence-90.json"
     path.write_text(json.dumps(payload))
-    full, compact = http.get(base), http.get(base + "?view=summary")
+    full = http.get(base)
+    real_read = confluence_cache.read_cache
+    reads = []
+
+    def tracked_read(*args, **kwargs):
+        reads.append(args[0])
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(confluence_cache, "read_cache", tracked_read)
+    compact = http.get(base + "?view=summary")
     assert compact.status_code == 200 and compact.json["schema"] == "13flow/confluence-summary/v1"
     assert compact.json["metadata"]["universe_coverage"] == {"report_date": PERIODS[0]}
     assert compact.json["kpis"] == full.json["kpis"]
@@ -97,13 +107,15 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     packed = http.get(base + "?view=summary", headers={"Accept-Encoding": "gzip"})
     assert "Accept-Encoding" in packed.vary and packed.content_encoding == "gzip"
     assert gzip.decompress(packed.data) == compact.data
-    assert http.get(base, headers={"Accept-Encoding": "gzip"}).content_encoding is None
     query = {"view": "detail", "window": 90, "ticker": "BRK/B", "revision": payload["generated_at"]}
     assert http.get(base, query_string=query).json == {
         "signal": signals[-1], "generated_at": payload["generated_at"], "window_days": 90,
     }
     assert http.get(base, query_string={**query, "ticker": "ABSENT"}).status_code == 404
     assert http.get(base, query_string={**query, "revision": ""}).status_code == 400
+    assert reads == [path], "summary, gzip and ticker requests should reuse one file read"
+    assert http.get(base, headers={"Accept-Encoding": "gzip"}).content_encoding is None
+    assert http.get(base + "?view=summary&min_score=90").json["kpis"]["n_signals"] == 91
     calls = []
 
     def enrich(snapshot):
@@ -119,10 +131,42 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
         assert calls == []
         assert client.get(base, query_string=query).get_json()["signal"] == signals[-1]
         assert calls == [["BRK/B"]]
-    path.write_text(json.dumps(dated_cache(db_path, {"signals": signals})))
+    aged = datetime.fromisoformat(payload["generated_at"]) + timedelta(hours=27)
+    with monkeypatch.context() as mp:
+        mp.setattr(confluence_cache, "confluence_cache_metadata",
+                   lambda receipt: confluence_cache_metadata(receipt, now=aged))
+        stale = http.get(base + "?view=summary").get_json()
+        assert stale["metadata"]["cache_status"] == "stale"
+        assert stale["metadata"]["edgar_refresh_verified"] is False
+        assert stale["index"] == compact.json["index"]
+    assert http.get(base + "?view=summary").data == compact.data
+    replacement = path.with_suffix(".next")
+    replacement.write_text(json.dumps(dated_cache(db_path, {"signals": signals})))
+    replacement.replace(path)
     assert http.get(base, query_string=query).status_code == 409
+    legacy = dated_cache(db_path, {"signals": [{"ticker": "BRK/B", "score": 74.0}]})
+    path.write_text(json.dumps(legacy))
+    legacy_query = {**query, "revision": legacy["generated_at"]}
+    assert http.get(base, query_string=legacy_query).json["signal"] == legacy["signals"][0]
+    assert http.get(base + "?view=summary").status_code == 503
+    path.write_text("{}")
+    assert http.get(base + "?view=summary").status_code == 503
     path.unlink()
     assert http.get(base, query_string=query).status_code == 503
+
+
+def test_cache_read_rejects_replaced_file_under_its_old_identity(tmp_path):
+    from smartmoney.confluence_cache import read_cache, snapshot_stamp
+
+    cache = tmp_path / "confluence-90.json"
+    cache.write_text('{"revision": 1}')
+    original = snapshot_stamp(cache)
+    new = tmp_path / "next.json"
+    new.write_text('{"revision": 2}')
+    new.replace(cache)
+    with pytest.raises(ValueError, match="snapshot changed"):
+        read_cache(cache, stamp=original)
+    assert read_cache(cache, stamp=snapshot_stamp(cache)) == {"revision": 2}
 
 
 @pytest.mark.parametrize("change", ["new_fund", "same_accession", "baseline", "ticker", "policy", "registry"])
@@ -153,6 +197,10 @@ def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path,
     assert http.get("/api/signals/confluence?window=90&min_score=100").json["signals"] == []
     assert http.get("/api/signals/confluence?window=45").status_code == 503
     assert http.get("/api/signals/confluence").json["metadata"]["universe_coverage"]["report_date"] == PERIODS[0]
+    cached = http.get("/api/signals/confluence?view=summary")
+    assert cached.status_code == 200
+    query = {"view": "detail", "ticker": cached.json["index"][0][0], "revision": cached.json["generated_at"]}
+    assert http.get("/api/signals/confluence", query_string=query).status_code == 200
     with Store(str(path)) as store:
         if change == "new_fund":
             for i, period in enumerate(PERIODS[:2]):
@@ -173,6 +221,8 @@ def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path,
             store.conn.commit()
         # Also invalidate while pages are still in the WAL.
         assert http.get("/api/watch/v1/confluence").status_code == 503
+        assert http.get("/api/signals/confluence?view=summary").status_code == 503
+        assert http.get("/api/signals/confluence", query_string=query).status_code == 503
     assert http.get("/api/watch/v1/panel").status_code == 503
     refresh(path, tmp_path)
     rows = page(http)

@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .confluence_cache import read_cache
+from .confluence_cache import read_cache, snapshot_stamp
 from .watch_metrics import SYMBOL, quarters
 from .watch_store import encode, state
 
@@ -140,9 +140,9 @@ def validate(snapshot, period):
 def reference(directory, period, cached):
     path = Path(directory) / FILE
     try:
-        stamp = path.lstat()
-        return cached("trump_sectors", lambda: validate(read_cache(path), period),
-                      version=(period, stamp.st_ino, stamp.st_mtime_ns, stamp.st_size))
+        stamp = snapshot_stamp(path)
+        return cached("trump_sectors", lambda: {**validate(read_cache(path, stamp=stamp), period), "revision": stamp},
+                      version=(period, stamp), immutable_snapshot=True)
     except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 

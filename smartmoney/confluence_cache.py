@@ -73,11 +73,14 @@ def input_sha256(store, trusted, quarter):
     return digest.hexdigest()
 
 
-def _stamp(path):
-    info = path.lstat()
+def _file_identity(info):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Invalid snapshot path")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def snapshot_stamp(path):
+    return _file_identity(path.lstat())
 
 
 @lru_cache(maxsize=4)
@@ -93,10 +96,10 @@ def _current(path, stamp):
 def database_stamp(path):
     """Include the WAL so recent commits invalidate in-process projections."""
     try:
-        wal = _stamp(Path(str(path) + "-wal"))
+        wal = snapshot_stamp(Path(str(path) + "-wal"))
     except FileNotFoundError:
         wal = None
-    return _stamp(path), wal
+    return snapshot_stamp(path), wal
 
 
 def current_inputs(db_path):
@@ -106,18 +109,22 @@ def current_inputs(db_path):
     return _current(path, (*database_stamp(path), frozenset(active_ciks()), scan_min_funds()))
 
 
-def read_cache(path):
+def read_cache(path, *, stamp=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("Invalid Confluence snapshot path")
+        identity = _file_identity(os.fstat(fd))
+        if stamp is not None and identity != stamp:
+            raise ValueError("Confluence snapshot changed before read")
         raw = source.read(32_000_001)
+        if stamp is not None and _file_identity(os.fstat(fd)) != stamp:
+            raise ValueError("Confluence snapshot changed during read")
     if len(raw) > 32_000_000:
         raise ValueError("Oversized Confluence snapshot")
     return json.loads(raw)
 
 
-def _receipt(payload, window):
+def snapshot_receipt(payload, window):
+    """Validate the published snapshot once before retaining its receipt."""
     meta = payload["metadata"]
     scope = meta["universe_coverage"]
     checks = meta["edgar_refresh"]
@@ -141,17 +148,18 @@ def _receipt(payload, window):
 @lru_cache(maxsize=6)
 def _file_receipt(path, stamp, window):
     # Do not keep full signal arrays in each HTTP worker for the quality view.
-    return _receipt(read_cache(path), window)
+    return snapshot_receipt(read_cache(path, stamp=stamp), window)
 
 
-def cache_health(db_path, window, *, payload=None, directory=None):
-    """One contract for HTTP, Watch and the scheduler. Never contact EDGAR."""
+def cache_health(db_path, window, *, payload=None, directory=None, receipt=None):
+    """Recheck time and current 13F inputs. A supplied receipt must already be validated."""
     try:
-        if payload is None:
-            path = Path(directory) / f"confluence-{window}.json"
-            receipt = _file_receipt(path, _stamp(path), window)
-        else:
-            receipt = _receipt(payload, window)
+        if receipt is None:
+            if payload is None:
+                path = Path(directory) / f"confluence-{window}.json"
+                receipt = _file_receipt(path, snapshot_stamp(path), window)
+            else:
+                receipt = snapshot_receipt(payload, window)
         metadata = confluence_cache_metadata(receipt)
         scope = receipt["metadata"]["universe_coverage"]
         if (scope["report_date"], scope["input_sha256"]) != current_inputs(db_path):
