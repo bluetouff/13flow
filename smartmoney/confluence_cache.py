@@ -151,9 +151,11 @@ def _file_receipt(path, stamp, window):
     return snapshot_receipt(read_cache(path, stamp=stamp), window)
 
 
-def cache_health(db_path, window, *, payload=None, directory=None, receipt=None):
+def cache_health(db_path, window, *, payload=None, directory=None, receipt=None, receipt_for=None):
     """Recheck time and current 13F inputs. A supplied receipt must already be validated."""
     try:
+        if receipt_for is not None:
+            receipt = receipt_for(window)
         if receipt is None:
             if payload is None:
                 path = Path(directory) / f"confluence-{window}.json"
@@ -172,10 +174,10 @@ def cache_health(db_path, window, *, payload=None, directory=None, receipt=None)
     return {"cache_status": status, "edgar_refresh_verified": False, "generated_at": None}
 
 
-def cache_statuses(db_path, directory):
+def cache_statuses(db_path, directory, *, receipt_for=None):
     result = []
     for window in (30, 90, 180):
-        metadata = cache_health(db_path, window, directory=directory)
+        metadata = cache_health(db_path, window, directory=directory, receipt_for=receipt_for)
         result.append({"window_days": window, "status": metadata["cache_status"],
                        "generated_at": metadata["generated_at"]})
     return result

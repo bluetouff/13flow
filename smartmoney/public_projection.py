@@ -53,9 +53,13 @@ def read(directory, version):
             if not isinstance(period, str) or type(count) is not int or not isinstance(rows, list):
                 return None
         items, latest, gate = data["discovery"]
+        quality = data["quality"]
         if (not isinstance(items, list) or not isinstance(gate, dict)
                 or data["buys"][:2] != data["holdings"][:2]
                 or gate["current_quarter"] != data["buys"][0]
+                or quality["quality_gate"] != gate
+                or not isinstance(quality["warnings"], list)
+                or not isinstance(data["stocks"], list) or len(data["stocks"]) > 300
                 or latest not in (None, gate["current_quarter"])
                 or not isinstance(data["coverage"].get("per_fund"), list)):
             return None

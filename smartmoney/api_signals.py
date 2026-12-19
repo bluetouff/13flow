@@ -22,9 +22,9 @@ import json
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
 from .cockpit import ranking_response
 from .crosssignal import (
@@ -275,6 +275,16 @@ def _dashboard_summary(payload: dict) -> dict:
     }
 
 
+class _Snapshot(NamedTuple):
+    receipt: dict
+    summaries: dict
+    details: dict
+    rows: tuple
+    kpis: dict
+    metadata: dict
+    legacy_metadata: dict | None
+
+
 def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_enricher=None,
                            *, db_path=None) -> Blueprint:
     bp = Blueprint("signals", __name__)
@@ -285,11 +295,12 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
 
         payload = read_cache(path, stamp=stamp)
         receipt = snapshot_receipt(payload, window)
+        public = _public_confluence(payload)
         # Cache bytes, not three expanded trees of portfolio data per worker.
         # The receipt is rechecked on every request, independently of this cache.
         summaries = {}
         try:
-            summary = _dashboard_summary(_public_confluence(payload))
+            summary = _dashboard_summary(public)
         except (KeyError, TypeError):
             # Older receipts can support a detail without the ranking's fields.
             pass
@@ -298,27 +309,62 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                 summary["metadata"].update(served_from_cache=True, cache_status=state,
                                            edgar_refresh_verified=state == "fresh")
                 summaries[state] = jsonify(summary).get_data()
-        details = {}
+        details, rows = {}, []
         for signal in payload["signals"]:
-            ticker = signal["ticker"]
-            if ticker not in details:
-                details[ticker] = current_app.json.dumps(signal, separators=(",", ":")).encode()
+            encoded = current_app.json.dumps(signal, separators=(",", ":")).encode()
+            details.setdefault(signal["ticker"], encoded)
+            rows.append((signal.get("score"), encoded))
         legacy_metadata = None if payload["metadata"].get("institutional_enrichment") else payload["metadata"]
-        return receipt, summaries, details, legacy_metadata
+        return _Snapshot(receipt, summaries, details, tuple(rows), public["kpis"],
+                         public["metadata"], legacy_metadata)
 
-    def from_cockpit(snapshot, view, window, ticker, revision, health):
-        receipt, summaries, details, legacy_metadata = snapshot
+    def published_snapshot(window):
+        from .confluence_cache import snapshot_stamp
+        path = Path(cache_dir) / f"confluence-{window}.json"
+        return cockpit_snapshot(path, snapshot_stamp(path), window)
+
+    @bp.record_once
+    def register_snapshot(state):
+        state.app.extensions["confluence_receipt"] = lambda window: published_snapshot(window).receipt
+
+    def full_response(snapshot, health, min_score):
+        # Keep the ordered rows, including repeated tickers, separate from the
+        # detail lookup. No cache entry per user-provided score threshold.
+        rows = [raw for score, raw in snapshot.rows if not min_score or score >= min_score]
+        header = {"generated_at": snapshot.receipt["generated_at"],
+                  "kpis": {**snapshot.kpis, "n_signals": len(rows)},
+                  "metadata": {**snapshot.metadata, **health}}
+        if cache_enricher and snapshot.legacy_metadata is not None:
+            # Legacy enrichment mutates the selected rows. Give it a private copy.
+            payload = {**header, "metadata": dict(snapshot.legacy_metadata),
+                       "signals": [json.loads(row) for row in rows]}
+            return jsonify(_public_confluence(cache_enricher(payload), health))
+        # Join only JSON values already encoded by the application. The ages
+        # and attestation belong to this request, not the cached ranking.
+        prefix = current_app.json.dumps(header, separators=(",", ":")).encode()
+        body = b"".join((prefix[:-1], b',"signals":[', b",".join(rows), b"]}\n"))
+        return Response(body, mimetype="application/json")
+
+    def from_cockpit(snapshot, view, window, ticker, revision, health, min_score):
+        if not view:
+            return full_response(snapshot, health, min_score)
         if view == "summary":
-            return ranking_response(summaries[health["cache_status"]])
-        if revision != receipt["generated_at"]:
+            raw = snapshot.summaries[health["cache_status"]]
+            if min_score:
+                summary = json.loads(raw)
+                summary["index"] = [s for s in summary["index"] if s[4] >= min_score]
+                summary["kpis"]["n_signals"] = len(summary["index"])
+                raw = jsonify(summary).get_data()
+            return ranking_response(raw)
+        if revision != snapshot.receipt["generated_at"]:
             return jsonify({"error": "confluence_snapshot_changed"}), 409
-        detail = details.get(ticker)
+        detail = snapshot.details.get(ticker)
         if detail is None:
             return jsonify({"error": "confluence_signal_not_found"}), 404
         signal = json.loads(detail)
-        if cache_enricher and legacy_metadata is not None:
+        if cache_enricher and snapshot.legacy_metadata is not None:
             signal = cache_enricher({"generated_at": revision, "kpis": {},
-                                      "metadata": dict(legacy_metadata), "signals": [signal]})["signals"][0]
+                                      "metadata": dict(snapshot.legacy_metadata), "signals": [signal]})["signals"][0]
         return jsonify({"generated_at": revision, "window_days": window, "signal": signal})
 
     @bp.get("/api/signals/confluence")
@@ -342,27 +388,12 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
         # Fast path: serve a precomputed cache file if present (`run.py --confluence` writes it).
         # Keep published snapshot reads off EDGAR.
         if cache_dir:
-            from .confluence_cache import cache_health, read_cache, snapshot_stamp
+            from .confluence_cache import cache_health
             try:
-                path = Path(cache_dir) / f"confluence-{window}.json"
-                if view and not min_score:
-                    snapshot = cockpit_snapshot(path, snapshot_stamp(path), window)
-                    health = cache_health(db_path, window, receipt=snapshot[0])
-                    if health["cache_status"] in {"fresh", "stale"}:
-                        return from_cockpit(snapshot, view, window, ticker, revision, health)
-                else:
-                    payload = read_cache(path)
-                    health = cache_health(db_path, window, payload=payload)
-                    if health["cache_status"] in {"fresh", "stale"}:
-                        if min_score:
-                            payload["signals"] = [s for s in payload["signals"] if s["score"] >= min_score]
-                            payload["kpis"]["n_signals"] = len(payload["signals"])
-                        if view == "summary":
-                            result = _dashboard_summary(_public_confluence(payload, health))
-                            return ranking_response(jsonify(result).get_data())
-                        if cache_enricher and not payload["metadata"].get("institutional_enrichment"):
-                            payload = cache_enricher(payload)
-                        return jsonify(_public_confluence(payload, health))
+                snapshot = published_snapshot(window)
+                health = cache_health(db_path, window, receipt=snapshot.receipt)
+                if health["cache_status"] in {"fresh", "stale"}:
+                    return from_cockpit(snapshot, view, window, ticker, revision, health, min_score)
             except FileNotFoundError:
                 health = None
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):

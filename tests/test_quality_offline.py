@@ -169,6 +169,38 @@ def test_data_quality_endpoint_is_public_read_only_and_validates_params():
         assert bad.status_code == 400 and bad.is_json
 
 
+def test_quality_cache_filters_before_limit_and_detects_new_filing(tmp_path, monkeypatch):
+    from smartmoney import api
+    from tests.test_watch_panel_offline import client
+
+    path = tmp_path / "market.db"
+    with _seed_quality_db(str(path)) as s:
+        expected = {(threshold, limit): data_quality_report(s, threshold, limit, include_gate=True)
+                    for threshold, limit in ((100, 1), (2, 500), (1100, 5), (1101, 5), (100, 500))}
+    worker = client(tmp_path, monkeypatch)
+    calls = []
+    original = api.public_quality_inputs
+
+    def trace(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(api, "public_quality_inputs", trace)
+    for (threshold, limit), report in expected.items():
+        result = worker.get(f"/api/data-quality?limit={limit}&threshold={threshold}").json
+        assert result.pop("reporting_changes") == []
+        result.pop("confluence_caches")
+        assert result == report
+        assert result["quality_gate"] == expected[100, 1]["quality_gate"]
+    assert len(calls) == 1
+    assert worker.get("/api/data-quality?threshold=invalid").status_code == 400
+    with Store(str(path)) as s:
+        _save(s, "0000000002", "Stable Fund", "PM2", "B3", "13F-HR",
+              "2024-11-14", "2024-09-30", [("MICROSOFT", MSFT, 1_200, 50, "")])
+    assert worker.get("/api/data-quality").json["summary"]["stale_funds"] == 0
+    assert len(calls) == 2
+
+
 def test_public_quality_surface_filters_legacy_ciks_when_registry_is_present():
     with tempfile.TemporaryDirectory() as d:
         db = str(Path(d) / "active-surface.db")

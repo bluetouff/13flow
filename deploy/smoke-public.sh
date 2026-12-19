@@ -1153,6 +1153,17 @@ for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/open
   fi
 done
 
+stocks="$tmpdir/stocks.html"
+if stocks_time=$(curl -fsS --compressed --max-time 10 --max-filesize 1000000 \
+    -o "$stocks" -w '%{time_starttransfer}' "$SITE/stocks") \
+    && grep -q '<h1>Stocks</h1>' "$stocks" \
+    && grep -q 'class="sheet directory stocks-list"' "$stocks" \
+    && grep -q 'href="/stocks/' "$stocks"; then
+  ok "/stocks directory (TTFB ${stocks_time}s)"
+else
+  bad "/stocks directory" "fetch failed or missing stock links"
+fi
+
 # Time the real request within the MCP client's default timeout. A fast empty
 # history must not pass just because the HTTP status is 200.
 history_file="$tmpdir/confluence-history.json"

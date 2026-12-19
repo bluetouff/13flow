@@ -60,7 +60,7 @@ from .netsec import AddressError, validate_email_recipient
 from .workspace_changes import signal_delta, observation_metadata
 from .portfolio import Portfolio
 from .pro import APIKeyError, APIRateLimited, ProAPIStore, WorkspaceQuotaExceeded
-from .quality import data_quality_report, quality_gate_report
+from .quality import data_quality_report, public_quality_inputs, quality_gate_report, quality_view
 from .valuation import value_portfolio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1823,27 +1823,46 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         finally:
             s.close()
 
+    def _quality_snapshot(s):
+        report = public_quality_inputs(s, _public_active_ciks(s))
+        known = {r[0] for r in s.conn.execute("SELECT cik FROM funds")}
+        active = {f["cik"] for f in report["quality_gate"]["funds"]}
+        report["reporting_changes"] = [
+            {"cik": cik, **record} for cik, record in ARCHIVES.items()
+            if cik in known and cik not in active
+        ]
+        return report
+
+    def _quality_for_version(version):
+        if version:
+            prepared = _prepared_market(version)
+            if prepared is not None:
+                return prepared["quality"]
+        with store() as s:
+            s.conn.execute("BEGIN")
+            return _quality_snapshot(s)
+
     @app.get("/api/data-quality")
     def data_quality_ep():
         from .confluence_cache import cache_statuses
         threshold = clean_float(request.args.get("threshold"), 100.0, 2.0, 10000.0)
         limit = clean_int(request.args.get("limit"), 100, 1, 500)
-        s = store()
-        try:
-            report = data_quality_report(
-                s, aum_jump_threshold=threshold, limit=limit,
-                active_ciks=_public_active_ciks(s), include_gate=True,
+        version = _market_stamp() if read_only else None
+        if version:
+            snapshot = _cached_public_payload(
+                "quality_inputs", lambda: _quality_for_version(version),
+                version=version, immutable_snapshot=True,
             )
-            report["confluence_caches"] = cache_statuses(db_path, _cache_dir)
-            known = {r[0] for r in s.conn.execute("SELECT cik FROM funds")}
-            active = {f["cik"] for f in report["quality_gate"]["funds"]}
-            report["reporting_changes"] = [
-                {"cik": cik, **record} for cik, record in ARCHIVES.items()
-                if cik in known and cik not in active
-            ]
-            return jsonify(report)
-        finally:
-            s.close()
+        else:
+            snapshot = _quality_for_version(None)
+        report = quality_view(snapshot, threshold, limit)
+        # Confluence files and their 26h deadlines change independently of SQLite.
+        report["confluence_caches"] = cache_statuses(
+            db_path, _cache_dir, receipt_for=app.extensions["confluence_receipt"])
+        if version and _market_stamp() != version:
+            # A correction landed between the report and the independent checks.
+            return jsonify(error="quality_snapshot_changed"), 503
+        return jsonify(report)
 
     @app.get("/api/openapi.json")
     def public_openapi_ep():
@@ -2000,8 +2019,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         ordinary: tuple
         typed: bool
 
-    def _stock_scope(s, active):
-        quality = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
+    def _stock_scope(s, active, quality=None):
+        if quality is None:
+            quality = data_quality_report(s, limit=500, active_ciks=active, include_gate=True)
         gate = quality["quality_gate"]
         # DISTINCT uses the existing covering ticker index. Preserve SQLite's
         # UPPER semantics even on historical mixed-case resolutions.
@@ -7618,41 +7638,54 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
         return _html_response(pf.fund_label, body)
 
-    @app.get("/stocks")
-    def static_stocks():
-        s = store()
-        try:
-            trusted, gate = _trusted_active_ciks(s)
-            latest = gate["current_quarter"]
-            active_values = tuple(sorted(trusted))
-            active_sql = ""
-            active_args: tuple[str, ...] = ()
-            if active_values:
-                active_sql = f" AND lf.cik IN ({_placeholders(active_values)})"
-                active_args = active_values
-            else:
-                active_sql = " AND 1=0"
-            rows = [dict(r) for r in s.conn.execute(
-                f"""WITH selected AS (
-                       SELECT lf.cik, lf.accession FROM latest_filings lf
-                       WHERE lf.report_date=? {active_sql}
-                   )
-                   SELECT UPPER(h.ticker) ticker, MAX(h.issuer) issuer,
-                          COUNT(DISTINCT lf.cik) holders, SUM(h.value_usd) value_usd
-                   FROM selected lf
-                   JOIN share_portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
-                   WHERE h.accession IN (SELECT accession FROM selected)
-                     AND h.ticker IS NOT NULL AND h.ticker<>''
-                   GROUP BY UPPER(h.ticker)
-                   ORDER BY value_usd DESC LIMIT 300""",
-                (latest, *active_args),
-            )]
-        finally:
-            s.close()
-        return _html_response("Stocks", render_template(
+    def _stock_directory(s, gate):
+        latest = gate["current_quarter"]
+        active_values = tuple(sorted(gate["trusted_ciks"]))
+        if not active_values:
+            return []
+        rows = [dict(r) for r in s.conn.execute(
+            f"""WITH selected AS (
+                   SELECT lf.cik, lf.accession FROM latest_filings lf
+                   WHERE lf.report_date=? AND lf.cik IN ({_placeholders(active_values)})
+               )
+               SELECT UPPER(h.ticker) ticker, MAX(h.issuer) issuer,
+                      COUNT(DISTINCT lf.cik) holders, SUM(h.value_usd) value_usd
+               FROM selected lf
+               JOIN share_portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
+               WHERE h.accession IN (SELECT accession FROM selected)
+                 AND h.ticker IS NOT NULL AND h.ticker<>''
+               GROUP BY UPPER(h.ticker)
+               ORDER BY value_usd DESC LIMIT 300""",
+            (latest, *active_values),
+        )]
+        return rows
+
+    def _stock_directory_body(version):
+        prepared = _prepared_market(version) if version else None
+        if prepared is not None:
+            latest = prepared["quality"]["quality_gate"]["current_quarter"]
+            rows = prepared["stocks"]
+        else:
+            with store() as s:
+                s.conn.execute("BEGIN")
+                _, gate = _trusted_active_ciks(s)
+                latest = gate["current_quarter"]
+                rows = _stock_directory(s, gate)
+        return render_template(
             "directory.html", kind="stocks", title="Stocks", rows=rows, usd=_fmt_usd_html,
             description=f"{_quarter_label(latest)} · Top 300 holdings by reported value across eligible funds.",
-        ))
+        )
+
+    @app.get("/stocks")
+    def static_stocks():
+        # Cache only the public table. The wrapper and its CSP nonce are per request.
+        if read_only:
+            version = _market_stamp()
+            body = _cached_public_payload("stock_directory", lambda: _stock_directory_body(version),
+                                          version=version, immutable_snapshot=True)
+        else:
+            body = _stock_directory_body(None)
+        return _html_response("Stocks", body)
 
     @app.get("/stocks/<ticker>")
     def static_stock_detail(ticker):
@@ -10233,7 +10266,10 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             latest = _latest_filings_date(s, "MAX", active)
             if not latest:
                 raise ValueError("No current market")
+            quality = _quality_snapshot(s)
             return {
+                "quality": quality,
+                "stocks": _stock_directory(s, quality["quality_gate"]),
                 "buys": _consensus_book(version[0], "buys"),
                 "holdings": _consensus_book(version[0], "holdings"),
                 "discovery": _build_discovery(s),
@@ -10259,12 +10295,20 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             _trump_ranking(panel, "others", lookup)
         if prepared is not None:
             _cockpit_flows(*version)
+            # Share the encoded rankings before fork. Only file contents are
+            # memoized: each reader still checks time and its current 13F scope.
+            from .confluence_cache import cache_statuses
+            with app.app_context():
+                _cached_public_payload("stock_directory", lambda: _stock_directory_body(version),
+                                       version=version, immutable_snapshot=True)
+                cache_statuses(db_path, _cache_dir, receipt_for=app.extensions["confluence_receipt"])
         with Store(str(version[0]), read_only=True) as s:
             s.conn.execute("BEGIN")
             active = _public_active_ciks(s)
             if _market_stamp() != version:
                 return False
-            _cached_public_payload("stock_scope", lambda: _stock_scope(s, active),
+            quality = quality_view(prepared["quality"], 100.0, 500) if prepared is not None else None
+            _cached_public_payload("stock_scope", lambda: _stock_scope(s, active, quality),
                                    version=version, immutable_snapshot=True)
         return panel is not None and prepared is not None
 

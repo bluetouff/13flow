@@ -448,6 +448,15 @@ def data_quality_report(
     include_gate: bool = False,
 ) -> dict[str, Any]:
     review = _QualityReview(store, active_ciks, aum_jump_threshold)
+    return quality_view(_report_inputs(review, include_gate), aum_jump_threshold, limit)
+
+
+def public_quality_inputs(store, active_ciks):
+    """Keep all jumps from the minimum public threshold, before display limits."""
+    return _report_inputs(_QualityReview(store, active_ciks, 2.0), True)
+
+
+def _report_inputs(review, include_gate):
     # Eligibility uses every finding, before the public sort and display limit.
     gate = _quality_gate(review, policy_threshold=100.0) if include_gate else None
     by_fund, current_quarter = review.by_fund, review.current_quarter
@@ -455,14 +464,8 @@ def data_quality_report(
     stale, duplicates = review.stale, review.duplicates
     amendment_warnings = [i for i in review.issues if i["type"] == "incomplete_amendment_chain"]
     portfolio_warnings = [i for i in review.issues if i["type"] != "incomplete_amendment_chain"]
-    limit = max(1, min(int(limit), 500))
-    current_warnings = [w for w in warnings if w["affects_current_quarter"]]
-    historical_warnings = [w for w in warnings if w["temporal_scope"] == "historical"]
     current_candidates = [c for c in candidates if c["affects_current_quarter"]]
     historical_candidates = [c for c in candidates if c["temporal_scope"] == "historical"]
-    outside_warnings = [
-        w for w in warnings if w["temporal_scope"] not in {"current_quarter", "historical"}
-    ]
     outside_candidates = [
         c for c in candidates if c["temporal_scope"] not in {"current_quarter", "historical"}
     ]
@@ -476,23 +479,18 @@ def data_quality_report(
         ),
     )
     current_review_items = (
-        len(current_warnings) + len(stale) + len(duplicates) + len(current_candidates)
+        len(stale) + len(duplicates) + len(current_candidates)
         + sum(w["affects_current_quarter"] for w in review.issues)
     )
-    historical_review_items = len(historical_warnings) + len(historical_candidates) + sum(
+    historical_review_items = len(historical_candidates) + sum(
         w["temporal_scope"] == "historical" for w in review.issues)
-    review_items = len(warnings) + len(stale) + len(duplicates) + len(candidates) + len(review.issues)
+    review_items = len(stale) + len(duplicates) + len(candidates) + len(review.issues)
     return {
         **({"quality_gate": gate} if include_gate else {}),
         "summary": {
-            "status": "review" if review_items else "ok",
-            "current_status": "review" if current_review_items else "ok",
             "current_quarter": current_quarter,
             "funds_scanned": len(by_fund),
             "series_points": sum(len(seq) for seq in by_fund.values()),
-            "aum_jump_warnings": len(warnings),
-            "current_aum_jump_warnings": len(current_warnings),
-            "historical_aum_jump_warnings": len(historical_warnings),
             "stale_funds": len(stale),
             "duplicate_labels": len(duplicates),
             "unit_scale_candidates": len(candidates),
@@ -503,22 +501,18 @@ def data_quality_report(
             "current_review_items": current_review_items,
             "historical_review_items": historical_review_items,
             "outside_current_quarter_review_items": (
-                len(outside_warnings) + len(outside_candidates)
+                len(outside_candidates)
                 + sum(w["temporal_scope"] not in {"current_quarter", "historical"}
                       for w in review.issues)
             ),
             "review_items": review_items,
         },
-        "parameters": {
-            "aum_jump_threshold": float(aum_jump_threshold),
-            "limit": limit,
-        },
-        "warnings": warnings[:limit],
-        "freshness_warnings": stale[:limit],
-        "duplicate_label_warnings": duplicates[:limit],
-        "unit_scale_candidates": candidates[:limit],
-        "amendment_warnings": amendment_warnings[:limit],
-        "portfolio_warnings": portfolio_warnings[:limit],
+        "warnings": warnings,
+        "freshness_warnings": stale[:500],
+        "duplicate_label_warnings": duplicates[:500],
+        "unit_scale_candidates": candidates[:500],
+        "amendment_warnings": amendment_warnings[:500],
+        "portfolio_warnings": portfolio_warnings[:500],
         "notes": [
             "Warnings are read-only data-quality signals, not automatic corrections.",
             "Historical findings remain visible for audit but do not by themselves fail the current-quarter signal gate.",
@@ -526,6 +520,29 @@ def data_quality_report(
             "Human review is not required for routine publication; only DB repairs need operator action.",
         ],
     }
+
+
+def quality_view(inputs, threshold, limit):
+    """Apply display filters to an independent view, never to the signal gate."""
+    limit = max(1, min(int(limit), 500))
+    warnings = [w for w in inputs["warnings"] if w["ratio"] >= threshold]
+    current = sum(w["affects_current_quarter"] for w in warnings)
+    historical = sum(w["temporal_scope"] == "historical" for w in warnings)
+    summary = dict(inputs["summary"])
+    summary["review_items"] += len(warnings)
+    summary["current_review_items"] += current
+    summary["historical_review_items"] += historical
+    summary["outside_current_quarter_review_items"] += len(warnings) - current - historical
+    summary.update(aum_jump_warnings=len(warnings), current_aum_jump_warnings=current,
+                   historical_aum_jump_warnings=historical,
+                   status="review" if summary["review_items"] else "ok",
+                   current_status="review" if summary["current_review_items"] else "ok")
+    report = {**inputs, "summary": summary, "warnings": warnings[:limit],
+              "parameters": {"aum_jump_threshold": float(threshold), "limit": limit}}
+    for field in ("freshness_warnings", "duplicate_label_warnings", "unit_scale_candidates",
+                  "amendment_warnings", "portfolio_warnings"):
+        report[field] = inputs[field][:limit]
+    return report
 
 
 def quality_gate_report(

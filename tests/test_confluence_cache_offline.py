@@ -85,7 +85,6 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     payload = dated_cache(db_path, {"signals": signals})
     path = tmp_path / "confluence-90.json"
     path.write_text(json.dumps(payload))
-    full = http.get(base)
     real_read = confluence_cache.read_cache
     reads = []
 
@@ -94,6 +93,7 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
         return real_read(*args, **kwargs)
 
     monkeypatch.setattr(confluence_cache, "read_cache", tracked_read)
+    full = http.get(base)
     compact = http.get(base + "?view=summary")
     assert compact.status_code == 200 and compact.json["schema"] == "13flow/confluence-summary/v1"
     assert compact.json["metadata"]["universe_coverage"] == {"report_date": PERIODS[0]}
@@ -113,9 +113,12 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     }
     assert http.get(base, query_string={**query, "ticker": "ABSENT"}).status_code == 404
     assert http.get(base, query_string={**query, "revision": ""}).status_code == 400
-    assert reads == [path], "summary, gzip and ticker requests should reuse one file read"
     assert http.get(base, headers={"Accept-Encoding": "gzip"}).content_encoding is None
     assert http.get(base + "?view=summary&min_score=90").json["kpis"]["n_signals"] == 91
+    filtered = http.get(base + "?min_score=90").json
+    assert filtered["signals"] == full.json["signals"][:91]
+    assert http.get(base).json["kpis"] == full.json["kpis"]
+    assert reads == [path], "all views and filters should reuse one file read"
     calls = []
 
     def enrich(snapshot):
@@ -153,6 +156,64 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     assert http.get(base + "?view=summary").status_code == 503
     path.unlink()
     assert http.get(base, query_string=query).status_code == 503
+
+
+def test_prewarmed_quality_and_all_views_recheck_age_and_replacement(tmp_path, monkeypatch):
+    from smartmoney import confluence_cache
+    from tests.confluence_fixtures import dated_cache
+    from tests.test_watch_panel_offline import seed, client, refresh
+    from smartmoney.api_signals import confluence_payload
+
+    db = tmp_path / "market.db"
+    seed(db)
+    refresh(db, tmp_path)
+    cache = tmp_path / "confluence-90.json"
+    payload = dated_cache(db, confluence_payload(sample_signals(90), 90))
+    payload["metadata"]["institutional_enrichment"] = {"quarters_ago": 0}
+    payload["metadata"]["operator_policy"] = "private-canary"
+    generated = datetime.fromisoformat(payload["generated_at"])
+    oldest = generated - timedelta(hours=2)
+    payload["metadata"]["edgar_refresh"]["oldest_source_checked_at"] = oldest.isoformat()
+    cache.write_text(json.dumps(payload))
+    worker = client(tmp_path, monkeypatch)
+    base = "/api/signals/confluence"
+    reads = []
+    read = confluence_cache.read_cache
+
+    def trace(path, **kw):
+        if path == cache:
+            reads.append(path)
+        return read(path, **kw)
+
+    monkeypatch.setattr(confluence_cache, "read_cache", trace)
+    assert worker.application.extensions["warm_public_market"]()
+    assert reads == [cache]
+    monkeypatch.setattr(confluence_cache, "confluence_cache_metadata",
+                        lambda receipt: confluence_cache_metadata(receipt, now=clock))
+    for seconds, status in ((1, "fresh"), (86400, "fresh"), (86401, "stale")):
+        clock = generated + timedelta(seconds=seconds)
+        quality = worker.get("/api/data-quality").json
+        assert quality["confluence_caches"][1]["status"] == status
+        for suffix in ("", "?min_score=50", "?view=summary", "?view=summary&min_score=50"):
+            response = worker.get(base + suffix)
+            assert response.status_code == 200 and b"private-canary" not in response.data
+            meta = response.json["metadata"]
+            assert meta["cache_status"] == status
+            assert meta["edgar_refresh_verified"] == (status == "fresh")
+            if "summary" not in suffix:
+                assert meta["cache_age_seconds"] == seconds
+                assert meta["source_age_seconds"] == seconds + 7200
+    assert reads == [cache]
+    replacement = tmp_path / "next.json"
+    payload["signals"][0]["issuer_name"] = 'Revised "issuer"'
+    replacement.write_text(json.dumps(payload))
+    replacement.replace(cache)
+    assert worker.get(base).json["signals"] == payload["signals"]
+    assert worker.get(base + "?view=summary").json["index"][0][1] == 'Revised "issuer"'
+    assert reads == [cache, cache]
+    cache.unlink()
+    assert worker.get(base).status_code == 503
+    assert worker.get("/api/data-quality").json["confluence_caches"][1]["status"] == "unavailable"
 
 
 def test_cache_read_rejects_replaced_file_under_its_old_identity(tmp_path):
@@ -272,6 +333,7 @@ def test_input_digest_is_memoized_for_unchanged_files_and_ignores_old_revisions(
 
 def test_scope_matches_the_consensus_quarter_during_partial_publication(tmp_path, monkeypatch):
     from tests.test_db_offline import AAPL
+    from tests.test_watch_panel_offline import client
     path = tmp_path / "market.db"
     monkeypatch.setenv("SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS", "3")
     with Store(str(path)) as store:
@@ -287,6 +349,10 @@ def test_scope_matches_the_consensus_quarter_during_partial_publication(tmp_path
     scope = provider.confluence_metadata()["universe_coverage"]
     assert scope["report_date"] == "2026-03-31"
     assert current_inputs(path) == (scope["report_date"], scope["input_sha256"])
+    worker = client(tmp_path, monkeypatch)
+    directory = worker.get("/stocks").data
+    assert b"Q1 2026" in directory and b"/stocks/AAPL" in directory
+    assert worker.get("/api/data-quality").json["quality_gate"]["current_quarter"] == scope["report_date"]
 
 
 @pytest.mark.parametrize("damage", ["unsigned", "wrong_window", "checksum", "malformed", "symlink"])

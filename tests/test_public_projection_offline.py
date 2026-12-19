@@ -19,11 +19,33 @@ ROUTES = ("/api/consensus/cockpit", "/api/consensus/buys?min_funds=1",
           "/api/watchlist/discover?min_score=50", "/api/live-status")
 
 
+def test_quality_never_combines_a_cached_report_with_newer_checks(tmp_path, monkeypatch):
+    from smartmoney import confluence_cache
+
+    path = seed(tmp_path)
+    worker = client(tmp_path, monkeypatch)
+    assert worker.get("/api/data-quality").status_code == 200
+    statuses = confluence_cache.cache_statuses
+
+    def correct_during_request(*args, **kwargs):
+        with sqlite3.connect(path) as writer:
+            writer.execute("UPDATE funds SET label='Corrected' WHERE cik='0001067983'")
+        return statuses(*args, **kwargs)
+
+    with monkeypatch.context() as race:
+        race.setattr(confluence_cache, "cache_statuses", correct_during_request)
+        response = worker.get("/api/data-quality")
+        assert response.status_code == 503 and response.json == {"error": "quality_snapshot_changed"}
+    assert b"Corrected" in worker.get("/api/data-quality").data
+
+
 def test_cross_worker_reuse_matches_database_without_recalculation(tmp_path, monkeypatch):
     path = seed(tmp_path)
     monkeypatch.setattr(api, "_now_iso", lambda: "2026-10-10T00:00:00+00:00")
     http = client(tmp_path, monkeypatch)
     expected = [http.get(url).json for url in ROUTES]
+    stocks = http.get("/stocks").data.split(b"<tbody>")[1].split(b"</tbody>")[0]
+    quality = http.get("/api/data-quality").json
     refresh(path, tmp_path)
     cache = tmp_path / public_projection.FILE
     assert cache.stat().st_mode & 0o777 == 0o640
@@ -41,6 +63,16 @@ def test_cross_worker_reuse_matches_database_without_recalculation(tmp_path, mon
     for _ in range(3):
         worker = client(tmp_path, monkeypatch)
         assert [worker.get(url).json for url in ROUTES] == expected
+        with monkeypatch.context() as no_query:
+            no_query.setattr(api, "data_quality_report", unexpected)
+            no_query.setattr(api, "public_quality_inputs", unexpected)
+            no_query.setattr(api, "_trusted_active_ciks", unexpected)
+            first = worker.get("/stocks")
+            second = worker.get("/stocks")
+            assert stocks and stocks in first.data and stocks in second.data
+            assert first.headers["Content-Security-Policy"] != second.headers["Content-Security-Policy"]
+            assert first.cache_control.no_store and second.cache_control.no_store
+            assert worker.get("/api/data-quality").json == quality
         assert worker.get("/" + cache.name).status_code == 404
         assert worker.get("/api/watch/v1/panel").json.get("key") is None
         assert all(str(tmp_path) not in str(payload) for payload in expected)
@@ -98,15 +130,21 @@ def test_preload_preserves_snapshot_checks_after_fork_and_wal_commit(tmp_path, m
     assert worker.get("/api/trump").status_code == 200
     assert worker.get("/api/exposure?ticker=AAPL").status_code == 200
     assert worker.get("/api/stocks/aapl").json["holder_count"] > 0
+    assert b"/stocks/AAPL" in worker.get("/stocks").data
+    assert b"Renamed" not in worker.get("/api/data-quality").data
     before = worker.get(ROUTES[0]).json
     with sqlite3.connect(path) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("UPDATE holdings SET ticker='ReVisEd' WHERE ticker='AAPL'")
+        writer.execute("UPDATE funds SET label='Renamed' WHERE cik='0001067983'")
         writer.commit()
         with pytest.raises(ValueError, match="not checkpointed"):
             public_projection.publish(path, tmp_path)
         assert worker.get("/api/stocks/AAPL").json["holder_count"] == 0
         assert worker.get("/api/stocks/REVISED").json["holder_count"] > 0
+        directory = worker.get("/stocks")
+        assert b"/stocks/REVISED" in directory.data and b"/stocks/AAPL" not in directory.data
+        assert b"Renamed" in worker.get("/api/data-quality").data
         assert worker.get(ROUTES[0]).json["revision"] != before["revision"]
         assert worker.get("/api/trump").status_code == 503
         assert worker.get("/api/exposure?ticker=AAPL").status_code == 503
