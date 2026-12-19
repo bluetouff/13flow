@@ -158,6 +158,25 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     assert http.get(base, query_string=query).status_code == 503
 
 
+def test_html_signal_lookup_preserves_first_match_and_api_case(tmp_path, monkeypatch):
+    from tests.confluence_fixtures import dated_cache
+    from tests.test_watch_panel_offline import seed, client
+
+    db = tmp_path / "market.db"
+    seed(db)
+    rows = [{"ticker": "aapl", "rationale": "First match", "score": 0},
+            {"ticker": "AAPL", "rationale": "Other match", "score": 1}]
+    payload = dated_cache(db, {"signals": rows})
+    payload["metadata"]["institutional_enrichment"] = {"quarters_ago": 0}
+    (tmp_path / "confluence-90.json").write_text(json.dumps(payload))
+    worker = client(tmp_path, monkeypatch)
+    listing = worker.get("/signals").data
+    assert listing.index(b"/signals/aapl") < listing.index(b"/signals/AAPL")
+    assert b"First match" in worker.get("/signals/AaPl").data
+    query = {"view": "detail", "ticker": "AAPL", "revision": payload["generated_at"]}
+    assert worker.get("/api/signals/confluence", query_string=query).json["signal"] == rows[1]
+
+
 def test_prewarmed_quality_and_all_views_recheck_age_and_replacement(tmp_path, monkeypatch):
     from smartmoney import confluence_cache
     from tests.confluence_fixtures import dated_cache
@@ -186,14 +205,35 @@ def test_prewarmed_quality_and_all_views_recheck_age_and_replacement(tmp_path, m
         return read(path, **kw)
 
     monkeypatch.setattr(confluence_cache, "read_cache", trace)
+    render = api.render_template
+    renders = []
+
+    def trace_directory(template, **context):
+        if template == "directory.html" and context.get("kind") == "signals":
+            renders.append(len(context["rows"]))
+        return render(template, **context)
+
+    monkeypatch.setattr(api, "render_template", trace_directory)
     assert worker.application.extensions["warm_public_market"]()
     assert reads == [cache]
+    signal_count = len(payload["signals"])
+    assert renders == [signal_count]
+    ticker = payload["signals"][0]["ticker"]
+    link = f'href="/signals/{ticker}"'.encode()
+    detail = f"/signals/{ticker.lower()}"
+    first = worker.get("/signals")
+    assert link in first.data and first.cache_control.no_store
+    assert b"private-canary" not in first.data
     monkeypatch.setattr(confluence_cache, "confluence_cache_metadata",
                         lambda receipt: confluence_cache_metadata(receipt, now=clock))
     for seconds, status in ((1, "fresh"), (86400, "fresh"), (86401, "stale")):
         clock = generated + timedelta(seconds=seconds)
         quality = worker.get("/api/data-quality").json
         assert quality["confluence_caches"][1]["status"] == status
+        listing = worker.get("/signals")
+        assert listing.headers["Content-Security-Policy"] != first.headers["Content-Security-Policy"]
+        assert (link in listing.data) == (status == "fresh")
+        assert worker.get(detail).status_code == (200 if status == "fresh" else 404)
         for suffix in ("", "?min_score=50", "?view=summary", "?view=summary&min_score=50"):
             response = worker.get(base + suffix)
             assert response.status_code == 200 and b"private-canary" not in response.data
@@ -203,16 +243,21 @@ def test_prewarmed_quality_and_all_views_recheck_age_and_replacement(tmp_path, m
             if "summary" not in suffix:
                 assert meta["cache_age_seconds"] == seconds
                 assert meta["source_age_seconds"] == seconds + 7200
-    assert reads == [cache]
+    assert reads == [cache] and renders == [signal_count, 0]
+    clock = generated + timedelta(seconds=2)
     replacement = tmp_path / "next.json"
     payload["signals"][0]["issuer_name"] = 'Revised "issuer"'
     replacement.write_text(json.dumps(payload))
     replacement.replace(cache)
     assert worker.get(base).json["signals"] == payload["signals"]
     assert worker.get(base + "?view=summary").json["index"][0][1] == 'Revised "issuer"'
+    assert b"Revised &#34;issuer&#34;" in worker.get("/signals").data
+    assert renders == [signal_count, 0, signal_count]
     assert reads == [cache, cache]
     cache.unlink()
     assert worker.get(base).status_code == 503
+    assert link not in worker.get("/signals").data
+    assert worker.get(detail).status_code == 404
     assert worker.get("/api/data-quality").json["confluence_caches"][1]["status"] == "unavailable"
 
 
@@ -254,6 +299,7 @@ def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path,
     assert [item["status"] for item in cache_statuses(path, tmp_path)] == ["fresh"] * 3
     assert http.get("/api/watch/v1/confluence").status_code == 200
     assert page(http)["AAPL"]["signal"]
+    assert b"/signals/AAPL" in http.get("/signals").data
     assert http.get("/signals/AAPL").status_code == 200
     assert http.get("/api/signals/confluence?window=90&min_score=100").json["signals"] == []
     assert http.get("/api/signals/confluence?window=45").status_code == 503

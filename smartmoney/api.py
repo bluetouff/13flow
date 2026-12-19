@@ -7449,25 +7449,32 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             for i, v in enumerate(values)
         )
 
-    def _page_signals(ticker: str | None = None) -> list[dict]:
-        from pathlib import Path
-        from .confluence_cache import cache_health, read_cache
+    def _fresh_signal_snapshot():
+        from .confluence_cache import cache_health
         try:
-            data = read_cache(Path(_cache_dir) / "confluence-90.json")
-            if not cache_health(db_path, 90, payload=data)["edgar_refresh_verified"]:
-                return []
-            signals = data["signals"]
-            # The list renders only the original score, issuer and rationale.
-            if ticker is None:
-                return signals
-            for signal in signals:
-                if str(signal.get("ticker") or "").upper() == ticker:
-                    if data["metadata"].get("institutional_enrichment"):
-                        return [signal]
-                    return _enrich_confluence_cache_payload(db_path, {**data, "signals": [signal]})["signals"]
+            snapshot = app.extensions["confluence_snapshot"](90)
+            if cache_health(db_path, 90, receipt=snapshot.receipt)["edgar_refresh_verified"]:
+                return snapshot
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+            pass
+        return None
+
+    def _page_signal(ticker):
+        snapshot = _fresh_signal_snapshot()
+        if snapshot is None:
+            return None
+        raw = snapshot.page_details.get(ticker)
+        if raw is None:
+            return None
+        signal = json.loads(raw)
+        if snapshot.legacy_metadata is None:
+            return signal
+        payload = {"generated_at": snapshot.receipt["generated_at"], "kpis": dict(snapshot.kpis),
+                   "metadata": dict(snapshot.legacy_metadata), "signals": [signal]}
+        try:
+            return _enrich_confluence_cache_payload(db_path, payload)["signals"][0]
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-            return []
-        return []
+            return None
 
     def _exposure(ticker):
         from .exposure import security
@@ -7753,22 +7760,34 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
         return _html_response(payload["ticker"], body)
 
+    def _signal_directory_body():
+        snapshot = _fresh_signal_snapshot()
+
+        def render():
+            return render_template(
+                "directory.html", kind="signals", title="Signals",
+                rows=[json.loads(raw) for _, raw in snapshot.rows] if snapshot else [],
+                description="Confluence · 90 days. The score is an ordinal research screen, not a probability or expected return.",
+            )
+
+        if snapshot is None or not read_only:
+            return render()
+        return _cached_public_payload("signal_directory", render, version=snapshot.stamp,
+                                      immutable_snapshot=True)
+
     @app.get("/signals")
     def static_signals():
-        return _html_response("Signals", render_template(
-            "directory.html", kind="signals", title="Signals", rows=_page_signals(),
-            description="Confluence · 90 days. The score is an ordinal research screen, not a probability or expected return.",
-        ))
+        return _html_response("Signals", _signal_directory_body())
 
     @app.get("/signals/<ticker>")
     def static_signal_detail(ticker):
         t = (ticker or "").strip().upper()
         if not re.fullmatch(r"[A-Z0-9.\-]{1,12}", t):
             abort(404)
-        signals = _page_signals(t)
-        if not signals:
+        signal = _page_signal(t)
+        if signal is None:
             abort(404)
-        body = render_template("signal.html", ticker=t, signal=signals[0], usd=_fmt_usd_html,
+        body = render_template("signal.html", ticker=t, signal=signal, usd=_fmt_usd_html,
                                exposure=_exposure(t), sec_url=sec_accession_url)
         return _html_response(f"{t} signal", body)
 
@@ -10302,6 +10321,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
                 _cached_public_payload("stock_directory", lambda: _stock_directory_body(version),
                                        version=version, immutable_snapshot=True)
                 cache_statuses(db_path, _cache_dir, receipt_for=app.extensions["confluence_receipt"])
+                _signal_directory_body()
         with Store(str(version[0]), read_only=True) as s:
             s.conn.execute("BEGIN")
             active = _public_active_ciks(s)

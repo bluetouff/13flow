@@ -1153,6 +1153,30 @@ for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/open
   fi
 done
 
+signals="$tmpdir/signals.html"
+if signals_time=$(curl -fsS --compressed --max-time 10 --max-filesize 16000000 \
+    -o "$signals" -w '%{time_starttransfer}' "$SITE/signals"); then
+  json_check "/signals directory (TTFB ${signals_time}s)" "$tmpdir/confluence-90.json" "
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote
+import sys
+class Directory(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        href = dict(attrs).get('href') or ''
+        if tag == 'a' and href.startswith('/signals/'):
+            links.append(unquote(href[len('/signals/'):]))
+links = []
+parser = Directory()
+parser.feed(Path(sys.argv[1]).with_name('signals.html').read_text(encoding='utf-8'))
+parser.close()
+ok = bool(links) and links == [s['ticker'] for s in data['signals']]
+msg = 'Signals directory differs from the 90-day ranking.'
+"
+else
+  bad "/signals directory" "fetch failed or exceeded its response budget"
+fi
+
 stocks="$tmpdir/stocks.html"
 if stocks_time=$(curl -fsS --compressed --max-time 10 --max-filesize 1000000 \
     -o "$stocks" -w '%{time_starttransfer}' "$SITE/stocks") \

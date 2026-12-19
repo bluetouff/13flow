@@ -2,6 +2,7 @@
   "use strict";
   const root = document.documentElement;
   root.classList.add("js");
+  if (location.pathname === "/signals") root.classList.add("signals-pending");
   try {
     if (localStorage.getItem("13flow-theme") === "dark") root.dataset.theme = "dark";
   } catch { /* Storage is optional. */ }
@@ -92,16 +93,24 @@
     const count = container.querySelector("output");
     const empty = container.querySelector(".no-data");
     const more = container.querySelector(".more-rows");
+    const signals = container.classList.contains("signals-list");
     let limit = 50;
     function refresh(reset = true) {
       if (reset) limit = 50;
       const query = filter.value.trim().toLowerCase();
       let total = 0;
+      const visible = [];
       for (const {row, text} of rows) {
         const match = text.includes(query);
         const hidden = !match || total >= limit;
-        if (row.hidden !== hidden) row.hidden = hidden;
+        if (signals) {
+          if (!hidden) visible.push(row);
+        } else if (row.hidden !== hidden) row.hidden = hidden;
         if (match) total++;
+      }
+      if (signals) {
+        body.replaceChildren(...visible);
+        root.classList.remove("signals-pending");
       }
       count.textContent = Math.min(total,limit) + " / " + total.toLocaleString("en-US");
       empty.hidden = total !== 0;
@@ -119,7 +128,7 @@
       const key = sort.value;
       rows.sort((a, b) => key === "name" ? a.text.localeCompare(b.text) :
         Number(b.row.dataset[key]) - Number(a.row.dataset[key]));
-      body.replaceChildren(...rows.map(item => item.row));
+      if (!signals) body.replaceChildren(...rows.map(item => item.row));
       refresh();
     });
     refresh();

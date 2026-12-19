@@ -276,9 +276,11 @@ def _dashboard_summary(payload: dict) -> dict:
 
 
 class _Snapshot(NamedTuple):
+    stamp: tuple
     receipt: dict
     summaries: dict
     details: dict
+    page_details: dict
     rows: tuple
     kpis: dict
     metadata: dict
@@ -309,13 +311,16 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                 summary["metadata"].update(served_from_cache=True, cache_status=state,
                                            edgar_refresh_verified=state == "fresh")
                 summaries[state] = jsonify(summary).get_data()
-        details, rows = {}, []
+        details, page_details, rows = {}, {}, []
         for signal in payload["signals"]:
             encoded = current_app.json.dumps(signal, separators=(",", ":")).encode()
             details.setdefault(signal["ticker"], encoded)
+            if window == 90:
+                # HTML lookups ignore case; preserve the first match and the API's exact keys.
+                page_details.setdefault(signal["ticker"].upper(), encoded)
             rows.append((signal.get("score"), encoded))
         legacy_metadata = None if payload["metadata"].get("institutional_enrichment") else payload["metadata"]
-        return _Snapshot(receipt, summaries, details, tuple(rows), public["kpis"],
+        return _Snapshot(stamp, receipt, summaries, details, page_details, tuple(rows), public["kpis"],
                          public["metadata"], legacy_metadata)
 
     def published_snapshot(window):
@@ -325,6 +330,7 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
 
     @bp.record_once
     def register_snapshot(state):
+        state.app.extensions["confluence_snapshot"] = published_snapshot
         state.app.extensions["confluence_receipt"] = lambda window: published_snapshot(window).receipt
 
     def full_response(snapshot, health, min_score):

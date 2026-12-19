@@ -220,6 +220,8 @@ a.pill:hover{border-color:var(--accent);text-decoration:none}
 [data-signal=distribution]{color:var(--danger)}
 [data-signal=institutional]{color:var(--blue)}
 .directory .more-rows{position:sticky;left:0}
+/* Keep the full directory without JS; avoid laying out thousands of rows before setup. */
+.signals-pending .signals-list tbody tr:nth-child(n+51){display:none}
 .signals-list .amount{font-weight:700}
 .signals-list .rationale{font-size:14px}
 .split>.panel+.panel{margin-top:0}
