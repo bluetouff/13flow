@@ -931,9 +931,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                          "schema": {"type": "string", "enum": list(DIVISIONS)}},
                         {"name": "timeline", "in": "query", "description": "Exact divergence symbol only. Filter timeline events by source.",
                          "schema": {"type": "string", "enum": ["all", "contracts", "purchases"]}},
-                        {"name": "sort", "in": "query", "description": "Divergences only. Rank the original top 100 by industry peers. anomaly_method identifies either five quarter ends (13f-sector-v1, history/gap/weight 50/30/20) or a provisional pair (13f-sector-pair-v1, gap/weight 60/40, no historical median). Missing scores sort last. Officer purchases and federal awards are compared separately.",
-                         "schema": {"type": "string", "enum": ["anomaly"]}},
-                        {"name": "direction", "in": "query", "description": "Only with sort=anomaly.",
+                        {"name": "sort", "in": "query", "description": "Divergences only. Rank the original top 100 by industry peers. anomaly_method identifies either five quarter ends (13f-sector-v1, history/gap/weight 50/30/20) or a provisional pair (13f-sector-pair-v1, gap/weight 60/40, no historical median). cross orders by the lower bound of 70% of that score plus up to 10 points each for same-quarter growth, obligations relative to annual sales and officer timing. Partial cross.score is null with min and max. Missing rows sort last.",
+                         "schema": {"type": "string", "enum": ["anomaly", "cross"]}},
+                        {"name": "direction", "in": "query", "description": "Only with sort=anomaly or sort=cross.",
                          "schema": {"type": "string", "enum": ["desc", "asc"], "default": "desc"}},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
                         {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}],
@@ -7646,7 +7646,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             allowed["divergences"].update(("sort", "direction", "nearby"))
             if query:
                 allowed["divergences"].add("from_page")
-        elif sort == "anomaly":
+        elif sort in ("anomaly", "cross"):
             allowed["divergences"].update(("sort", "direction"))
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
                 or any(len(values) != 1 for _, values in request.args.lists())
@@ -7687,14 +7687,14 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     version, prepared = _trump_ranking(panel, base, lookup)
                     if level == "divergences":
                         scoring = None
-                        if request.path != "/api/trump" or sort == "anomaly":
+                        if request.path != "/api/trump" or sort in ("anomaly", "cross"):
                             from .trump_anomaly import read as anomaly_scores
                             from .trump_evidence import LIMIT
                             scoring = anomaly_scores(_cache_dir, _cached_public_payload, panel, prepared, LIMIT, version)
                         data = divergence_evidence(_cache_dir, _cached_public_payload, panel, prepared, query,
                                                    int(page), datetime.now(timezone.utc).date().isoformat(),
                                                    timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1",
-                                                   scoring=scoring)
+                                                   scoring=scoring, contextual=request.path != "/api/trump")
                     else:
                         data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":

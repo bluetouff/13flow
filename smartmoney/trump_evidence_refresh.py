@@ -495,14 +495,18 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
                 checkpoint.check_budget()
         return json.loads(raw, parse_float=Decimal)
 
-    return refresh(directory, db_path, checkpoint, sec, federal, sources=sources, clock=datetime.now(timezone.utc))
+    clock = datetime.now(timezone.utc)
+    if sources == ("context",):
+        from .trump_context_refresh import refresh as refresh_context
+        return refresh_context(directory, db_path, checkpoint, sec, clock.date().isoformat())
+    return refresh(directory, db_path, checkpoint, sec, federal, sources=sources, clock=clock)
 
 
 def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("all", "contracts", "purchases"), default="all")
+    parser.add_argument("--source", choices=("all", "contracts", "purchases", "context"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     args = parser.parse_args()
@@ -529,6 +533,8 @@ def main():
         except SOURCE_ERRORS as error:
             raise SystemExit(f"Evidence refresh failed ({type(error).__name__}); previous snapshot retained") from None
         print(json.dumps(report, sort_keys=True), flush=True)
+        if report.get("context_paused") or report.get("reference_error"):
+            raise SystemExit("Vérification des revenus interrompue. Références validées conservées, sans relance automatique.")
         if report.get("provider_paused"):
             raise SystemExit("Pause demandée par la source. Relevés vérifiés conservés, sans relance automatique.")
         if not report.get("collection_paused"):

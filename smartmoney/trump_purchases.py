@@ -121,6 +121,10 @@ def xml_document(xml, issuer, accession, filed, form):
     if root.tag.rsplit("}", 1)[-1] != "ownershipDocument" or _txt(root, "documentType") != form:
         raise ValueError("SEC ownership form does not match listing")
     doc = _document(accession, filed, form, _txt(root, "dateOfOriginalSubmission"), verified_price=True)
+    flags = root.findall("{*}aff10b5One")
+    if len(flags) == 1:
+        doc["plan"] = {"true": True, "1": True, "false": False, "0": False}.get(
+            (flags[0].text or "").strip().lower())
     for person in root.findall("{*}reportingOwner"):
         _owner(doc["owners"], _txt(person, "rptOwnerCik"), _txt(person, "rptOwnerName"), _txt(person, "officerTitle"),
                _txt(person, "isOfficer").lower() in ("1", "true"))

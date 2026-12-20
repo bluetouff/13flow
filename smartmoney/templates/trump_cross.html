@@ -1,0 +1,36 @@
+{% set x = row.cross %}
+<div class="anomaly-heading cross-summary">
+  <h3>{{ cross_title }} · {{ quarter(data.periods[0]) }}</h3>
+  {% if x %}<strong>{{ bounds(x) }} / 100</strong>{% endif %}
+</div>
+{% if x %}
+<p>13F · {{ score_label(x.base) }} / 70{% if x.score is none %} · {{ 'La fourchette couvre les points encore incertains.' if fr else 'The range covers points still in question.' }}{% endif %}</p>
+<div class="cross-grid">
+  <div>
+    <span>{{ 'Saisonnalité' if fr else 'Seasonality' }}</span>
+    <strong>{{ points(x.season) }}</strong>
+    <small>{{ quarter(data.periods[0]) }} · {{ amount(x.quarter_usd) }}</small>
+    <small>{{ quarter(x.previous_end) }} · {{ amount(x.previous_usd) }}</small>
+  </div>
+  <div>
+    <span>{{ 'Poids économique' if fr else 'Economic weight' }}</span>
+    <strong>{{ points(x.weight) }}</strong>
+    {% if x.revenue %}
+    <small>{{ x.revenue_bp|replace('.', ',' if fr else '.') }} {{ bp }} · {{ 'CA annuel' if fr else 'Annual sales' }} {{ amount(x.revenue.usd, true) }}</small>
+    <small>Massive · <a href="{{ sec_url(row.issuer_cik, x.revenue.accession) }}{{ x.revenue.accession }}-index.htm" rel="noreferrer">SEC {{ date_label(x.revenue.filed) }} ↗</a></small>
+    {% else %}<small>{{ 'CA annuel non vérifié' if fr else 'Annual sales unverified' }}</small>{% endif %}
+  </div>
+  <div>
+    <span>{{ 'Achats avant signature' if fr else 'Buying before awards' }}</span>
+    <strong>{% if x.timing is none and x.filings %}{{ score_label(x.timing_min) }}–{{ score_label(x.timing_max) }} / 10{% else %}{{ points(x.timing) }}{% endif %}</strong>
+    {% if x.filings %}
+    <small>{{ 'Dépôts 10b5-1' if fr else '10b5-1 filings' }} · {{ 'Plan déclaré' if fr else 'Declared' }} {{ x.filings.declared }} · {{ 'Case non cochée' if fr else 'Unchecked' }} {{ x.filings.unchecked }} · {{ 'Inconnu' if fr else 'Unknown' }} {{ x.filings.unknown }}</small>
+    {% if x.window %}
+    <small>{{ 'Achat le' if fr else 'Bought on' }} {{ date_label(x.window.purchase) }} · {{ x.window.count }} {{ 'signature(s) de J+1 au' if fr else 'award(s) from the next day through' }} {{ date_label(x.window.until) }}</small>
+    {% endif %}
+    {% else %}<small>{{ 'Relevés incomplets, périmés ou en attente de vérification.' if fr else 'Incomplete, stale or pending records.' }}</small>{% endif %}
+  </div>
+</div>
+{% else %}
+<p>{{ 'Le calcul exige un trimestre complet de contrats, sans bénéficiaire écarté, et un relevé de sept jours au plus.' if fr else 'Scoring requires full quarterly award coverage, no excluded recipients and records at most seven days old.' }}</p>
+{% endif %}

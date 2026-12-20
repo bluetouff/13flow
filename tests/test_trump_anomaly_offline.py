@@ -88,7 +88,7 @@ def test_five_dates_sector_peers_default_contracts_and_read_only_fallback(tmp_pa
     assert api.get(url + "&sort=rank").status_code == 400
     assert api.get("/api/trump?sort=anomaly").status_code == 400
     params = api.get("/api/openapi.json").json["paths"]["/api/trump"]["get"]["parameters"]
-    assert next(p["schema"]["enum"] for p in params if p["name"] == "sort") == ["anomaly"]
+    assert next(p["schema"]["enum"] for p in params if p["name"] == "sort") == ["anomaly", "cross"]
     assert consumers() == before
     history = tmp_path / anomaly.FILE
     doc = json.loads(history.read_text())
@@ -301,7 +301,9 @@ def test_provider_stop_on_first_request_is_not_a_budget_expiry(tmp_path, monkeyp
 def test_public_gate_checks_real_html_and_api_against_the_same_panel(tmp_path, monkeypatch, selected_quarters):
     from pathlib import Path
     import subprocess
-    prepared(tmp_path, selected_quarters=selected_quarters)
+    from tests.test_trump_context_offline import install
+    db = prepared(tmp_path, selected_quarters=selected_quarters)
+    install(tmp_path, db)
     api = client(tmp_path, monkeypatch)
     smoke = (Path(__file__).resolve().parents[1] / "deploy/smoke-public.sh").read_text()
     script = (smoke[smoke.index("json_check() {"):smoke.index("contains_none() {")]
@@ -316,9 +318,19 @@ def test_public_gate_checks_real_html_and_api_against_the_same_panel(tmp_path, m
     (tmp_path / "trump.json").write_bytes(api.get("/api/trump").data)
     payload = tmp_path / "anomaly.json"
     payload.write_bytes(api.get(TARGET + "&sort=anomaly").data)
+    cross = tmp_path / "cross.json"
+    cross.write_bytes(api.get(TARGET + "&sort=cross").data)
     html = tmp_path / "anomaly.html"
     html.write_bytes(api.get("/fr/trump?level=divergences&sort=anomaly").data)
     assert check() == 0
+    original_cross = cross.read_bytes()
+    broken = json.loads(original_cross)
+    broken["rows"][0]["cross"]["min"] += 1
+    cross.write_text(encode(broken))
+    assert check() == 19
+    cross.write_text(encode({**json.loads(original_cross), "cross_coverage": {"available": 40, "exact": 0}}))
+    assert check() == 19
+    cross.write_bytes(original_cross)
     original = html.read_text()
     html.write_text(original.replace('data-scored="23"', 'data-scored="22"'))
     assert check() == 19
@@ -340,6 +352,7 @@ def test_public_gate_checks_real_html_and_api_against_the_same_panel(tmp_path, m
     assert check() == 19
     (tmp_path / SECTORS).unlink()
     (tmp_path / "trump.json").write_bytes(api.get("/api/trump").data)
+    cross.write_bytes(api.get(TARGET + "&sort=cross").data)
     payload.write_bytes(api.get(TARGET + "&sort=anomaly").data)
     html.write_bytes(api.get("/fr/trump?level=divergences&sort=anomaly").data)
     assert check() == 0 and json.loads(payload.read_bytes())["scored"] == 0

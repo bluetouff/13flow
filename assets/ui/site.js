@@ -182,7 +182,7 @@
     let rendered = location.search;
     let pending;
     const sections = new Set(["#cockpit", "#gaps", "#moves", "#divergences",
-      "#evidence-intro", "#evidence-results", "#timeline", "#method", "#profiles"]);
+      "#evidence-intro", "#evidence-results", "#score-title", "#timeline", "#method", "#profiles"]);
     const isSection = hash => sections.has(hash) || /^#cik-\d{10}$/.test(hash);
     const rows = [".watch-levels", ".compare-tabs", ".gap-overview > .gap-head .compare-switch",
       ".gap-summary .compare-switch", ".gap-detail-title .compare-switch", ".evidence-table thead"];

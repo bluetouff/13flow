@@ -697,6 +697,58 @@ exist. This is a selected window, sensitive to seasonality and multiple
 comparisons. Missing coverage, stale sources or unresolved purchase reviews
 suppress the comparison. Neither event source changes the 13F score.
 
+### Combined review score
+
+The cockpit also offers `/api/trump?level=divergences&sort=cross`.
+The original top 100, default response and `sort=anomaly` stay unchanged.
+The combined view requires a 13F score, the same issuer CIK and a verified
+quarter of awards with no excluded recipients. It uses current net obligations
+by signature date, including subsequent revisions. This is a retrospective
+screen. A quarter-end position cannot date a manager's order.
+
+The heuristic `13f-contracts-officers-v1` uses four components rounded to tenths.
+
+- **70 points for 13F** from the unchanged industry score times 0.7.
+- **10 for seasonality** from the fraction of positive net obligations above
+  the same quarter a year earlier, with a zero floor on the prior amount.
+  One comparison cannot establish recurring seasonality. Both quarters must
+  be fully covered, including each Exhibit 21 recipient's start date.
+- **10 for economic weight** at one point per 10 basis points of verified
+  annual revenue, capped at 100 basis points. Quarterly commitments are
+  neither annualized nor treated as earned revenue. Use the latest annual USD
+  10-K or 10-K/A available before the quarter, 350–380 days long, ending
+  within 550 days of the cutoff. Require agreement with
+  [Massive income statements](https://massive.com/docs/rest/stocks/fundamentals/income-statements)
+  on the CIK, period end and whole-dollar amount from
+  [SEC Company Facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces).
+  [Later comparative disclosures](https://massive.com/knowledge-base/article/does-massive-provide-the-filing-date-for-any-financial-reports)
+  can leave the denominator unavailable. Zero or negative net obligations
+  earn no points even without a verified denominator.
+- **10 for timing** from the best seven-day window following an officer's
+  ordinary share purchase **in the report quarter**. Count award signatures
+  on days 1–7 only. Award `10 × max(0, weeks beaten − 13) / 13` against the
+  prior 26 weeks. Require coverage through seven days after quarter end.
+  Exclude a whole [Form 4](https://www.sec.gov/files/form4.pdf) if it declares
+  a Rule 10b5-1 plan. An unchecked box does not establish discretion.
+  Unknown flags can only increase the upper bound. Distinct dates compete
+  for one bonus. More dates give more chances to find an unusual week.
+
+Stale sources (over seven days) or unresolved reviews cannot earn points.
+Unknown components retain their possible range. `cross.score` is null when
+`min` and `max` differ. Sort on `min`, with unavailable rows last. A missing
+or incompatible reference file leaves local seasonality available.
+
+After deployment, run `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha> --score-only`
+to update just `trump-context-v1.json`. This reads the existing panel, awards,
+local XML and [SEC quarterly submissions](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets).
+No 13F, Form 4, contracts or Exhibit 21 documents are downloaded. The worker
+reuses verified revenue for the same panel and only requests missing annual
+references for issuers with positive quarterly obligations when authorized
+Massive access is configured. Without it, uncovered revenue stays unavailable.
+Run again after an evidence update to pick up newly cached plan declarations.
+Web reads never call a provider. The launcher checks the published ranking
+and verifies the Watch and l0g journal alignment.
+
 ## Watch feeds
 
 `GET /api/watch/v1/confluence` reads the existing 90-day cache. It returns the original totals,

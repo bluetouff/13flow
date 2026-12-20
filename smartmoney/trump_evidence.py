@@ -23,7 +23,7 @@ UEI = re.compile(r"[A-Z0-9]{12}")
 AWARD = re.compile(r"CONT_AWD_[A-Z0-9_-]{1,180}")
 SOURCES = ("contracts", "purchases")
 TIMELINES = ("all", *SOURCES)
-SORTS = ("rank", "ticker", "gap", "anomaly", *SOURCES)
+SORTS = ("rank", "ticker", "gap", "anomaly", "cross", *SOURCES)
 NEARBY_DAYS = 7
 MAX_EVENTS = 100_000
 FRESHNESS_DAYS = 7
@@ -240,9 +240,9 @@ def _read_view(directory, cached, input_digest, periods, today, *, writer=False)
                     # Keep unrelated evidence and Form 4 available. Never mutate the shared cache.
                     issuers = {**issuers, ticker: {**issuer, "contracts": None}}
                     summaries = {**summaries, ticker: {**summaries[ticker], "contracts": _summary(None, "contracts", today)}}
-        return issuers, summaries
+        return issuers, summaries, stamp
     except (OSError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
-        return {}, {}
+        return {}, {}, None
 
 
 def _source_events(issuer, kind, nearby):
@@ -268,10 +268,21 @@ def _source_events(issuer, kind, nearby):
 
 
 def view(directory, cached, panel, prepared, query, page, today, *, timeline="all",
-         sort="rank", direction="desc", nearby=False, scoring=None):
+         sort="rank", direction="desc", nearby=False, scoring=None, contextual=False):
     header, ranked, _ = prepared
     method, scores = scoring if scoring is not None else (None, None)
-    issuers, summaries = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+    issuers, summaries, stamp = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+    contextual = scores is not None and (contextual or sort == "cross")
+    if contextual:
+        from . import trump_context
+        refs, ref_stamp = trump_context.references(directory, cached, panel, today)
+        # A ledger may disappear independently of the signed evidence snapshot.
+        eligible = tuple(t for t, issuer in issuers.items() if issuer["contracts"])
+        def build_context():
+            return {t: trump_context.components(issuers[t], panel["periods"], today,
+                                                refs["issuers"].get(issuers[t]["cik"], {})) for t in eligible}
+        parts = cached("trump_components", build_context, immutable_snapshot=True,
+                       version=(stamp, ref_stamp, panel["input_sha256"], tuple(panel["periods"]), today, eligible))
 
     # Compare dated events only for the visible page, never the entire ranking.
     matched = {}
@@ -294,6 +305,8 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
             if source and source["cik"] == item.get("issuer_cik"):
                 matched[ticker] = source
             rows[-1]["anomaly"] = scores.get(ticker) if not source or ticker in matched else None
+            if contextual:
+                rows[-1]["cross"] = trump_context.combine(rows[-1]["anomaly"], parts.get(ticker))
     coverage = {key: {"checked": sum(r[key]["status"] == "checked" for r in rows),
                       "with_events": sum(r[key].get("count", 0) > 0 for r in rows)} for key in SOURCES}
     result = {"schema": "13flow/trump/divergences/v1", "since": SINCE, "periods": panel["periods"],
@@ -305,6 +318,11 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     if scores is not None:
         result["anomaly_method"] = method
         result["scored"] = sum(r["anomaly"] is not None for r in rows)
+    if contextual:
+        values = [r["cross"] for r in rows if r["cross"]]
+        result["cross_method"] = trump_context.METHOD
+        result["cross_coverage"] = {"available": len(values), "exact": sum(x["score"] is not None for x in values),
+                                    "revenue": sum(bool(x["revenue"]) for x in values), "as_of": refs["as_of"]}
     if query:
         match = next((r for r in rows if r["ticker"] == query), None)
         if not match:
@@ -329,6 +347,9 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         for _, key, identifier, _, row in events:
             event = {**row, "kind": key}
             if key == "purchases":
+                if contextual:
+                    ref = refs["issuers"].get(match["issuer_cik"], {}) if query in matched else {}
+                    event["filing_plan_10b5_1"] = trump_context.plan_for(ref, event)
                 with localcontext() as context:
                     context.prec = 100
                     amount = _purchase_amount(event)
@@ -345,7 +366,11 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     if nearby:
         rows = [row for row in rows if any(_source_events(issuers.get(row["ticker"], {}), "contracts", True))]
         result["matched"] = len(rows)
-    if scores is not None:
+    if sort == "cross" and contextual:
+        ordered = sorted((r for r in rows if r["cross"]), key=lambda r: -r["cross"]["min"])
+        result["leaders"] = [{k: r[k] for k in ("ticker", "sector", "gap_pp", "anomaly", "cross")}
+                             for r in ordered[:3]]
+    elif scores is not None:
         ordered = sorted((r for r in rows if r["anomaly"] and r["anomaly"]["score"] > 0),
                          key=lambda r: -r["anomaly"]["score"])
         result["leaders"] = [{k: r[k] for k in ("ticker", "sector", "gap_pp", "anomaly")} for r in ordered[:3]]
@@ -356,10 +381,11 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     elif sort == "gap":
         gaps = {ticker: diff for _, ticker, diff, _ in ranked[:LIMIT]}
         rows.sort(key=lambda row: gaps[row["ticker"]], reverse=reverse)
-    elif sort == "anomaly":
-        known = [r for r in rows if r.get("anomaly")]
-        known.sort(key=lambda r: r["anomaly"]["score"], reverse=reverse)
-        rows = known + [r for r in rows if not r.get("anomaly")]
+    elif sort in ("anomaly", "cross"):
+        known = [r for r in rows if r.get(sort)]
+        field = "min" if sort == "cross" else "score"
+        known.sort(key=lambda r: r[sort][field], reverse=reverse)
+        rows = known + [r for r in rows if not r.get(sort)]
     elif sort in SOURCES:
         known = [row for row in rows if row[sort]["amount_usd"] is not None]
         known.sort(key=lambda row: Decimal(row[sort]["amount_usd"]), reverse=reverse)

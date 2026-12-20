@@ -272,7 +272,7 @@ def test_sort_uses_all_100_rows_and_keeps_unknown_amounts_last(tmp_path, monkeyp
                           "purchases": no_amount} for ticker, amount in amounts.items()}
     for ticker, amount in (("A012", "2.0000000000000001"), ("A013", "2.0000000000000000")):
         summaries[ticker]["purchases"] = {"status": "checked", "count": 1, "amount_usd": amount}
-    monkeypatch.setattr(trump_evidence, "_read_view", lambda *_: ({}, summaries))
+    monkeypatch.setattr(trump_evidence, "_read_view", lambda *_: ({}, summaries, None))
 
     def order(sort, direction, page_number=1):
         data = trump_evidence.view(tmp_path, None, panel, prepared, "", page_number, "2026-12-20",
@@ -352,7 +352,8 @@ def test_timeline_leaves_ambiguous_awards_unpublished(tmp_path):
         trump_evidence.validate(trump_evidence.seal(report), report["input_sha256"], report["periods"], today)
 
 
-def test_zen_refresh_uses_verified_public_results_and_keeps_journals_separate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("score_only", [False, True])
+def test_zen_refresh_uses_verified_public_results_and_keeps_journals_separate(tmp_path, monkeypatch, score_only):
     import os
     from pathlib import Path
     import subprocess
@@ -382,6 +383,7 @@ runuser() {
     fake_curl.write_text("""#!/bin/bash
 case "${!#}" in
   'https://13flow.eu/api/trump?level=divergences') cat "$FIXTURE/listing" ;;
+  'https://13flow.eu/api/trump?level=divergences&sort=cross') cat "$FIXTURE/cross" ;;
   'https://13flow.eu/api/trump?level=divergences&q=AAPL&timeline=contracts') cat "$FIXTURE/contracts" ;;
   'https://13flow.eu/api/trump?level=divergences&q=AAPL&timeline=purchases') cat "$FIXTURE/purchases" ;;
   'https://13flow.eu/fr/trump?level=divergences') cat "$FIXTURE/html" ;;
@@ -395,17 +397,26 @@ esac
 
     def run(status=0, revision=sha, mode=None):
         extra = [mode] if mode else []
+        slices, source, runtime = {"--contracts-only": (12, "contracts", "210min"),
+                                   "--score-only": (1, "context", "20min"), None: (3, "all", "55min")}.get(
+                                       mode, (0, "invalid", "0min"))
         return subprocess.run(["bash", "-c", stubs + script, "refresh", revision, *extra], text=True, capture_output=True,
                               env={"FIXTURE": str(tmp_path), "JOB_STATUS": str(status), "EXPECTED": sha,
-                                   "EXTRA": "12 --source contracts" if mode == "--contracts-only" else "3 --source all",
-                                   "RUNTIME": "210min" if mode == "--contracts-only" else "55min",
+                                   "EXTRA": f"{slices} --source {source}", "RUNTIME": runtime,
                                    "PATH": str(tmp_path) + os.pathsep + "/usr/bin:/bin"})
 
-    db = seed(tmp_path)
-    refresh(db, tmp_path)
+    if score_only:
+        from tests.test_trump_context_offline import prepared, install
+        db = prepared(tmp_path)
+        install(tmp_path, db)
+        monkeypatch.delenv("MASSIVE_API_KEY", raising=False)
+        trump_evidence_refresh.collect(tmp_path, db, "User test@offline.test", 1, ("context",))
+    else:
+        db = seed(tmp_path)
+        refresh(db, tmp_path)
+        today = datetime.now(timezone.utc).date().isoformat()
+        (tmp_path / trump_evidence.FILE).write_text(json.dumps(trump_evidence.seal(_snapshot(db, today))))
     api = client(tmp_path, monkeypatch)
-    today = datetime.now(timezone.utc).date().isoformat()
-    (tmp_path / trump_evidence.FILE).write_text(json.dumps(trump_evidence.seal(_snapshot(db, today))))
     url = "/api/trump?level=divergences"
     for filename, route in (("listing", url), ("html", "/fr/trump?level=divergences"),
                             ("watch", "/api/watch/v2/panel"), ("contracts", url + "&q=AAPL&timeline=contracts"),
@@ -417,6 +428,16 @@ esac
     log = {"filingEvents": {"producerRevision": sha, "status": "ok", "streamId": watch["stream"], "cursor": watch["head"]},
            "sourceStatus": "fallback", "fallbackUsed": True, "items": []}
     (tmp_path / "log").write_text(json.dumps(log))
+    if score_only:
+        (tmp_path / "cross").write_bytes(api.get(url + "&sort=cross").data)
+        result = run(mode="--score-only")
+        assert result.returncode == 0 and "Score croisé" in result.stdout and "alignés" in result.stdout, result.stderr
+        log["filingEvents"]["cursor"] -= 1
+        (tmp_path / "log").write_text(json.dumps(log))
+        assert "non alignés" in run(mode="--score-only").stderr
+        (tmp_path / "cross").write_text("{}")
+        assert "différent du calcul local" in run(mode="--score-only").stderr
+        return
     result = run()
     assert result.returncode == 0 and "alignés" in result.stdout, result.stderr
     assert "agrégat Confluence l0g dégradé" in result.stderr

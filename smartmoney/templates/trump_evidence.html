@@ -43,12 +43,19 @@
 {% set contracts = 'Contrats fédéraux' if fr else 'Federal contracts' %}
 {% set purchases = 'Achats des dirigeants' if fr else 'Officer purchases' %}
 {% set paired = data and data.anomaly_method == '13f-sector-pair-v1' %}
+{% set cross_title = 'Score croisé' if fr else 'Combined score' %}
 {% set anomaly_title = ('Score d’anomalie 13F provisoire' if fr else 'Provisional 13F anomaly score') if paired else ('Score d’anomalie 13F' if fr else '13F anomaly score') %}
 {% macro score_label(v) -%}
   {{ ('%.1f'|format(v))|replace('.', ',' if fr else '.') }}
 {%- endmacro %}
 {% macro score_bar(a) -%}
   <span class="anomaly-bar" aria-hidden="true">{% for value in a.parts %}<i style="width:{{ value }}%"></i>{% endfor %}</span>
+{%- endmacro %}
+{% macro bounds(x) -%}
+  {{ score_label(x.min) }}{% if x.score is none %}–{{ score_label(x.max) }}{% endif %}
+{%- endmacro %}
+{% macro points(value) -%}
+  {{ score_label(value) ~ ' / 10' if value is not none else ('Indisponible' if fr else 'Unavailable') }}
 {%- endmacro %}
 {% set nearby_label = 'Contrats et achats à ±' ~ nearby_days ~ ' j' if fr else 'Contracts and purchases within ' ~ nearby_days ~ ' days' %}
 {% macro evidence_link(page=1, symbol='', kind='all', sort_by=sort, order=direction, close=nearby, return_to=1, target='evidence-results') -%}
@@ -117,10 +124,10 @@
       </div>
       {% endfor %}
     </div>
-    <section class="anomaly" aria-labelledby="score-title" data-scored="{{ data.scored }}" data-method="{{ data.anomaly_method or '' }}">
+    <section class="anomaly" aria-labelledby="score-title" data-scored="{{ data.scored }}" data-method="{{ data.anomaly_method or '' }}" data-cross="{{ data.cross_coverage.available }}">
       <div class="anomaly-heading">
-        <h3 id="score-title">{{ anomaly_title }}</h3>
-        <span>{{ data.scored }} / {{ data.total }} {{ 'titres évalués' if fr else 'securities scored' }}</span>
+        <h3 id="score-title">{{ cross_title if sort == 'cross' else anomaly_title }}</h3>
+        <span>{{ data.cross_coverage.available if sort == 'cross' else data.scored }} / {{ data.total }} {{ 'titres évalués' if fr else 'securities scored' }}</span>
       </div>
       {% if paired %}
       <p>{{ 'Deux trimestres comparables. Le score mesure l’écart de mouvements et de poids par rapport aux autres sociétés du secteur. Il faut cinq trimestres pour mesurer une rupture historique.' if fr else 'Two comparable quarter ends. The score compares activity and weight gaps with industry peers. A historical comparison requires five quarter ends.' }}</p>
@@ -131,8 +138,11 @@
       <div class="anomaly-leaders">
         {% for r in data.leaders %}
         <a href="{{ evidence_link(symbol=r.ticker, return_to=data.page, target='evidence-intro') }}">
-          <strong>{{ r.ticker }} ↗ <span>{{ score_label(r.anomaly.score) }}<small> / 100</small></span></strong>
-          {{ score_bar(r.anomaly) }}
+          <strong>{{ r.ticker }} ↗ <span>{{ bounds(r.cross) if sort == 'cross' else score_label(r.anomaly.score) }}<small> / 100</small></span></strong>
+          {% if sort == 'cross' %}
+          <span class="anomaly-bar" aria-hidden="true"><i style="width:{{ r.cross.min }}%"></i><i class="cross-room" style="width:{{ r.cross.max - r.cross.min }}%"></i></span>
+          <small>13F · {{ score_label(r.anomaly.score) }} / 100 · {{ quarter(data.periods[0]) }} · {{ amount(r.cross.quarter_usd, true) }}</small>
+          {% else %}{{ score_bar(r.anomaly) }}{% endif %}
           <span>{{ divisions[r.sector][0 if fr else 1] }}</span>
           <small>{{ 'Écart à panel constant' if fr else 'Fixed-panel gap' }} {{ number(r.anomaly.gaps[0]) }} pt</small>
           {% if paired %}
@@ -143,6 +153,8 @@
         </a>
         {% endfor %}
       </div>
+      {% elif sort == 'cross' %}
+      <p>{{ 'Aucun titre avec score 13F et trimestre de contrats vérifié dans cette sélection.' if fr else 'No 13F score with verified quarterly awards in this selection.' }}</p>
       {% elif not data.scored %}
       <p>{{ 'Historique ou références sectorielles insuffisants pour calculer le score.' if fr else 'Insufficient history or industry data to calculate scores.' }}</p>
       {% else %}
@@ -150,8 +162,15 @@
       {% endif %}
       <div class="anomaly-heading">
         <small>{{ 'Priorité de vérification sur 100. Un score élevé ne démontre aucune infraction.' if fr else 'Review priority out of 100. A high score cannot establish wrongdoing.' }}</small>
-        {% if data.scored %}<a class="pill" href="{{ evidence_link(sort_by='anomaly', order='asc' if sort == 'anomaly' and direction == 'desc' else 'desc') }}"{% if sort == 'anomaly' %} aria-current="true"{% endif %}>{{ 'Trier par score' if fr else 'Sort by score' }} {{ '↑' if sort == 'anomaly' and direction == 'desc' else '↓' }}</a>{% endif %}
+        {% if data.scored %}<a class="pill" href="{{ evidence_link(sort_by='anomaly', order='asc' if sort == 'anomaly' and direction == 'desc' else 'desc') }}"{% if sort == 'anomaly' %} aria-current="true"{% endif %}>{{ 'Trier par score 13F' if fr else 'Sort by 13F score' }} {{ '↑' if sort == 'anomaly' and direction == 'desc' else '↓' }}</a>{% endif %}
       </div>
+      <div class="anomaly-heading cross-summary">
+        <strong>{{ cross_title }} · {{ data.cross_coverage.available }} / {{ data.total }}</strong>
+        {% if data.cross_coverage.available %}<a class="pill" href="{{ evidence_link(sort_by='cross', order='asc' if sort == 'cross' and direction == 'desc' else 'desc', target='score-title') }}"{% if sort == 'cross' %} aria-current="true"{% endif %}>{{ 'Trier par score croisé' if fr else 'Sort by combined score' }} {{ '↑' if sort == 'cross' and direction == 'desc' else '↓' }}</a>{% endif %}
+      </div>
+      <p>{{ '70 points pour le mouvement 13F, 10 pour la hausse des contrats sur un an, 10 pour leur poids dans les ventes annuelles et 10 pour le calendrier des achats des dirigeants.' if fr else '70 points for 13F activity, 10 for year-over-year award growth, 10 for awards relative to annual sales and 10 for officer purchase timing.' }}</p>
+      <small>{{ 'Scores sans incertitude sur le barème' if fr else 'Scores with all points resolved' }} · {{ data.cross_coverage.exact }} / {{ data.cross_coverage.available }}.
+        {{ 'Le tri utilise la borne basse des fourchettes.' if fr else 'Sorting uses the lower bound of each range.' }}</small>
       {% include 'trump_score_method.html' %}
     </section>
     <div class="evidence-controls" id="evidence-results" tabindex="-1">
@@ -181,6 +200,8 @@
           <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong>
             {% if row.anomaly %}
             <a class="anomaly-link" href="{{ evidence_link(symbol=row.ticker, return_to=data.page, target='evidence-intro') }}">Score {{ score_label(row.anomaly.score) }}{{ score_bar(row.anomaly) }}</a>
+            {% if row.cross %}<small><b>{{ cross_title }} · {{ bounds(row.cross) }}</b></small>
+            {% elif sort == 'cross' %}<small>{{ 'Croisement indisponible' if fr else 'Combined score unavailable' }}</small>{% endif %}
             {% else %}<small>{{ 'Score indisponible' if fr else 'Score unavailable' }}</small>{% endif %}
             {% if row.sequence %}<small>{{ count(row.sequence.count) }} {{ ('contrat' if fr else 'award') ~ ('s' if row.sequence.count != 1 else '') }} {{ 'dans les 7 jours après achat' if fr else 'within 7 days after purchase' }}</small>{% endif %}
             {% if sort != 'rank' %}<small>{{ 'Rang 13F' if fr else '13F rank' }} · {{ row.rank }}</small>{% endif %}
@@ -232,9 +253,11 @@
       {% else %}
       <p>{{ 'Score indisponible. Il faut des positions comparables dans les deux groupes, des poids vérifiés et au moins 20 autres émetteurs du secteur.' if fr else 'Score unavailable. Both groups must have comparable holdings, verified weights and at least 20 peer issuers.' }}</p>
       {% endif %}
+      {% if a %}{% include 'trump_cross.html' %}{% endif %}
       {% if row.sequence %}
       {% set s = row.sequence %}
       <div class="anomaly-sequence">
+        <small>{{ 'Chronologie élargie, tous plans confondus · hors score' if fr else 'Extended timeline, all plans · separate from scoring' }}</small>
         <strong>{{ 'Après l’achat du' if fr else 'After the purchase on' }} {{ date_label(s.purchase) }}</strong>
         <p>{{ count(s.count) }} {{ ('contrat signé' if s.count == 1 else 'contrats signés') if fr else ('award signed' if s.count == 1 else 'awards signed') }} {{ 'du lendemain au' if fr else 'from the following day through' }} {{ date_label(s.until) }}. {{ 'Médiane des 26 semaines précédentes' if fr else 'Median over the previous 26 weeks' }} · {{ score_label(s.prior_median) }}.</p>
         {% if s.amount_usd is not none %}
@@ -288,7 +311,8 @@
         {% if event.kind == 'contracts' %}
           <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }} · UEI {{ event.uei }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a></div>
         {% else %}
-          <div><strong>{{ event.owner }}</strong>{% if event.title %}<small>{{ event.title }}</small>{% endif %}<small>{{ event.security }} · {{ event.shares }} {{ 'titres' if fr else 'shares' }}{% if event.unit_price_usd %} × {{ amount(event.unit_price_usd) }}{% endif %} · {{ ('détention directe' if fr else 'direct ownership') if event.ownership == 'D' else ('détention indirecte' if fr else 'indirect ownership') }}</small><a href="{{ event.source_url }}" rel="noreferrer">Form 4 ↗</a> <small>{{ 'déposé le' if fr else 'filed on' }} {{ date_label(event.filed) }}</small></div>
+          <div><strong>{{ event.owner }}</strong>{% if event.title %}<small>{{ event.title }}</small>{% endif %}<small>{{ event.security }} · {{ event.shares }} {{ 'titres' if fr else 'shares' }}{% if event.unit_price_usd %} × {{ amount(event.unit_price_usd) }}{% endif %} · {{ ('détention directe' if fr else 'direct ownership') if event.ownership == 'D' else ('détention indirecte' if fr else 'indirect ownership') }}</small><a href="{{ event.source_url }}" rel="noreferrer">Form 4 ↗</a> <small>{{ 'déposé le' if fr else 'filed on' }} {{ date_label(event.filed) }}</small>
+          <small>10b5-1 · {% if event.filing_plan_10b5_1 is none %}{{ 'information indisponible' if fr else 'unknown' }}{% elif event.filing_plan_10b5_1 %}{{ 'plan déclaré dans le dépôt, exclu du calcul' if fr else 'plan reported on filing, excluded from scoring' }}{% else %}{{ 'case non cochée' if fr else 'box unchecked' }}{% endif %}</small></div>
         {% endif %}
         <b>{{ amount(event.amount_usd) }}</b>
       </li>

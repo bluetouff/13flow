@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --contracts-only ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--contracts-only]" >&2
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --contracts-only || $2 == --score-only ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--contracts-only | --score-only]" >&2
   exit 2
 }
 cd /opt/13flow
@@ -14,6 +14,11 @@ if [[ ${2:-} == --contracts-only ]]; then
   slices=12
   runtime=210min
   echo "Contrats fédéraux du top 100. Reprise depuis les relevés validés, sans collecte Form 4."
+elif [[ ${2:-} == --score-only ]]; then
+  source=context
+  slices=1
+  runtime=20min
+  echo "Score croisé. Relecture locale des Form 4 et contrôle des revenus annuels. Aucun téléchargement 13F, Form 4 ou contrats."
 else
   echo "Contrats fédéraux et Form 4 du top 100. Reprise depuis les relevés validés."
 fi
@@ -82,7 +87,19 @@ if not report["total"] or b'id="divergences" data-panel="ready"' not in fetch("/
 rows = list(report["rows"])
 for page in range(2, report["pages"] + 1):
     rows.extend(view(root, cached, panel, ranking, "", page, today)["rows"])
-for key, label in zip(SOURCES, ("Contrats", "Form 4")):
+score_only = sys.argv[2:] == ["--score-only"]
+if score_only:
+    from smartmoney.trump_anomaly import read
+    from smartmoney.trump_evidence import LIMIT
+    scoring = read(root, uncached, panel, ranking, LIMIT, None)
+    expected = view(root, cached, panel, ranking, "", 1, today, scoring=scoring, sort="cross")
+    coverage = expected["cross_coverage"]
+    if (json.loads(fetch("/api/trump?level=divergences&sort=cross")) != expected
+            or coverage["as_of"] != today or not coverage["available"]):
+        sys.exit("Score croisé indisponible ou différent du calcul local. Vérifier la couverture.")
+    print(f'Score croisé · {coverage["available"]} titres dont {coverage["exact"]} scores complets, '
+          f'{coverage["revenue"]} chiffres d’affaires vérifiés.')
+for key, label in zip(() if score_only else SOURCES, ("Contrats", "Form 4")):
     if key == "purchases" and sys.argv[2:] == ["--contracts-only"]:
         retained = [row for row in rows if row[key]["status"] == "checked"]
         if not retained:

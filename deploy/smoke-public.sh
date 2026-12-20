@@ -1149,6 +1149,39 @@ else
   bad "Cockpit anomaly scores and panel" "missing comparison"
 fi
 
+if fetch "/api/trump?level=divergences&sort=cross" "$tmpdir/cross.json"; then
+  json_check "Cockpit combined anomaly bounds" "$tmpdir/cross.json" "
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1]).parent
+base = json.loads((root / 'anomaly.json').read_text())
+coverage = data['cross_coverage']
+values = [r['cross'] for r in data['rows'] if r['cross'] is not None]
+def bounded(row):
+    x = row['cross']
+    if x is None:
+        return True
+    amounts = [x['season'], x['weight']]
+    low = x['base'] + sum(v for v in amounts if v is not None)
+    return (row['anomaly'] and row['contracts']['status'] == 'checked' and not row['contracts']['stale']
+            and abs(x['base'] - 0.7 * row['anomaly']['score']) < 0.051
+            and all(v is None or 0 <= v <= 10 for v in amounts)
+            and 0 <= x['timing_min'] <= x['timing_max'] <= 10
+            and 0 <= x['min'] <= x['max'] <= 100
+            and x['min'] == round(low + x['timing_min'], 1)
+            and x['max'] == round(low + 10 * amounts.count(None) + x['timing_max'], 1)
+            and x['score'] == (x['min'] if x['min'] == x['max'] else None))
+ok = (data['cross_method'] == '13f-contracts-officers-v1'
+      and all(data[k] == base[k] for k in ('anomaly_method', 'observed', 'periods', 'total', 'scored'))
+      and 0 <= coverage['exact'] <= coverage['available'] <= data['scored']
+      and len(data['rows']) == len(base['rows']) and len(values) == min(coverage['available'], len(data['rows']))
+      and [r['cross'] for r in data['rows'][:len(values)]] == sorted(values, key=lambda x: -x['min'])
+      and all(bounded(r) for r in data['rows'])
+      and ('data-cross=\"%s\"' % coverage['available']) in (root / 'anomaly.html').read_text())
+"
+else
+  bad "Cockpit combined anomaly bounds" "missing combined comparison"
+fi
+
 for level in issuers people; do
   out="$tmpdir/trump-$level.html"
   feed="$tmpdir/trump-$level.json"

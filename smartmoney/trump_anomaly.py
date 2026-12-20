@@ -171,7 +171,7 @@ def _week_amounts(awards, purchase):
         return format(amounts[-1], "f"), format(median(amounts[:-1]), "f")
 
 
-def sequence(issuer, periods, today, since, freshness):
+def sequence(issuer, periods, today, since, freshness, *, purchase_dates=None):
     """For each distinct purchase date compare the next seven days to 26 prior weeks."""
     awards, buys = issuer.get("contracts"), issuer.get("purchases")
     if not awards or not buys or buys["review"]:
@@ -184,7 +184,8 @@ def sequence(issuer, periods, today, since, freshness):
     # a manager's trades within the quarter or count the officer's own day.
     start = date.fromisoformat(periods[1]) + timedelta(days=1)
     end = date.fromisoformat(periods[0]) + timedelta(days=90)
-    dates = {date.fromisoformat(b["date"]) for b in buys["events"]}
+    dates = ({date.fromisoformat(b["date"]) for b in buys["events"]}
+             if purchase_dates is None else purchase_dates)
     known = max([since] + [e["since"] for e in awards.get("exhibit", {}).get("entities", [])])
     baseline = date.fromisoformat(known) + timedelta(days=7 * WEEKS - 1)
     dates = [d for d in dates if max(start, baseline) <= d <= min(end, cutoff - timedelta(days=7))]
@@ -211,7 +212,10 @@ def sequence(issuer, periods, today, since, freshness):
     if not matches:
         return None
     lower, count, d, typical = max(matches)
+    result = {"purchase": d.isoformat(), "until": (d + timedelta(days=7)).isoformat(),
+              "count": count, "prior_median": typical, "lower": lower, "weeks": WEEKS}
+    if purchase_dates is not None:
+        return result  # The quarterly score only uses counts.
     amount, typical_amount = _week_amounts(awards, d)
-    return {"purchase": d.isoformat(), "until": (d + timedelta(days=7)).isoformat(), "count": count,
-            "prior_median": typical, "lower": lower, "weeks": WEEKS, "tested": len(dates), "through": through,
+    return {**result, "tested": len(dates), "through": through,
             "amount_usd": amount, "prior_median_usd": typical_amount}
