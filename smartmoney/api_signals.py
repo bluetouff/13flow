@@ -275,10 +275,16 @@ def _dashboard_summary(payload: dict) -> dict:
     }
 
 
+def confluence_preview(summary: dict) -> dict:
+    """First twelve ranked signals, with KPIs for the entire snapshot."""
+    return {**summary, "schema": "13flow/confluence-preview/v1", "index": summary["index"][:12]}
+
+
 class _Snapshot(NamedTuple):
     stamp: tuple
     receipt: dict
     summaries: dict
+    previews: dict
     details: dict
     page_details: dict
     rows: tuple
@@ -300,7 +306,7 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
         public = _public_confluence(payload)
         # Cache bytes, not three expanded trees of portfolio data per worker.
         # The receipt is rechecked on every request, independently of this cache.
-        summaries = {}
+        summaries, previews = {}, {}
         try:
             summary = _dashboard_summary(public)
         except (KeyError, TypeError):
@@ -311,6 +317,7 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                 summary["metadata"].update(served_from_cache=True, cache_status=state,
                                            edgar_refresh_verified=state == "fresh")
                 summaries[state] = jsonify(summary).get_data()
+                previews[state] = jsonify(confluence_preview(summary)).get_data()
         details, page_details, rows = {}, {}, []
         for signal in payload["signals"]:
             encoded = current_app.json.dumps(signal, separators=(",", ":")).encode()
@@ -320,7 +327,7 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                 page_details.setdefault(signal["ticker"].upper(), encoded)
             rows.append((signal.get("score"), encoded))
         legacy_metadata = None if payload["metadata"].get("institutional_enrichment") else payload["metadata"]
-        return _Snapshot(stamp, receipt, summaries, details, page_details, tuple(rows), public["kpis"],
+        return _Snapshot(stamp, receipt, summaries, previews, details, page_details, tuple(rows), public["kpis"],
                          public["metadata"], legacy_metadata)
 
     def published_snapshot(window):
@@ -354,6 +361,8 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
     def from_cockpit(snapshot, view, window, ticker, revision, health, min_score):
         if not view:
             return full_response(snapshot, health, min_score)
+        if view == "preview":
+            return ranking_response(snapshot.previews[health["cache_status"]])
         if view == "summary":
             raw = snapshot.summaries[health["cache_status"]]
             if min_score:
@@ -386,7 +395,9 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
         view = request.args.get("view")
         ticker = request.args.get("ticker", "")
         revision = request.args.get("revision", "")
-        if view not in {None, "summary", "detail"} or (
+        if view not in {None, "preview", "summary", "detail"} or len(request.args.getlist("view")) > 1 or (
+            view == "preview" and (min_score or ticker or revision)
+        ) or (
             view == "detail" and (not 0 < len(ticker) <= 64 or not 0 < len(revision) <= 64 or min_score)
         ):
             return jsonify({"error": "invalid_confluence_view"}), 400
@@ -413,8 +424,8 @@ def make_signals_blueprint(provider: ConfluenceProvider, cache_dir=None, cache_e
                     "parameters": {"window_days": window, "min_score": min_score},
                 }), 503
 
-        if view == "detail":
-            # Details belong to a published snapshot; never recompute one on demand.
+        if view in {"preview", "detail"}:
+            # These views belong to a published snapshot. Do not fetch EDGAR on demand.
             return jsonify({"error": "confluence_unavailable"}), 503
         try:
             signals = provider.confluence(window)

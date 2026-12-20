@@ -253,14 +253,36 @@ const signalView = (() => {
     return item;
   }
 
+  function rankedRows(data, revision, window, reload) {
+    const period = data.metadata?.universe_coverage?.report_date;
+    return data.signals.map((signal, rank)=>({signal,rank,period,revision,window,reload}));
+  }
+
+  function unpackRanking(data, window) {
+    const {schema,kpis,index,generated_at}=data;
+    if (!kpis || (kpis.window_days!=null && kpis.window_days!==window)) throw new Error("Mismatched window");
+    const preview=schema==="13flow/confluence-preview/v1";
+    if (preview || schema==="13flow/confluence-summary/v1") {
+      if (typeof generated_at!=="string" || !generated_at || !Array.isArray(index)
+          || !Number.isSafeInteger(kpis.n_signals) || kpis.n_signals<index.length
+          || (!preview && kpis.n_signals!==index.length)
+          || (kpis.n_signals && !index.length)) throw new Error("Incomplete ranking");
+      data.signals=index.map(([ticker,issuer_name,quadrant,quadrant_label,score,x,y,funds,n_buyers,buy_value_usd])=>({
+        ticker,issuer_name,quadrant,quadrant_label,score,x,y,
+        institutional:{funds_accumulating:funds},insider:{n_buyers,buy_value_usd}
+      }));
+      return generated_at;
+    }
+    if (!Array.isArray(data.signals)) throw new Error("Missing signals");
+    return null;
+  }
+
   function explore(root, data, revision, reload) {
     const $ = selector => root.querySelector(selector);
     const field = $("#cfl-filter"), order = $(".order"), more = $("#cfl-more");
     const table = $("#cfl-signals"), mix = $("#cfl-mix"), clear = $("#clear-cluster");
     const title = $("#cfl-title"), plot = $("#cfl-quad");
-    const period = data.metadata?.universe_coverage?.report_date;
-    const window = windowDays;
-    const all = data.signals.map((signal, rank)=>({signal,rank,period,revision,window,reload}));
+    const all = rankedRows(data,revision,windowDays,reload);
     const clusters = mapClusters(all);
     const sorts = {
       score:s=>s.score, funds:s=>s.institutional.funds_accumulating,
@@ -358,53 +380,119 @@ const signalView = (() => {
     const content=root.querySelector("#cfl-content"), notice=root.querySelector("#cfl-notice");
     const retry=root.querySelector("#cfl-retry"), time=root.querySelector("#cfl-time");
     const buttons=root.querySelectorAll("[data-w]");
+    const charts=root.querySelector("#cfl-charts"), table=root.querySelector("#cfl-signals");
+    const field=root.querySelector("#cfl-filter"), order=root.querySelector(".order");
+    const expand=root.querySelector("#cfl-expand"), more=root.querySelector("#cfl-more");
+    const status=root.querySelector("#cfl-expand-status");
     let version=0;
+
+    function showSnapshot(data) {
+      const meta=data.metadata||{};
+      const issues=[];
+      if (!LIVE) issues.push("Demo sample · illustrative data only.");
+      if (meta.served_from_cache && meta.cache_status!=="fresh") {
+        issues.push(meta.cache_status==="stale"?"Cached data is stale.":"Cache freshness unknown.");
+      }
+      notice.textContent=issues.join(" ");
+      notice.hidden=!issues.length;
+      const date=new Date(data.generated_at);
+      if (data.generated_at && Number.isFinite(date.getTime())) {
+        time.textContent = "Updated " + date.toLocaleString("en-GB",{
+          day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"UTC"
+        })+" UTC";
+        time.title=data.generated_at;
+      }
+      root.querySelector("#cfl-methodology").textContent=[meta.score_interpretation,meta.effective_universe]
+        .filter(v=>typeof v==="string").join(" ");
+      showMetrics(root,data.kpis);
+      content.hidden=false;
+    }
+
+    function showExplorer(data, revision) {
+      charts.hidden=field.hidden=order.hidden=false;
+      expand.hidden=true;
+      status.textContent="";
+      dispose=explore(root,data,revision,load);
+    }
+
+    function showPreview(data, revision, window, isCurrent) {
+      const rows=rankedRows(data,revision,window,load);
+      charts.hidden=field.hidden=order.hidden=true;
+      field.value="";
+      order.value="score";
+      root.querySelector("#clear-cluster").hidden=true;
+      root.querySelector("#cfl-rankhint").textContent=number(rows.length)+" of "+number(data.kpis.n_signals);
+      table.replaceChildren(...rows.map(signalRow));
+      if (!rows.length) table.append(element("p","empty","No signals for this period."));
+      expand.hidden=false;
+      more.hidden=rows.length===data.kpis.n_signals;
+      more.textContent="Show more signals";
+      let pending=false, changed=false;
+
+      async function openFull(focusMap) {
+        if (pending || !isCurrent()) return;
+        if (changed) { await load(); return; }
+        pending=true;
+        for (const button of [expand,more]) button.setAttribute("aria-disabled","true");
+        status.textContent="Loading the full ranking and map…";
+        try {
+          const path="/api/signals/confluence?view=summary&window="+window;
+          const full=await api(path,fetch(path,{
+            cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(10000)
+          }));
+          if (!isCurrent()) return;
+          if (full.schema!=="13flow/confluence-summary/v1" || !full.generated_at) throw new Error();
+          if (full.generated_at!==revision) {
+            changed=true;
+            status.textContent="A newer ranking is available. Refresh before exploring.";
+            expand.textContent=more.textContent="Refresh Confluence";
+            return;
+          }
+          unpackRanking(full,window);
+          showSnapshot(full);
+          showExplorer(full,revision);
+          const focus=focusMap ? root.querySelector("#cfl-map-title")
+            : table.children[rows.length]?.querySelector("summary") || root.querySelector("#cfl-title");
+          focus.focus({preventScroll:true});
+          focus.scrollIntoView({block:"nearest"});
+        } catch {
+          if (isCurrent()) status.textContent="Full ranking unavailable. Try again.";
+        } finally {
+          if (isCurrent()) for (const button of [expand,more]) button.removeAttribute("aria-disabled");
+          pending=false;
+        }
+      }
+      expand.onclick=()=>openFull(true);
+      more.onclick=()=>openFull(false);
+    }
 
     async function load() {
       leave();
       const current=++version;
+      const window=windowDays;
+      const mobile=matchMedia("(max-width: 740px)").matches;
+      const isCurrent=()=>root.isConnected && version===current;
       for (const button of buttons) button.setAttribute("aria-pressed",String(Number(button.dataset.w)===windowDays));
       content.hidden=retry.hidden=true;
       time.textContent="";
+      time.removeAttribute("title");
+      status.textContent="";
+      expand.textContent="Open full ranking and map";
+      for (const button of [expand,more]) button.removeAttribute("aria-disabled");
       notice.textContent="Loading signals…";
       notice.hidden=false;
       try {
-        const data=await api("/api/signals/confluence?view=summary&window="+windowDays);
-        if (!root.isConnected || version!==current) return;
-        const compact=data.schema==="13flow/confluence-summary/v1";
-        const revision=compact ? data.generated_at : null;
-        if (compact) {
-          if (typeof revision!=="string" || !revision || !Array.isArray(data.index)) throw new Error();
-          data.signals=data.index.map(([ticker,issuer_name,quadrant,quadrant_label,score,x,y,funds,n_buyers,buy_value_usd])=>({
-            ticker,issuer_name,quadrant,quadrant_label,score,x,y,
-            institutional:{funds_accumulating:funds},insider:{n_buyers,buy_value_usd}
-          }));
-        }
-        const {signals,kpis,metadata:meta={}}=data;
-        if (!Array.isArray(signals) || !kpis || (kpis.window_days!=null && kpis.window_days!==windowDays)) {
-          throw new Error("Missing or mismatched window");
-        }
-        const issues=[];
-        if (!LIVE) issues.push("Demo sample · illustrative data only.");
-        if (meta.served_from_cache && meta.cache_status!=="fresh") {
-          issues.push(meta.cache_status==="stale"?"Cached data is stale.":"Cache freshness unknown.");
-        }
-        notice.textContent=issues.join(" ");
-        notice.hidden=!issues.length;
-        const date=new Date(data.generated_at);
-        if (data.generated_at && Number.isFinite(date.getTime())) {
-          time.textContent = "Updated " + date.toLocaleString("en-GB",{
-            day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"UTC"
-          })+" UTC";
-          time.title=data.generated_at;
-        }
-        root.querySelector("#cfl-methodology").textContent=[meta.score_interpretation,meta.effective_universe]
-          .filter(v=>typeof v==="string").join(" ");
-        showMetrics(root,kpis);
-        content.hidden=false;
-        dispose=explore(root,data,revision,load);
+        const view=mobile?"preview":"summary";
+        const data=await api("/api/signals/confluence?view="+view+"&window="+window);
+        if (!isCurrent()) return;
+        const revision=unpackRanking(data,window);
+        const preview=data.schema==="13flow/confluence-preview/v1";
+        if (mobile && LIVE && !preview) throw new Error("Missing preview");
+        showSnapshot(data);
+        if (preview) showPreview(data,revision,window,isCurrent);
+        else showExplorer(data,revision);
       } catch {
-        if (!root.isConnected || current!==version) return;
+        if (!isCurrent()) return;
         content.hidden=true;
         notice.hidden=retry.hidden=false;
         notice.textContent="Data unavailable for this period. Choose another window or retry.";

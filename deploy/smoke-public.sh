@@ -898,6 +898,16 @@ ok = (
 )
 msg = 'The compact cockpit ranking differs from the original ranking.'
 "
+  mobile_preview="$tmpdir/confluence-mobile-preview.json"
+  if curl -fsS --compressed --max-time 8 --max-filesize 32000 "$SITE/api/signals/confluence?view=preview&window=90" -o "$mobile_preview"; then
+    json_check "Mobile Confluence preview keeps full-snapshot KPIs" "$mobile_preview" "
+import json, pathlib, sys
+summary = json.loads(pathlib.Path(sys.argv[1]).with_name('cockpit-summary.json').read_text())
+ok = data == dict(summary, schema='13flow/confluence-preview/v1', index=summary['index'][:12])
+"
+  else
+    bad "Mobile Confluence preview" "unavailable or over its response budget"
+  fi
   if read -r ticker revision < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["index"][-1][0],p["generated_at"])' "$summary") \
       && curl -fsS --max-time 8 --max-filesize 500000 --get "$SITE/api/signals/confluence" \
         --data 'view=detail' --data 'window=90' --data-urlencode "ticker=$ticker" \

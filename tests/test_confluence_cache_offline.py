@@ -104,6 +104,17 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
         "BRK/B", "BRK/B company", "neutral", "Neutral", 74.0, 250 / 300, -0.2, 2, 3, 1234.56,
     ]
     assert len(compact.data) < len(full.data) / 4 and b"Detailed evidence" not in compact.data
+    preview = http.get(base + "?view=preview")
+    assert preview.status_code == 200 and preview.json == {
+        **compact.json, "schema": "13flow/confluence-preview/v1", "index": compact.json["index"][:12],
+    }
+    assert len(preview.data) < len(compact.data) / 4
+    assert b"Detailed evidence" not in preview.data
+    preview_packed = http.get(base + "?view=preview", headers={"Accept-Encoding": "gzip"})
+    assert preview_packed.content_encoding == "gzip" and "Accept-Encoding" in preview_packed.vary
+    assert gzip.decompress(preview_packed.data) == preview.data
+    for query in ("min_score=90", "ticker=T1", "revision=old", "view=summary"):
+        assert http.get(base + "?view=preview&" + query).status_code == 400
     packed = http.get(base + "?view=summary", headers={"Accept-Encoding": "gzip"})
     assert "Accept-Encoding" in packed.vary and packed.content_encoding == "gzip"
     assert gzip.decompress(packed.data) == compact.data
@@ -142,6 +153,10 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
         assert stale["metadata"]["cache_status"] == "stale"
         assert stale["metadata"]["edgar_refresh_verified"] is False
         assert stale["index"] == compact.json["index"]
+        stale_preview = http.get(base + "?view=preview").get_json()
+        assert stale_preview == {
+            **stale, "schema": "13flow/confluence-preview/v1", "index": stale["index"][:12],
+        }
     assert http.get(base + "?view=summary").data == compact.data
     replacement = path.with_suffix(".next")
     replacement.write_text(json.dumps(dated_cache(db_path, {"signals": signals})))
@@ -154,8 +169,21 @@ def test_dashboard_compact_ranking_and_snapshot_bound_evidence(tmp_path, monkeyp
     assert http.get(base + "?view=summary").status_code == 503
     path.write_text("{}")
     assert http.get(base + "?view=summary").status_code == 503
+    assert http.get(base + "?view=preview").status_code == 503
     path.unlink()
     assert http.get(base, query_string=query).status_code == 503
+    assert http.get(base + "?view=preview").status_code == 503
+
+
+def test_confluence_preview_never_calls_live_provider():
+    class NoLiveProvider:
+        def confluence(self, window):
+            pytest.fail("A preview must not trigger live ingestion")
+
+    app = Flask(__name__)
+    app.register_blueprint(make_signals_blueprint(NoLiveProvider()))
+    response = app.test_client().get("/api/signals/confluence?view=preview&window=180")
+    assert response.status_code == 503 and response.json["error"] == "confluence_unavailable"
 
 
 def test_html_signal_lookup_preserves_first_match_and_api_case(tmp_path, monkeypatch):
@@ -348,6 +376,7 @@ def test_changed_13f_inputs_retire_current_scores_and_schedule_refresh(tmp_path,
         assert response.json["metadata"]["edgar_refresh_verified"] is False
         assert response.json["metadata"]["cache_status"] == "scope_changed"
         assert http.get(f"/api/signals/confluence?view=summary&window={window}").status_code == 503
+        assert http.get(f"/api/signals/confluence?view=preview&window={window}").status_code == 503
     calls = []
     monkeypatch.setattr(run, "_precompute_confluence", lambda *args, **kwargs: calls.append(args[2]))
     assert run.cmd_confluence(str(path), "fixture test@example.com", windows, if_due=True) == 0

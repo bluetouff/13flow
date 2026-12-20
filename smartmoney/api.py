@@ -1031,9 +1031,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "/api/signals/confluence": {"get": {
                     "summary": "Confluence signal screen",
                     "parameters": [
-                        {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["summary", "detail"]},
-                         "description": "Optional: compact ranking of all matches or evidence for one ticker. "
-                                        "Without a precomputed snapshot, summary returns the regular signals response."},
+                        {"name": "view", "in": "query",
+                         "schema": {"type": "string", "enum": ["preview", "summary", "detail"]},
+                         "description": "Preview returns the first 12 signals and full-snapshot KPIs without filters. "
+                                        "Summary returns the full compact ranking, or the regular signals response "
+                                        "when no snapshot has been published. Detail returns evidence for one ticker."},
                         {"name": "ticker", "in": "query", "schema": {"type": "string"},
                          "description": "Exact signal ticker, required for view=detail."},
                         {"name": "revision", "in": "query", "schema": {"type": "string"},

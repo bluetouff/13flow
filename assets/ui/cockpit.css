@@ -69,6 +69,8 @@
 .method{border-top:1px solid var(--line-soft);margin-top:5px;padding:13px var(--pad) 14px;font-size:13px;color:var(--muted)}
 .method summary{font-weight:500;color:var(--muted)}
 .ranking .section-bar{margin:16px var(--pad)}
+#cfl-expand-status:empty{padding:0;border:0}
+.cfl button[aria-disabled=true]{cursor:wait}
 .ranking{scroll-margin-top:12px}
 #clear-cluster{padding:5px 12px;border-radius:9px;background:var(--accent-soft);margin:0 var(--pad) 15px}
 .sig-grid{display:grid;grid-template-columns:32px minmax(148px,1fr) 156px 100px 72px 100px 74px 16px;align-items:center;gap:18px;padding:13px var(--pad);text-align:right}

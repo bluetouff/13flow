@@ -72,9 +72,9 @@ let initialFlows=location.hash==="#consensus" && location.protocol!=="file:" &&
     </div>
     <div id="cfl-content" hidden>
       <div class="stats" id="cfl-kpis"></div>
-      <div class="chart-grid">
+      <div class="chart-grid" id="cfl-charts" hidden>
         <section class="sheet map">
-          <div class="sheet-h"><h3>Activity map</h3>
+          <div class="sheet-h"><h3 id="cfl-map-title" tabindex="-1">Activity map</h3>
             <span class="score-scale">Top score <span>0</span><i></i>100</span>
           </div>
           <div class="plot">
@@ -96,12 +96,14 @@ let initialFlows=location.hash==="#consensus" && location.protocol!=="file:" &&
         <div class="section-bar">
           <h3 id="cfl-title" tabindex="-1">Ranked signals</h3>
           <span id="cfl-rankhint" class="meta" role="status"></span>
+          <button type="button" class="button hot" id="cfl-expand" aria-controls="cfl-charts cfl-signals" hidden>Open full ranking and map</button>
           <input type="search" class="lookup" id="cfl-filter" placeholder="Ticker or issuer" aria-label="Filter ranked signals">
           <select class="order" aria-label="Sort signals">
             <option value="score">Highest score</option><option value="funds">Most funds adding</option>
             <option value="buyers">Most insider buyers</option><option value="usd">Highest insider buys</option>
           </select>
         </div>
+        <p id="cfl-expand-status" class="sheet-note" role="status"></p>
         <button id="clear-cluster" hidden></button>
         <div class="sig-grid labels" aria-hidden="true">
           <span>#</span><span>Company</span><span>Signal</span><span>Funds adding</span>
