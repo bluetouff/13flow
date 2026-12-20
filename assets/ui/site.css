@@ -519,7 +519,7 @@ select{cursor:pointer}
 .evidence-metrics strong{font:650 clamp(18px,2.2vw,25px)/1.2 var(--display)}
 .evidence-metrics small,.evidence-table small,.evidence-timeline small{color:var(--muted);font:500 13px/1.45 var(--sans)}
 .evidence-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
-.evidence-table th,.evidence-table td{padding:12px var(--pad);text-align:left;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;vertical-align:top}
+.evidence-table th,.evidence-table td{padding:12px var(--pad);text-align:left;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;vertical-align:top}
 .evidence-table thead th{position:relative;padding:0;background:var(--panel-2);color:var(--muted);font-weight:650}
 .evidence-table thead th:nth-child(2){width:17%}
 .evidence-table .evidence-sort{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:12px var(--pad);color:inherit}

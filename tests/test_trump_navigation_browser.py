@@ -14,7 +14,7 @@ from tests.test_trump_offline import seed
 from tests.test_watch_panel_offline import client
 
 
-@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+@pytest.mark.parametrize("width,height", [(1440, 900), (768, 1024), (390, 844), (320, 640)])
 def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, monkeypatch, width, height):
     playwright = pytest.importorskip("playwright.sync_api")
     db = seed(tmp_path)
@@ -64,8 +64,16 @@ def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, mo
 
         assert "MSFT" in page.locator("tbody th").inner_text()
         y = visible("thead")
+        assert page.locator("thead th").evaluate_all(
+            "cells => cells.every(cell => cell.scrollWidth <= cell.clientWidth + 1)")
         click('.evidence-sort[href*="sort=purchases"]')
-        assert abs(visible("thead") - y) < 2
+        after = visible("thead")
+        first = page.locator("tbody tr").bounding_box()
+        # A taller first result may need more room on a short phone screen.
+        if y + page.locator("thead").bounding_box()["height"] + first["height"] <= height:
+            assert abs(after - y) < 2
+        else:
+            assert after < y and first["y"] + first["height"] <= height
         assert "AAPL" in page.locator("tbody th").inner_text()
         assert "Montant croissant" in page.locator('th[aria-sort="ascending"]').inner_text()
         assert "Rang 13F · 1" in page.locator("tbody").inner_text()
