@@ -18,17 +18,22 @@ from .watch_store import encode
 
 FILE = "trump-history-v1.json"
 MIN_PEERS = 20
+MIN_FILERS = 5
+PAIR_METHOD = "13f-sector-pair-v1"
+HISTORY_METHOD = "13f-sector-v1"
 WEEKS = 26
 SIGN = {"entries": 1, "adds": 1, "holds": 0, "trims": -1, "exits": -1}
 
 
 def history(panel, meta, rows, facts):
-    """Fixed membership over five consecutive validated filings. No bridging gaps."""
-    periods = meta["periods"]
-    fixed = {c for c in meta["funds"] if all(q in panel[c] for q in periods)}
-    selected = fixed.intersection(PROFILES)
-    n, m = len(selected), len(fixed) - len(selected)
-    if min(n, m) < 5:
+    """Choose one comparable window for the whole ranking, before looking at symbols."""
+    for periods in (meta["periods"], meta["periods"][:2]):
+        fixed = {c for c in meta["funds"] if all(q in panel[c] for q in periods)}
+        selected = fixed.intersection(PROFILES)
+        n, m = len(selected), len(fixed) - len(selected)
+        if min(n, m) >= MIN_FILERS:
+            break
+    else:
         return None
     # calculate() has already rejected ambiguous symbols and invalid positions.
     ids = {pos[0]: cusip for filings in panel.values() for f in filings.values()
@@ -42,12 +47,12 @@ def history(panel, meta, rows, facts):
     series = {}
     for ticker, cusip in ids.items():
         splits = facts.get(ticker, {}).get("splits")
-        if splits:
+        if splits and any(periods[-1] < day <= periods[0] for day in splits):
             continue
         paths = [(c in selected, [panel[c][q]["positions"].get(cusip) for q in periods]) for c in involved[cusip]]
         gaps = []
         weight = None
-        for i in range(4):
+        for i in range(len(periods) - 1):
             net = 0
             weights = [[], []]
             for left, path in paths:
@@ -65,15 +70,14 @@ def history(panel, meta, rows, facts):
                         weight = round(median(weights[1]) - median(weights[0]), 6)
                     continue
             break
-        if len(gaps) == 4 and weight is not None:
+        if len(gaps) == len(periods) - 1 and weight is not None:
             series[ticker] = [gaps, weight]
-    return {"selected": sorted(selected), "others": sorted(fixed - selected), "series": series}
+    return {"periods": periods, "selected": sorted(selected), "others": sorted(fixed - selected), "series": series}
 
 
 def publish(directory, meta, values):
     # Executed only after a successful panel commit. The reader binds the two generations.
-    body = {**values, "observed": meta["observed"], "input_sha256": meta["input_sha256"],
-            "periods": meta["periods"]}
+    body = {**values, "observed": meta["observed"], "input_sha256": meta["input_sha256"]}
     atomic_json(Path(directory) / FILE, {"data": body, "sha256": hashlib.sha256(encode(body).encode()).hexdigest()})
 
 
@@ -86,32 +90,39 @@ def _percentile(values, value):
 
 def score(doc, panel, ranked, limit):
     body = doc["data"]
+    paired = body["periods"] == panel["periods"]
+    periods = quarters(panel["periods"][0])
     if (hashlib.sha256(encode(body).encode()).hexdigest() != doc["sha256"]
             or body["observed"] != panel["observed"] or body["input_sha256"] != panel["input_sha256"]
-            or body["periods"] != quarters(panel["periods"][0])):
+            or panel["periods"] != periods[:2] or body["periods"] not in (periods[:2], periods)):
         raise ValueError("Mismatched history")
     for group in ("selected", "others"):
         ciks = body[group]
-        if len(ciks) < 5 or ciks != sorted(set(ciks)) or not set(ciks) <= set(panel[group]):
+        if (len(ciks) < MIN_FILERS or ciks != sorted(set(ciks)) or not set(ciks) <= set(panel[group])
+                or (paired and ciks != panel[group])):
             raise ValueError("Invalid history cohort")
     n, m = len(body["selected"]), len(body["others"])
     denominator = n * m
     groups = defaultdict(dict)
     candidates = {}
-    for _, ticker, _, item in ranked:
+    for _, ticker, current, item in ranked:
         if ticker not in body["series"] or not item.get("sic") or ticker not in panel["weights"]:
             continue
         gaps, weight = body["series"][ticker]
-        if (len(gaps) != 4 or any(type(x) is not int or abs(x) > 2 * denominator for x in gaps)
+        if (len(gaps) != len(body["periods"]) - 1 or any(type(x) is not int or abs(x) > 2 * denominator for x in gaps)
+                or (paired and gaps[0] != current)
                 or type(weight) not in (int, float) or not math.isfinite(weight) or abs(weight) > 20000):
             raise ValueError("Invalid historical movement")
-        delta = gaps[0] - median(gaps[1:])
-        values = abs(delta), abs(gaps[0]), abs(weight)
+        values = (abs(gaps[0]), abs(weight))
+        if not paired:
+            values = (abs(gaps[0] - median(gaps[1:])), *values)
         # One observation per peer issuer, even for multiple share classes.
         for key in (item["sic"][:2], item["sector"]):
             groups[key].setdefault(item["issuer_cik"], values)
         candidates[ticker] = values
     scores = {}
+    # Preserve the 30:20 ratio when only one change is observable.
+    scales = (60, 40) if paired else (50, 30, 20)
     for _, ticker, _, item in ranked[:limit]:
         if ticker not in candidates:
             continue
@@ -123,15 +134,15 @@ def score(doc, panel, ranked, limit):
             continue
         gaps, weight = body["series"][ticker]
         ranks = [_percentile(sorted(column), value) for column, value in zip(zip(*peers), candidates[ticker])]
-        parts = [round(rank * scale / 100, 1) for rank, scale in zip(ranks, (50, 30, 20))]
+        parts = [round(rank * scale / 100, 1) for rank, scale in zip(ranks, scales)]
         holders = set(panel["weights"][ticker])
         scores[ticker] = {"score": round(sum(parts), 1), "parts": parts, "peers": len(peers), "scope": key,
                           "gaps": [round(100 * g / denominator, 2) for g in gaps], "weight_bp": weight,
-                          "median_gap_pp": round(100 * median(gaps[1:]) / denominator, 2),
+                          "median_gap_pp": None if paired else round(100 * median(gaps[1:]) / denominator, 2),
                           "holders": [len(holders.intersection(body[group])) for group in ("selected", "others")],
                           "selected": n, "others": m, "periods": body["periods"],
                           "checked": panel["rows"][ticker][1]}
-    return scores
+    return (PAIR_METHOD if paired else HISTORY_METHOD), scores
 
 
 def read(directory, cached, panel, prepared, limit, version):
@@ -142,7 +153,7 @@ def read(directory, cached, panel, prepared, limit, version):
         return cached("trump_anomalies", lambda: score(read_cache(path, stamp=stamp), panel, prepared[1], limit),
                       version=key, immutable_snapshot=True)
     except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, RecursionError, ArithmeticError):
-        return {}
+        return None, {}
 
 
 def _week_amounts(awards, purchase):

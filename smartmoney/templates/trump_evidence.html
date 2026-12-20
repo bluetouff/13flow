@@ -42,7 +42,8 @@
 {% set listing = path ~ '?level=divergences' %}
 {% set contracts = 'Contrats fédéraux' if fr else 'Federal contracts' %}
 {% set purchases = 'Achats des dirigeants' if fr else 'Officer purchases' %}
-{% set anomaly_title = 'Score d’anomalie 13F' if fr else '13F anomaly score' %}
+{% set paired = data and data.anomaly_method == '13f-sector-pair-v1' %}
+{% set anomaly_title = ('Score d’anomalie 13F provisoire' if fr else 'Provisional 13F anomaly score') if paired else ('Score d’anomalie 13F' if fr else '13F anomaly score') %}
 {% macro score_label(v) -%}
   {{ ('%.1f'|format(v))|replace('.', ',' if fr else '.') }}
 {%- endmacro %}
@@ -116,13 +117,17 @@
       </div>
       {% endfor %}
     </div>
-    <section class="anomaly" aria-labelledby="score-title" data-scored="{{ data.scored }}">
+    <section class="anomaly" aria-labelledby="score-title" data-scored="{{ data.scored }}" data-method="{{ data.anomaly_method or '' }}">
       <div class="anomaly-heading">
         <h3 id="score-title">{{ anomaly_title }}</h3>
         <span>{{ data.scored }} / {{ data.total }} {{ 'titres évalués' if fr else 'securities scored' }}</span>
       </div>
-      {% if data.leaders %}
+      {% if paired %}
+      <p>{{ 'Deux trimestres comparables. Le score mesure l’écart de mouvements et de poids par rapport aux autres sociétés du secteur. Il faut cinq trimestres pour mesurer une rupture historique.' if fr else 'Two comparable quarter ends. The score compares activity and weight gaps with industry peers. A historical comparison requires five quarter ends.' }}</p>
+      {% elif data.leaders %}
       <p>{{ 'Les écarts les plus inhabituels au regard des trois variations trimestrielles précédentes et des autres sociétés du secteur.' if fr else 'The most unusual gaps compared with the previous three quarterly changes and other companies in the same industry.' }}</p>
+      {% endif %}
+      {% if data.leaders %}
       <div class="anomaly-leaders">
         {% for r in data.leaders %}
         <a href="{{ evidence_link(symbol=r.ticker, return_to=data.page, target='evidence-intro') }}">
@@ -130,7 +135,11 @@
           {{ score_bar(r.anomaly) }}
           <span>{{ divisions[r.sector][0 if fr else 1] }}</span>
           <small>{{ 'Écart à panel constant' if fr else 'Fixed-panel gap' }} {{ number(r.anomaly.gaps[0]) }} pt</small>
+          {% if paired %}
+          <small>{{ 'Écart des variations médianes de poids' if fr else 'Gap in median weight changes' }} {{ number(r.anomaly.weight_bp) }} {{ bp }}</small>
+          {% else %}
           <small>{{ 'Médiane des 3 précédents' if fr else 'Median of prior 3 gaps' }} {{ number(r.anomaly.median_gap_pp) }} pt</small>
+          {% endif %}
         </a>
         {% endfor %}
       </div>
@@ -200,12 +209,17 @@
       {% if a %}
       {{ score_bar(a) }}
       <div class="anomaly-breakdown">
-        {% for label, max_points in [('Historique' if fr else 'History', 50), ('Écart actuel' if fr else 'Current gap', 30), ('Poids médian' if fr else 'Median weight', 20)] %}
+        {% set components = [('Écart actuel' if fr else 'Current gap', 60 if paired else 30), ('Variations de poids' if fr else 'Weight changes', 40 if paired else 20)] %}
+        {% if not paired %}{% set components = [('Historique' if fr else 'History', 50)] + components %}{% endif %}
+        {% for label, max_points in components %}
         <div><span>{{ label }}</span><strong>{{ score_label(a.parts[loop.index0]) }} / {{ max_points }}</strong></div>
         {% endfor %}
       </div>
       <p>{{ divisions[row.sector][0 if fr else 1] }} · SIC {{ a.scope }} · {{ count(a.peers) }} {{ 'autres émetteurs' if fr else 'peer issuers' }}.</p>
       <p>{{ 'Écart des variations médianes de poids' if fr else 'Gap in median weight changes' }} <b>{{ number(a.weight_bp) }} {{ bp }}</b> · {{ a.holders[0] }} {{ 'contre' if fr else 'vs.' }} {{ a.holders[1] }} {{ 'détenteurs, entrées et sorties comprises' if fr else 'holders, including entries and exits' }}.</p>
+      {% if paired %}
+      <p>{{ quarter(a.periods[1]) }} → {{ quarter(a.periods[0]) }} · {{ a.selected }} {{ 'déclarants de la sélection contre' if fr else 'selected filers vs.' }} {{ a.others }} {{ 'autres. Une seule variation est mesurée. La comparaison historique exige cinq trimestres.' if fr else 'others. Only one change is measured. A historical comparison requires five quarter ends.' }}</p>
+      {% else %}
       <p>{{ 'Panel constant pour le score' if fr else 'Fixed scoring panel' }} · {{ a.selected }} {{ 'déclarants de la sélection contre' if fr else 'selected filers vs.' }} {{ a.others }} {{ 'autres. L’écart peut donc différer du classement général.' if fr else 'others. The gap may differ from the full ranking.' }}</p>
       <div class="anomaly-history">
         {% for i in [3,2,1,0] %}
@@ -213,9 +227,10 @@
         {% endfor %}
       </div>
       <p>{{ 'Médiane des trois écarts précédents' if fr else 'Median of the previous three gaps' }} · <b>{{ number(a.median_gap_pp) }} pt</b></p>
+      {% endif %}
       {% if not a.checked %}<small>{{ 'Fractionnements non confirmés par une source externe.' if fr else 'Stock splits were not independently verified.' }}</small>{% endif %}
       {% else %}
-      <p>{{ 'Score indisponible. Le calcul exige cinq trimestres comparables et au moins 20 autres émetteurs du secteur.' if fr else 'Score unavailable. Five comparable quarters and at least 20 peer issuers are required.' }}</p>
+      <p>{{ 'Score indisponible. Il faut des positions comparables dans les deux groupes, des poids vérifiés et au moins 20 autres émetteurs du secteur.' if fr else 'Score unavailable. Both groups must have comparable holdings, verified weights and at least 20 peer issuers.' }}</p>
       {% endif %}
       {% if row.sequence %}
       {% set s = row.sequence %}

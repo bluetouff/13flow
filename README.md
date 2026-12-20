@@ -666,9 +666,9 @@ against Watch and l0g, and reports l0g Confluence health separately.
 The Trump cockpit ranks unusual 13F movements within the original top 100.
 Use `/api/trump?level=divergences&sort=anomaly` for the optional JSON view.
 The default ranking, filing journal, Watch feeds and Confluence stay unchanged.
-The offline panel publisher reuses five locally available quarter ends to write
+The offline panel publisher reuses local quarter ends to write
 a separate `trump-history-v1.json` bound to the exact input digest and observation.
-Incomplete history, missing weights, ambiguous splits and sparse peers leave a score
+Missing weights, ambiguous splits during the comparison and sparse peers leave a score
 unavailable. The score is a retrospective review aid, not a probability.
 
 The fixed panel requires five continuous filers per group and holders on at
@@ -680,6 +680,14 @@ absolute value plus half of ties, with zero deviations worth zero. Components
 are rounded to tenths before adding. Distance from the median of the previous
 three net gaps contributes 50 points, current net gap 30 and the difference
 in median portfolio weight changes 20. The weights are heuristic.
+
+The entire ranking uses one method. With five continuous filers in each group
+over five quarter ends, `anomaly_method=13f-sector-v1` uses the full history.
+Otherwise `13f-sector-pair-v1` compares the latest two quarter ends with at least
+five filers per group. It scores the net gap and median weight change gap
+on 60 and 40 points (the same 30:20 ratio), with one gap and a null historical
+median. Do not compare scores across methods. A missing, corrupt or mismatched
+snapshot cannot trigger the provisional method. It leaves scoring unavailable.
 
 Separately, compare awards signed one to seven days after each officer purchase
 date in the report quarter or following 90 days against the preceding 26 weeks.

@@ -521,14 +521,14 @@ select{cursor:pointer}
 .anomaly-leaders a:hover,.anomaly-leaders a:focus-visible{border-color:var(--accent);text-decoration:none}
 .anomaly-bar{display:flex;height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin:6px 0}
 .anomaly-bar i{background:var(--accent)}
-.anomaly-bar i:nth-child(2){background:var(--blue)}
+.anomaly-bar i:nth-last-child(2){background:var(--blue)}
 .anomaly-bar i:last-child{background:var(--purchase)}
 .anomaly-link{display:block;font:600 13px/1.3 var(--sans);margin-top:4px}
 .anomaly-link .anomaly-bar{max-width:100px;height:4px}
 .anomaly-history{grid-template-columns:repeat(auto-fit,minmax(min(100%,122px),1fr))}
 .anomaly-history>div:last-child{border-color:var(--accent)}
 .anomaly-breakdown>div{border-inline-start:4px solid var(--accent)}
-.anomaly-breakdown>div:nth-child(2){border-inline-start-color:var(--blue)}
+.anomaly-breakdown>div:nth-last-child(2){border-inline-start-color:var(--blue)}
 .anomaly-breakdown>div:last-child{border-inline-start-color:var(--purchase)}
 .anomaly-sequence{padding:12px;background:var(--panel-2);border-inline-start:4px solid var(--blue);margin:12px 0}
 .anomaly-sequence a,.anomaly-method a{display:block}

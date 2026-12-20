@@ -1113,13 +1113,37 @@ values = [r['anomaly'] for r in data['rows'] if r['anomaly'] is not None]
 scores = [x['score'] for x in values]
 ready = (comparison['sectors'] is not None and comparison['sectors']['classified'] > 20
          and min(comparison['selection_size'], comparison['benchmark_size']) >= 5)
-ok = (data['anomaly_method'] == '13f-sector-v1' and data['observed'] == panel['observed']
-      and data['periods'] == panel['periods'][:2] and 0 <= data['scored'] <= data['total'] <= 100
+method = data['anomaly_method']
+paired = method == '13f-sector-pair-v1'
+periods = panel['periods'][:2] if paired else panel['periods']
+caps = (60, 40) if paired else (50, 30, 20)
+def valid(row):
+    a = row['anomaly']
+    if a is None:
+        return True
+    return (a['periods'] == periods and len(a['gaps']) == len(periods) - 1
+            and len(a['parts']) == len(caps)
+            and all(0 <= p <= cap for p, cap in zip(a['parts'], caps))
+            and 0 <= a['score'] <= 100 and math.isclose(sum(a['parts']), a['score'])
+            and a['peers'] >= 20 and min(a['selected'], a['others']) >= 5
+            and ((a['median_gap_pp'] is None and a['gaps'][0] == row['gap_pp']
+                  and a['selected'] == comparison['selection_size']
+                  and a['others'] == comparison['benchmark_size']) if paired
+                 else math.isfinite(a['median_gap_pp'])))
+ok = (method in ('13f-sector-v1', '13f-sector-pair-v1') and data['observed'] == panel['observed']
+      and data['periods'] == panel['periods'][:2] and type(data['scored']) is type(data['total']) is int
+      and 0 <= data['scored'] <= data['total'] == min(100, comparison['symbols'])
+      and len(data['rows']) == min(12, data['total'])
       and len(values) == min(data['scored'], len(data['rows'])) and bool(values) == ready
-      and scores == sorted(scores, reverse=True)
-      and all(0 <= x['score'] <= 100 and math.isclose(sum(x['parts']), x['score'])
-              and x['peers'] >= 20 and x['periods'] == panel['periods'] for x in values)
+      and scores == sorted(scores, reverse=True) and all(valid(row) for row in data['rows'])
+      and ('data-method=\"%s\"' % method) in html
       and ('data-scored=\"%s\"' % data['scored']) in html and ('class=\"anomaly-link\"' in html) == ready)
+if ok:
+    print('Cockpit Trump · %d/%d titres évalués · %d clôtures' %
+          (data['scored'], data['total'], len(periods)))
+else:
+    print('Cockpit Trump · %d scores visibles · %d clôtures attendues' %
+          (len(values), len(periods)), file=sys.stderr)
 "
 else
   bad "Cockpit anomaly scores and panel" "missing comparison"

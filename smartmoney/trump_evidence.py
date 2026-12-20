@@ -268,8 +268,9 @@ def _source_events(issuer, kind, nearby):
 
 
 def view(directory, cached, panel, prepared, query, page, today, *, timeline="all",
-         sort="rank", direction="desc", nearby=False, scores=None):
+         sort="rank", direction="desc", nearby=False, scoring=None):
     header, ranked, _ = prepared
+    method, scores = scoring if scoring is not None else (None, None)
     issuers, summaries = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
 
     # Compare dated events only for the visible page, never the entire ranking.
@@ -302,7 +303,7 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                   "purchases": "https://www.sec.gov/files/form4.pdf",
               }}
     if scores is not None:
-        result["anomaly_method"] = "13f-sector-v1"
+        result["anomaly_method"] = method
         result["scored"] = sum(r["anomaly"] is not None for r in rows)
     if query:
         match = next((r for r in rows if r["ticker"] == query), None)
