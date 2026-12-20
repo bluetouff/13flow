@@ -1,0 +1,88 @@
+"""Offline regression for comparison navigation, when Playwright and Chromium are available."""
+from copy import deepcopy
+from datetime import date
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+
+from smartmoney import trump_evidence
+from smartmoney.watch_store import refresh
+from tests.test_trump_evidence_offline import _snapshot
+from tests.test_trump_offline import seed
+from tests.test_watch_panel_offline import client
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, monkeypatch, width, height):
+    playwright = pytest.importorskip("playwright.sync_api")
+    db = seed(tmp_path)
+    refresh(db, tmp_path)
+    api = client(tmp_path, monkeypatch)
+    monkeypatch.setattr(trump_evidence, "PAGE_SIZE", 1)
+    source = _snapshot(db, date.today().isoformat())
+    other = deepcopy(source["issuers"]["AAPL"])
+    other.update(cik="0000789019", name="Second fixture", contracts=None)
+    other["purchases"]["events"][0]["shares"] = "10"
+    source["issuers"]["MSFT"] = other
+    (tmp_path / trump_evidence.FILE).write_text(json.dumps(trump_evidence.seal(source)))
+    documents = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.netloc != "test.invalid" or not (url.path == "/fr/trump" or url.path.startswith("/assets/")):
+            return route.abort()
+        if route.request.is_navigation_request():
+            documents.append(url.query)
+        response = api.get(url.path + ("?" + url.query if url.query else ""))
+        headers = {k: v for k, v in response.headers if k.lower() not in ("content-length", "transfer-encoding")}
+        route.fulfill(status=response.status_code, headers=headers, body=response.data)
+
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("No local Chromium installation for Playwright")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.set_default_timeout(5000)
+        page.route("**/*", serve)
+        page.goto("https://test.invalid/fr/trump?level=divergences&sort=purchases&direction=desc#evidence-results")
+
+        def visible(selector):
+            page.wait_for_function('!document.querySelector(".trump-watch[aria-busy]")')
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            box = page.locator(selector).first.bounding_box()
+            assert page.locator(".site-header").bounding_box()["height"] - 1 <= box["y"] < height
+            assert len(documents) == 1
+            return box["y"]
+
+        def click(selector):
+            link = page.locator(selector).first
+            href = link.evaluate("a => a.href")
+            link.click()
+            page.wait_for_url(href)
+
+        assert "MSFT" in page.locator("tbody th").inner_text()
+        y = visible("thead")
+        click('.evidence-sort[href*="sort=purchases"]')
+        assert abs(visible("thead") - y) < 2
+        assert "AAPL" in page.locator("tbody th").inner_text()
+        assert "Montant croissant" in page.locator('th[aria-sort="ascending"]').inner_text()
+        assert "Rang 13F · 1" in page.locator("tbody").inner_text()
+        visible("tbody tr")
+        click("#divergences > .evidence-pager a")
+        visible("#evidence-results")
+        assert "MSFT" in page.locator("tbody th").inner_text()
+        page.go_back()
+        page.wait_for_selector('tbody th a[href*="q=AAPL"]')
+        visible("tbody tr")
+        click('#evidence-results a[href*="nearby=1"]')
+        click("tbody th a")
+        visible("#timeline")
+        assert page.locator(".evidence-timeline img").count() == 0
+        click(".evidence-back")
+        visible("tbody tr")
+        click('.watch-levels a[href*="level=holdings"]')
+        click('.compare-tabs a[href*="view=higher"]')
+        visible(".compare-tabs")
+        browser.close()

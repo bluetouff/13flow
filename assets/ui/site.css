@@ -497,6 +497,7 @@ select{cursor:pointer}
 .move-list div a:first-child{color:var(--text);font-weight:600}
 .move-list a:hover,.profile-links a:hover,.profile-list details a:hover{text-decoration:underline}
 .compare-pager{justify-content:center;gap:18px;font-size:15px;border-top:1px solid var(--line);padding:14px}
+.trump-watch[aria-busy]{cursor:progress;overflow-anchor:none}
 .evidence-entry{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:16px 0;padding:16px clamp(16px,2vw,26px);color:var(--text);border-inline-start:3px solid var(--accent)}
 .evidence-entry:hover{border-color:var(--accent);text-decoration:none}
 .evidence-entry strong,.evidence-entry small{display:block}
@@ -519,9 +520,11 @@ select{cursor:pointer}
 .evidence-metrics small,.evidence-table small,.evidence-timeline small{color:var(--muted);font:500 13px/1.45 var(--sans)}
 .evidence-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
 .evidence-table th,.evidence-table td{padding:12px var(--pad);text-align:left;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;vertical-align:top}
-.evidence-table thead th{padding:0;background:var(--panel-2);color:var(--muted);font-weight:650}
+.evidence-table thead th{position:relative;padding:0;background:var(--panel-2);color:var(--muted);font-weight:650}
 .evidence-table thead th:nth-child(2){width:17%}
 .evidence-table .evidence-sort{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:12px var(--pad);color:inherit}
+.evidence-sort::after{content:"";position:absolute;inset:0}
+.evidence-table th[aria-sort] small{color:inherit}
 .evidence-sort:focus-visible{outline-offset:-3px}
 .evidence-table .evidence-sort:hover,.evidence-table th[aria-sort]{color:var(--accent)}
 .evidence-sort-short{display:none}

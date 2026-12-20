@@ -176,64 +176,131 @@
     refresh();
   }
 
-  function setupComparisonNavigation(container) {
-    // Keep the clicked row in place across server renders. Direct links and
-    // new tabs still use the section anchors, as do browsers without storage.
-    const key = "13flow-comparison-position";
-    let saved;
-    try {
-      const raw = sessionStorage.getItem(key);
-      if (raw) {
-        sessionStorage.removeItem(key);
-        saved = JSON.parse(raw);
-      }
-    } catch { return; }
+  function setupComparison(container) {
+    // All comparison views share one server-rendered route. Keep the document
+    // (and its scroll position) alive when only the query changes.
+    let rendered = location.search;
+    let pending;
+    const sections = new Set(["#cockpit", "#gaps", "#moves", "#divergences",
+      "#evidence-intro", "#evidence-results", "#timeline", "#method", "#profiles"]);
+    const isSection = hash => sections.has(hash) || /^#cik-\d{10}$/.test(hash);
+    const rows = [".watch-levels", ".compare-tabs", ".gap-overview > .gap-head .compare-switch",
+      ".gap-summary .compare-switch", ".gap-detail-title .compare-switch", ".evidence-table thead"];
 
-    for (const nav of container.querySelectorAll(".watch-levels, .compare-tabs")) {
-      const param = nav.classList.contains("watch-levels") ? "level" : "view";
-      const active = nav.querySelector("a[aria-current]");
-      if (active && !location.hash && saved?.param === param && saved.until > Date.now() &&
-          saved.value === new URL(location.href).searchParams.get(param) && Number.isFinite(saved.top)) {
-        function align() {
-          const header = document.querySelector(".site-header")?.getBoundingClientRect().bottom || 0;
-          const top = Math.max(header, Math.min(saved.top, innerHeight - nav.offsetHeight));
-          window.scrollBy(0, nav.getBoundingClientRect().top - top);
-        }
-        // Avoid competing with browser scroll anchoring during font swaps.
-        container.style.overflowAnchor = "none";
-        align();
-        active.focus({preventScroll: true});
-        const y = window.scrollY;
-        document.fonts.ready.then(() => {
-          if (window.scrollY === y && document.activeElement === active && !location.hash) align();
-          container.style.removeProperty("overflow-anchor");
-        });
+    function position(url, row, top, savedY) {
+      if (!url.hash) {
+        window.scrollTo(0, savedY ?? 0);
+        return;
       }
+      if (!isSection(url.hash)) return;
+      const control = row && container.querySelector(row);
+      const target = control || document.getElementById(url.hash.slice(1)) ||
+        container.querySelector("#evidence-intro, #moves");
+      if (!target || !container.contains(target)) return;
+      if (target.id === "method") target.open = true;
+      const header = document.querySelector(".site-header").getBoundingClientRect().bottom;
+      const inset = Math.max(header, parseFloat(getComputedStyle(root).scrollPaddingTop) || 0);
+      const focus = control?.querySelector("a[aria-current], th[aria-sort] a") || target;
+      if (!focus.matches("a, [tabindex]")) focus.tabIndex = -1;
+      focus.focus({preventScroll: true});
+      const box = target.getBoundingClientRect();
+      // Keep a visible control under the pointer. If the sort was clicked at
+      // the bottom edge, bring the first result into view as well.
+      const first = control?.matches("thead") && container.querySelector(".evidence-table tbody tr");
+      const room = innerHeight - box.height - (first ? first.getBoundingClientRect().height : 0);
+      const y = control && top >= header && top <= room ? top : inset;
+      window.scrollBy(0, box.top - y);
+    }
 
-      nav.addEventListener("click", event => {
-        if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
-            event.shiftKey || event.altKey) return;
-        const link = event.target.closest("a[href]");
-        if (!link || link.target || link.origin !== location.origin || link.pathname !== location.pathname) return;
-        if (link.search === location.search || (!location.search && link === active)) {
-          event.preventDefault();
-          return;
+    async function navigate(url, link = null, restoring = false) {
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      const row = link && rows.find(selector => link.closest(selector));
+      const top = row && link.closest(row).getBoundingClientRect().top;
+      try {
+        let next;
+        if (url.search !== rendered) {
+          container.setAttribute("aria-busy", "true");
+          // Only adopt the escaped Jinja view from this exact route. Never
+          // insert arbitrary response text or follow a redirect to another page.
+          const response = await fetch(url.pathname + url.search, {
+            mode: "same-origin", redirect: "error", signal: request.signal
+          });
+          if (!response.ok || response.headers.get("Content-Type")?.split(";")[0] !== "text/html") {
+            throw new Error("Comparison unavailable");
+          }
+          const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+          if (request.signal.aborted) return;
+          next = doc.querySelector("main#main > .trump-watch");
+          if (doc.documentElement.lang !== root.lang || !next?.querySelector("#cockpit") ||
+              !next.querySelector("[data-panel]") || !next.querySelector("#profiles") ||
+              next.querySelector("script, style, link, base, meta, iframe, object, embed, form")) {
+            throw new Error("Unexpected comparison view");
+          }
         }
-        const url = new URL(link.href);
-        try {
-          sessionStorage.setItem(key, JSON.stringify({
-            param, value: url.searchParams.get(param), top: nav.getBoundingClientRect().top, until: Date.now() + 30000
-          }));
-        } catch { return; }
-        event.preventDefault();
-        url.hash = "";
-        location.assign(url);
-      });
+        if (!restoring && url.href !== location.href) {
+          history.replaceState({...history.state, comparisonY: window.scrollY}, "");
+          history.pushState(null, "", url);
+        }
+        if (next) {
+          container.replaceChildren(...next.children);
+          rendered = url.search;
+          setupComparisonContent(container, navigate);
+        }
+        position(url, row, top, history.state?.comparisonY);
+      } catch {
+        if (request.signal.aborted) return;
+        // The same URLs work as ordinary server links without enhancement.
+        if (restoring || location.href === url.href) location.reload();
+        else location.assign(url);
+      } finally {
+        if (pending === request) {
+          pending = null;
+          container.removeAttribute("aria-busy");
+        }
+      }
+    }
+
+    if (!window.fetch || !window.AbortController || !history.pushState) {
+      setupComparisonContent(container, url => location.assign(url));
+      return;
+    }
+    setupComparisonContent(container, navigate);
+    history.scrollRestoration = "manual";
+    container.addEventListener("click", event => {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.altKey) return;
+      const link = event.target.closest("a[href]");
+      if (!link || link.target || link.hasAttribute("download") ||
+          link.origin !== location.origin || link.pathname !== location.pathname ||
+          !isSection(link.hash)) return;
+      event.preventDefault();
+      if (location.search === rendered && link.matches("[aria-current]") && (link.search === rendered || !rendered)) {
+        pending?.abort();
+        return;
+      }
+      navigate(new URL(link.href), link);
+    });
+    window.addEventListener("popstate", () => navigate(new URL(location.href), null, true));
+    window.addEventListener("pagehide", () => pending?.abort());
+
+    // A shared URL still arrives as a native fragment navigation. Reconcile
+    // it once after layout, without pulling a reader back after interaction.
+    const initial = new URL(location.href);
+    if (isSection(initial.hash)) {
+      const cancel = new AbortController();
+      for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) {
+        window.addEventListener(type, () => cancel.abort(), {once: true, passive: true, signal: cancel.signal});
+      }
+      window.addEventListener("pageshow", () => requestAnimationFrame(() => {
+        if (!cancel.signal.aborted && initial.href === location.href) position(initial);
+        cancel.abort();
+      }), {once: true});
     }
   }
 
-  function setupComparison(container) {
-    setupComparisonNavigation(container);
+  function setupComparisonContent(container, navigate) {
     document.querySelectorAll(".langlinks a").forEach(link => {
       const url = new URL(link.href);
       url.search = location.search;
@@ -252,7 +319,7 @@
         if (select.value) url.searchParams.set(select.name, select.value);
         else url.searchParams.delete(select.name);
         url.hash = "cockpit";
-        location.assign(url);
+        navigate(url);
       });
     });
     const lookup = container.querySelector(".symbol-lookup");
@@ -270,7 +337,7 @@
         if (q) url.searchParams.set("q", q);
         else url.searchParams.delete("q");
         url.hash = "moves";
-        location.assign(url);
+        navigate(url);
       }
       lookup.querySelector("button").addEventListener("click", search);
       field.addEventListener("input", () => field.setCustomValidity(""));

@@ -73,7 +73,15 @@
     <a class="evidence-sort" href="{{ evidence_link(sort_by=key, order=order) }}">
       <span>
         {% if short %}<span class="evidence-sort-long">{{ label }}</span><span class="evidence-sort-short" aria-hidden="true">{{ short }}</span>{% else %}{{ label }}{% endif %}
-        {% if absolute %}<small>{{ 'Absolu' if fr else 'Absolute' }}</small>{% endif %}
+        {% if absolute %}<small>{{ 'Absolu' if fr else 'Absolute' }}</small>
+        {% elif current %}
+        <small>
+          {%- if key == 'ticker' %}{{ 'A → Z' if direction == 'asc' else 'Z → A' }}
+          {%- elif key == 'gap' %}{{ ('Croissant' if direction == 'asc' else 'Décroissant') if fr else ('Ascending' if direction == 'asc' else 'Descending') }}
+          {%- else %}{{ ('Montant croissant' if direction == 'asc' else 'Montant décroissant') if fr else ('Amount ascending' if direction == 'asc' else 'Amount descending') }}
+          {%- endif -%}
+        </small>
+        {% endif %}
       </span>
       <span class="sr"> · {{ next_label }}</span>
       <span aria-hidden="true">{{ ('↑' if direction == 'asc' else '↓') if current or absolute else '↕' }}</span>
@@ -106,7 +114,7 @@
         <a href="{{ evidence_link(close=false) }}"{% if not nearby %} aria-current="true"{% endif %}>{{ 'Tous les titres' if fr else 'All securities' }}</a>
         <a href="{{ evidence_link(close=true) }}"{% if nearby %} aria-current="true"{% endif %}>{{ nearby_label }}</a>
       </nav>
-      {% if sort != 'rank' %}<a class="pill" href="{{ evidence_link(sort_by='rank') }}">{{ 'Rang 13F' if fr else '13F rank' }}</a>{% endif %}
+      {% if sort != 'rank' %}<a class="pill" href="{{ evidence_link(sort_by='rank') }}" aria-label="{{ 'Rétablir le rang 13F' if fr else 'Reset to 13F rank' }}">{{ 'Rang 13F' if fr else '13F rank' }}</a>{% endif %}
       {{ pager('Pages du classement' if fr else 'Ranking pages') }}
     </div>
     {% if nearby %}
@@ -124,8 +132,10 @@
       <tbody role="rowgroup">
         {% for row in data.rows %}
         <tr role="row">
-          <th role="rowheader" scope="row"><a href="{{ evidence_link(symbol=row.ticker, return_to=data.page, target='timeline' if nearby else 'evidence-intro') }}">{{ row.rank }}. {{ row.ticker }} <span aria-hidden="true">↗</span></a>{% if row.issuer %}<small>{{ row.issuer }}</small>{% endif %}</th>
-          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong></td>
+          <th role="rowheader" scope="row"><a href="{{ evidence_link(symbol=row.ticker, return_to=data.page, target='timeline' if nearby else 'evidence-intro') }}">{% if sort == 'rank' %}{{ row.rank }}. {% endif %}{{ row.ticker }} <span aria-hidden="true">↗</span></a>{% if row.issuer %}<small>{{ row.issuer }}</small>{% endif %}</th>
+          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong>
+            {% if sort != 'rank' %}<small>{{ 'Rang 13F' if fr else '13F rank' }} · {{ row.rank }}</small>{% endif %}
+          </td>
           <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', href=evidence_link(symbol=row.ticker, kind='contracts', return_to=data.page, target='timeline')) }}</td>
           <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases', href=evidence_link(symbol=row.ticker, kind='purchases', return_to=data.page, target='timeline')) }}</td>
         </tr>
