@@ -37,6 +37,32 @@ def _digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def _pack_books(data):
+    # Store labels once. Keep the public representation and ordering unchanged.
+    labels = {}
+    for book in ("buys", "holdings"):
+        for row in data[book][2]:
+            # SQL holdings is a GROUP_CONCAT string (including embedded commas).
+            # Tokenize for storage only; never infer a fund count from its parts.
+            parts = row["funds"].split(",") if book == "holdings" else row["funds"]
+            row["funds"] = [labels.setdefault(name, len(labels)) for name in parts]
+    data["book_labels"] = list(labels)
+
+
+def _unpack_books(data):
+    labels = data.pop("book_labels")
+    if not isinstance(labels, list) or not all(isinstance(s, str) for s in labels):
+        raise ValueError("Invalid book labels")
+    for book in ("buys", "holdings"):
+        for row in data[book][2]:
+            ids = row["funds"]
+            if (not isinstance(ids, list) or (book == "buys" and len(ids) != row["n_funds"])
+                    or not all(type(i) is int and 0 <= i < len(labels) for i in ids)):
+                raise ValueError("Invalid book references")
+            parts = [labels[i] for i in ids]
+            row["funds"] = ",".join(parts) if book == "holdings" else parts
+
+
 def read(directory, version):
     path = Path(directory) / FILE
     try:
@@ -67,8 +93,9 @@ def read(directory, version):
                 or latest not in (None, gate["current_quarter"])
                 or not isinstance(data["coverage"].get("per_fund"), list)):
             return None
+        _unpack_books(data)
         return data
-    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):
+    except (OSError, KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):
         return None
 
 
@@ -84,6 +111,7 @@ def publish(db_path, directory):
         return
     app = create_app(str(path))
     data = {"key": identity, **app.extensions["build_market_projection"](version)}
+    _pack_books(data)
     doc = {"data": data, "sha256": _digest(data)}
     if len(json.dumps(doc)) > MAX_BYTES or database_stamp(path) != version[1]:
         raise ValueError("Market snapshot changed or too large")

@@ -973,6 +973,7 @@ def main() -> None:
     ap.add_argument("--fund", help="show a fund's latest portfolio + diff")
     ap.add_argument("--sync", help="backfill one fund into the DB")
     ap.add_argument("--sync-all", action="store_true", help="backfill every tracked fund")
+    ap.add_argument("--sync-changed", action="store_true", help="daily incremental refresh from SEC indexes")
     ap.add_argument("--buys", metavar="YYYY-MM-DD", help="consensus buys at a quarter (DB only)")
     ap.add_argument("--consensus", metavar="YYYY-MM-DD", help="consensus holdings at a quarter (DB only)")
     ap.add_argument("--timeline", metavar="FUND", help="conviction timeline for a fund (with --cusip)")
@@ -1287,7 +1288,16 @@ def main() -> None:
         sys.exit(1)
     client = EdgarClient(user_agent=ua)
 
-    if args.verify:
+    if args.sync_changed:
+        if args.sync_all or args.sync or args.force or args.report_date:
+            ap.error("Daily discovery cannot be combined with manual sync or repair")
+        from smartmoney.differential import sync
+        from smartmoney.watch_store import refresh
+        total = sync(client, args.db, SUPERINVESTORS, resolver_factory=lambda: _build_resolver(args.enrich),
+                     max_quarters=2 if args.max_quarters is None else args.max_quarters)
+        print(f"Daily SEC discovery: {total} new filings")
+        refresh(args.db, os.environ.get("SMARTMONEY_CACHE_DIR") or os.path.dirname(os.path.abspath(args.db)))
+    elif args.verify:
         cmd_verify(client)
     elif args.fund:
         cmd_fund(client, args.fund, args.top, args.enrich)

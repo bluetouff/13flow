@@ -992,14 +992,17 @@ fi
 # Reading Confluence alone does not establish that the Watch panel follows the filing journal.
 panel="$tmpdir/watch-panel.json"
 journal="$tmpdir/watch-journal.json"
-if curl -fsS --max-time 8 --max-filesize 500000 "$SITE/api/watch/v1/panel" -o "$panel" \
+if curl -fsS --max-time 8 --max-filesize 500000 "$SITE/api/watch/v2/panel" -o "$panel" \
    && curl -fsS --max-time 8 --max-filesize 500000 "$SITE/api/events/filings?limit=1" -o "$journal"; then
   json_check "Watch panel and filing journal" "$panel" "
 import json, pathlib, re, sys
 journal = json.loads(pathlib.Path(sys.argv[1]).with_name('watch-journal.json').read_text())
 pages = data.get('pages')
 ok = (
-    data.get('schema') == '13flow/watch-panel/v1'
+    data.get('schema') == '13flow/watch-panel/v2'
+    and 0 < len(data.get('sources', [])) <= data['funds']
+    and all(isinstance(s, list) and len(s) == 5 and re.fullmatch('[0-9]{10}', s[0])
+            and re.fullmatch('[0-9]{10}-[0-9]{2}-[0-9]{6}', s[3]) for s in data['sources'])
     and journal.get('status') == 'ok'
     and re.fullmatch('[a-f0-9]{32}', data.get('stream', ''))
     and data['stream'] == journal.get('stream_id')

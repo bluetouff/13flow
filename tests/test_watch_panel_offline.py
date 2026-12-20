@@ -135,12 +135,70 @@ def test_sync_publishes_panel_at_the_new_journal_head(tmp_path, monkeypatch, sin
     assert page(api)["AAPL"]["trims"] == 1
 
 
+def test_v2_lossless_private_fields_and_corrupt_pages(tmp_path, monkeypatch):
+    import sqlite3
+    from smartmoney.watch_store import expand_row
+    from deploy.check_public_output import contains_private_details
+    path = tmp_path / "market.db"
+    seed(path)
+    http = client(tmp_path, monkeypatch)
+    refresh(path, tmp_path)
+    route = "/api/watch/v2/panel"
+    legacy = http.get("/api/watch/v1/panel").json
+    meta = http.get(route).json
+    assert "compact" not in legacy and "sources" not in legacy
+    assert meta["schema"] == "13flow/watch-panel/v2"
+    assert all(meta[k] == legacy[k] for k in legacy if k not in ("pages", "schema"))
+    assert len(meta["sources"]) == meta["funds"] == 1
+    digest, = meta["pages"]
+    new = http.get(route + "?page=" + digest)
+    assert hashlib.sha256(new.data).hexdigest() == digest
+    assert {k: expand_row(v, meta["sources"]) for k, v in new.json.items()} == page(http)
+    assert not contains_private_details(new.text + json.dumps(meta))
+    assert not any({"pDates", "panel", "expired"} & set(v) for v in new.json.values())
+    assert http.get(route + "?tickers=AAPL").status_code == 400
+    assert http.get(route + "?page=" + legacy["pages"][0]).status_code == 503
+    assert http.get(route + "?page=" + digest + "&page=" + digest).status_code == 400
+    with sqlite3.connect(tmp_path / "watch-v1.db") as db:
+        db.execute("UPDATE pages SET payload='{}' WHERE digest=?", (digest,))
+    assert http.get(route + "?page=" + digest).status_code == 503
+    refresh(path, tmp_path)
+    assert http.get(route + "?page=" + digest).data == new.data
+
+
+def test_v2_when_legacy_budget_exhausted_and_atomic_rollback(tmp_path, monkeypatch):
+    from smartmoney import watch_store
+    path = tmp_path / "market.db"
+    seed(path)
+    http = client(tmp_path, monkeypatch)
+    refresh(path, tmp_path)
+    v1, v2 = "/api/watch/v1/panel", "/api/watch/v2/panel"
+    legacy = page(http)
+    manifest = http.get(v2).json
+    key, = manifest["pages"]
+    packed = http.get(v2 + "?page=" + key).data
+    monkeypatch.setattr(watch_store, "PAGE_LIMIT", 1)
+    monkeypatch.setattr(watch_store, "PAGE_BYTES", len(packed))
+    refresh(path, tmp_path)
+    assert http.get(v1).status_code == 503
+    current = http.get(v2).json
+    assert current["pages"] == [key]
+    assert {k: watch_store.expand_row(row, current["sources"])
+            for k, row in json.loads(packed).items()} == legacy
+    monkeypatch.setattr(watch_store, "PAGE_BYTES", len(packed) - 1)
+    with pytest.raises(OverflowError, match="budget"):
+        refresh(path, tmp_path)
+    assert http.get(v2).json == current
+    assert http.get(v2 + "?page=" + key).data == packed
+
+
 def test_expired_and_demo(tmp_path, monkeypatch):
     path = tmp_path / "market.db"
     seed(path)
     api = client(tmp_path, monkeypatch)
     refresh(path, tmp_path, now=datetime.now(timezone.utc) - timedelta(hours=37))
     assert api.get("/api/watch/v1/panel").status_code == 503
+    assert api.get("/api/watch/v2/panel").status_code == 503
     refresh(path, tmp_path)
     monkeypatch.setenv("SMARTMONEY_DEMO", "1")
     assert create_app(str(path)).test_client().get("/api/watch/v1/panel").status_code == 503

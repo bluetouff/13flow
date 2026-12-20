@@ -1,4 +1,5 @@
 """Read-only, bounded Watch views. Never trigger a provider call on a GET."""
+import hashlib
 import re
 import sqlite3
 from contextlib import closing
@@ -12,7 +13,7 @@ from .confluence_cache import cache_health, current_inputs, read_cache
 from .crosssignal import QUADRANTS
 from .db import Store
 from .watch_metrics import INDEX_SYMBOL, SYMBOL
-from .watch_store import state
+from .watch_store import PAGE_BYTES, state
 
 
 def compact(data):
@@ -71,7 +72,7 @@ def compact(data):
             "kpis": totals, "signals": selected, "index": index}
 
 
-def _reading(directory, market_path, page, *, project=None):
+def _reading(directory, market_path, page, *, project=None, compact=False):
     path = directory / "watch-v1.db"
     if path.is_symlink() or not path.is_file():
         return None
@@ -92,19 +93,33 @@ def _reading(directory, market_path, page, *, project=None):
         if project is not None:
             # Keep derived views on the same verified snapshot as the public reader.
             return project(db, meta)
+        version = meta.pop("compact", None)
+        if compact:
+            if not version:
+                return None
+            meta.update(pages=version["pages"], sources=version["sources"])
+        if not meta["pages"]:
+            return None
         if page:
             if page not in meta["pages"]:
                 return None
             row = db.execute("SELECT payload FROM pages WHERE digest=?", (page,)).fetchone()
-            return row[0] if row else None
-        return {**meta, "funds": len(meta["funds"])}
+            if (not row or len(row[0]) > PAGE_BYTES
+                    or hashlib.sha256(row[0].encode()).hexdigest() != page):
+                return None
+            return row[0]
+        public = {key: meta[key] for key in ("stream", "head", "periods", "input_sha256", "active",
+                                            "observed", "cohort", "segments", "pages")}
+        if compact:
+            public["sources"] = meta["sources"]
+        return {**public, "funds": len(meta["funds"])}
 
 
 def blueprint(directory, market_path, demo):
-    bp = Blueprint("watch", __name__, url_prefix="/api/watch/v1")
+    bp = Blueprint("watch", __name__, url_prefix="/api/watch")
     directory = Path(directory)
 
-    @bp.get("/confluence")
+    @bp.get("/v1/confluence")
     def confluence():
         path = directory / "confluence-90.json"
         try:
@@ -120,20 +135,27 @@ def blueprint(directory, market_path, demo):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return jsonify(error="watch_confluence_unavailable"), 503
 
-    @bp.get("/panel")
-    def panel():
+    @bp.get("/v1/panel")
+    def legacy_panel():
+        return panel(1)
+
+    @bp.get("/v2/panel")
+    def compact_panel():
+        return panel(2)
+
+    def panel(version):
         page = request.args.get("page")
         if request.args and (set(request.args) != {"page"} or len(request.args.getlist("page")) != 1
                              or not re.fullmatch(r"[a-f0-9]{64}", page or "")):
             return jsonify(error="invalid_page"), 400
         try:
-            result = None if demo else _reading(directory, market_path, page)
+            result = None if demo else _reading(directory, market_path, page, compact=version == 2)
         except (OSError, sqlite3.Error, KeyError, ValueError, TypeError):
             result = None
         if not result:
             return jsonify(error="panel_unavailable"), 503
         if page:
             return Response(result, mimetype="application/json")
-        return jsonify(schema="13flow/watch-panel/v1", **result)
+        return jsonify(schema=f"13flow/watch-panel/v{version}", **result)
 
     return bp

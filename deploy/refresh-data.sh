@@ -31,9 +31,12 @@ ingest_lock="$(dirname "$DB")/edgar-ingest.lock"
 exec 9>>"$ingest_lock"
 flock --wait 3300 9
 
-# Pull every tracked superinvestor; --enrich resolves CUSIP -> ticker via OpenFIGI.
-# Use --max-quarters to bound history, or --sync "Fund Name" for a single fund.
-"$VENV/bin/python" run.py --db "$DB" --sync-all --enrich ${MAXQ:+--max-quarters $MAXQ} \
+# The cumulative index covers missed runs. Full scans remain explicit repairs.
+sync_mode=--sync-changed
+if [[ -n "$force_arg" || -n "$report_arg" || ! -s "$DB" ]]; then
+  sync_mode=--sync-all
+fi
+"$VENV/bin/python" run.py --db "$DB" "$sync_mode" --enrich ${MAXQ:+--max-quarters $MAXQ} \
   $force_arg $report_arg
 
 # Store.close already checkpoints before Watch publishes the read model.

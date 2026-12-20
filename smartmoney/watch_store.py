@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import filing_events
 from .db import Store
-from .quality import data_quality_report
+from .quality import watch_quality
 from .watch_metrics import ACCESSION, calculate, officers, portfolio, quarters
 
 SCHEMA = """
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS current (ticker TEXT PRIMARY KEY, payload TEXT NOT NU
 CREATE TABLE IF NOT EXISTS weight_pairs (
     id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL, payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS weight_chunks (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS observations (
     seq INTEGER PRIMARY KEY, ticker TEXT NOT NULL, observed TEXT NOT NULL,
     reasons TEXT NOT NULL, payload TEXT NOT NULL
@@ -63,8 +64,7 @@ def _panel(source, cache, prior, today):
     journal, dirty, reset = _journal(source.conn, prior, active)
     if journal["status"] != "ok":
         raise ValueError("Missing filing journal")
-    review = data_quality_report(source, active_ciks=active, limit=500, include_gate=True)
-    gate = review["quality_gate"]
+    gate, bad = watch_quality(source, active)
     periods = quarters(gate["current_quarter"])
     if periods[0] > today or not gate["trusted_ciks"]:
         raise ValueError("No current trusted panel")
@@ -73,11 +73,6 @@ def _panel(source, cache, prior, today):
     # re-resolution of an existing ticker. Do not retain obsolete positions.
     if not dirty and digest != prior.get("input_sha256"):
         reset = True
-    bad = {(x["fund"]["cik"], x["event_quarter"]) for x in review["warnings"]}
-    bad.update((x["fund"]["cik"], x["anomaly_quarter"]) for x in review["unit_scale_candidates"])
-    bad.update((x["fund"]["cik"], x["event_quarter"]) for x in review["portfolio_warnings"])
-    if max(review["summary"][k] for k in ("aum_jump_warnings", "unit_scale_candidates", "portfolio_warnings")) > 500:
-        raise ValueError("Truncated quality review")
     if reset:
         cache.execute("DELETE FROM portfolios")
     available = {acc: json.loads(raw) for acc, raw in cache.execute("SELECT accession,payload FROM portfolios")}
@@ -111,11 +106,12 @@ def _panel(source, cache, prior, today):
                 resolved.add(h["accession"])
     missing = [a for a, f in selected.items()
                if a not in available or a in resolved or (f["cik"], f["report_date"]) in dirty]
-    if missing:
-        holdings = {a: [] for a in missing}
-        params = ",".join("?" for _ in missing)
+    for offset in range(0, len(missing), 128):
+        batch = missing[offset:offset+128]
+        holdings = {a: [] for a in batch}
+        params = ",".join("?" for _ in batch)
         for h in source.conn.execute(f"""SELECT accession,cusip,ticker,shares,value_usd,weight
-            FROM share_portfolio_holdings WHERE accession IN ({params}) AND put_call=''""", missing):
+            FROM share_portfolio_holdings WHERE accession IN ({params}) AND put_call=''""", batch):
             holdings[h["accession"]].append(h)
         for acc, rows in holdings.items():
             available[acc] = portfolio(rows)
@@ -215,22 +211,61 @@ SYMBOL_LIMIT = 20_000
 HISTORY_LIMIT = 10
 
 
-def _publish(db, rows):
-    """Content-addressed public chunks, independent of user lists. One atomic manifest."""
+class _Pages:
+    def __init__(self, db):
+        self.db = db
+        self.digests = []
+        self.parts = []
+        self.size = 2
+
+    def flush(self):
+        if not self.parts:
+            return
+        if len(self.digests) >= PAGE_LIMIT:
+            raise OverflowError("Watch page budget exhausted")
+        payload = "{" + ",".join(self.parts) + "}"
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        self.db.execute("INSERT OR REPLACE INTO pages VALUES(?,?)", (digest, payload))
+        self.digests.append(digest)
+        self.parts.clear()
+        self.size = 2
+
+    def add(self, symbol, row):
+        part = encode(symbol) + ":" + encode(row)
+        if len(part) + 2 > PAGE_BYTES:
+            raise ValueError("Oversized observation")
+        if self.size + len(part) + bool(self.parts) > PAGE_BYTES:
+            self.flush()
+        self.size += len(part) + bool(self.parts)
+        self.parts.append(part)
+
+
+def _compact(public, directory):
+    managers = []
+    for m in public["managers"]:
+        ref = (m["cik"], m["name"], m["filed"], m["accession"], m["amended"])
+        managers.append([directory.setdefault(ref, len(directory)), m["move"], m["shares"],
+                         m["streak"], m["held"]])
+    return {**public, "managers": managers}
+
+
+def expand_row(row, sources):
+    managers = []
+    for index, move, shares, streak, held in row["managers"]:
+        if type(index) is not int or not 0 <= index < len(sources):
+            raise ValueError("Invalid manager reference")
+        cik, name, filed, accession, amended = sources[index]
+        managers.append(dict(cik=cik, name=name, filed=filed, accession=accession, amended=amended,
+                             move=move, shares=shares, streak=streak, held=held))
+    return {**row, "managers": managers}
+
+
+def _publish(db, rows, compact=None):
+    """Build both formats in one transaction. Never publish a partial V1."""
     if not 0 < len(rows) <= SYMBOL_LIMIT:
         raise ValueError("Watch symbol budget exhausted")
-    manifest = []
-    parts = []
-    size = 2
-
-    def flush():
-        if len(manifest) >= PAGE_LIMIT:
-            raise ValueError("Watch page budget exhausted")
-        payload = "{" + ",".join(parts) + "}"
-        digest = hashlib.sha256(payload.encode()).hexdigest()
-        db.execute("INSERT OR IGNORE INTO pages VALUES(?,?)", (digest, payload))
-        manifest.append(digest)
-        parts.clear()
+    legacy, packed = _Pages(db), _Pages(db)
+    directory = {}
 
     for symbol, row in sorted(rows.items()):
         history = []
@@ -252,20 +287,29 @@ def _publish(db, rows):
                 break
         public = {k: v for k, v in row.items() if k not in {"pDates", "panel", "expired"}}
         public["history"] = history
-        part = encode(symbol) + ":" + encode(public)
-        if len(part) + 2 > PAGE_BYTES:
-            raise ValueError("Oversized observation")
-        added = len(part) + bool(parts)
-        if size + added > PAGE_BYTES:
-            flush()
-            size = 2
-            added = len(part)
-        parts.append(part)
-        size += added
-    if parts:
-        flush()
+        if compact is not None:
+            packed.add(symbol, _compact(public, directory))
+        if legacy:
+            try:
+                legacy.add(symbol, public)
+            except OverflowError as exc:
+                if compact is None:
+                    raise ValueError(str(exc)) from exc
+                legacy = None
+    if legacy:
+        try:
+            legacy.flush()
+        except OverflowError as exc:
+            if compact is None:
+                raise ValueError(str(exc)) from exc
+            legacy = None
+    if compact is not None:
+        packed.flush()
+        compact.update(pages=packed.digests, sources=list(directory))
+    manifest = legacy.digests if legacy else []
+    keep = set(manifest + packed.digests)
     db.executemany("DELETE FROM pages WHERE digest=?",
-                   [(key,) for key, in db.execute("SELECT digest FROM pages") if key not in manifest])
+                   [(key,) for key, in db.execute("SELECT digest FROM pages") if key not in keep])
     return manifest
 
 
@@ -303,6 +347,7 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
                 logging.getLogger(__name__).warning("Watch reference unavailable, using unverified share counts")
         pairs = {}
         rows, segments = calculate(panel, meta["periods"], facts, weights=pairs)
+        del panel
         if not rows:
             raise ValueError("No comparable symbols")
         old_rows = dict(db.execute("SELECT ticker,payload FROM current"))
@@ -337,9 +382,22 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
                     db.execute("INSERT OR REPLACE INTO current VALUES (?,?)", (ticker, encode(new)))
             else:
                 db.execute("DELETE FROM current WHERE ticker=?", (ticker,))
-        meta.update(observed=observed, cohort=cohort, segments=segments, pages=_publish(db, rows))
+        meta["compact"] = {}
+        meta.update(observed=observed, cohort=cohort, segments=segments,
+                    pages=_publish(db, rows, meta["compact"]))
+        if len(encode({**meta, **meta["compact"], "compact": None})) > 490_000:
+            raise ValueError("Oversized Watch directory")
         # Bind the optional UI projection to this exact panel, outside the public manifest.
-        payload = encode(pairs)
+        db.execute("DELETE FROM weight_chunks")
+        # Bound each private read and bind every chunk to this manifest.
+        index = {}
+        for ticker, lines in pairs.items():
+            part = encode(lines)
+            if len(part) > PAGE_BYTES:
+                raise ValueError("Oversized exposure")
+            db.execute("INSERT INTO weight_chunks VALUES (?,?)", (ticker, part))
+            index[ticker] = hashlib.sha256(part.encode()).hexdigest()
+        payload = encode({"chunks": index})
         digest = hashlib.sha256((encode(meta) + payload).encode()).hexdigest()
         db.execute("INSERT OR REPLACE INTO weight_pairs VALUES (1,?,?)", (digest, payload))
         db.execute("INSERT OR REPLACE INTO meta VALUES (1,?)", (encode(meta),))

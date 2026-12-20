@@ -35,8 +35,8 @@ STAMPED_FILES = [Path("/etc/systemd/system/13flow.service.d/version.conf"),
                  Path("/etc/systemd/system/13flow-pro.service.d/version.conf"),
                  Path("/etc/13flow/13flow-mcp.env")]
 CACHES = [f"confluence-{w}.json" for w in (30, 90, 180)] + ["confluence-history.jsonl"]
-# Pin the tested 48-page reader, independently of unrelated Watch releases.
-WATCH_READER = "45af8887972c7722c1b81e9b91f28b23355a5a1352a95ad79ea7d01cf25a2c56"
+# Pin the tested compact reader before an expansion can exceed V1 capacity.
+WATCH_READER = "42b6c69fe2d3375c43f77569fb10b7f49eab759c8d1ab54aba1c98f79f43b178"
 # A release gets longer slices than the scheduled worker. Keep the combined
 # scan budget below the 24-hour lifetime of completed issuer checkpoints.
 SLICE_MINUTES = 90
@@ -558,7 +558,7 @@ def main(argv=None):
         if args.add_funds:
             reader = watch / "deploy/watch-panel.mjs"
             if hashlib.sha256(reader.read_bytes()).hexdigest() != WATCH_READER:
-                raise RuntimeError("Install the verified 48-page Watch reader before adding funds")
+                raise RuntimeError("Install the verified 48-page Watch V2 reader before adding funds")
         probe = Path(__file__).with_name("smoke-watch.mjs").read_bytes()
 
         def check_watch():

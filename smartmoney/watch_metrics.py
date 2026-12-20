@@ -70,10 +70,11 @@ def _suspect_split(previous, current):
     return (ratio >= 1.45 or ratio <= .69) and .8 <= scale <= 1.2
 
 
-def _summarize(panel, cusip, periods, splits, weights=None):
+def _summarize(panel, cusip, periods, splits, weights, involved, trend_funds):
     # Use the same managers at both ends. Never bridge a missing quarter.
     paths = {}
-    for cik, filings in panel.items():
+    for cik in involved:
+        filings = panel[cik]
         path = []
         for quarter in periods:
             if quarter not in filings:
@@ -127,7 +128,7 @@ def _summarize(panel, cusip, periods, splits, weights=None):
         return None
     return {**{k: counts[k] for k in ("entries", "exits", "adds", "trims", "holds")},
             "managers": managers, "concentration": _concentration([p[0] for p in paths.values() if p[0]]),
-            "trend": series, "trendFunds": sum(len(p) >= 4 for p in paths.values()),
+            "trend": series, "trendFunds": trend_funds,
             "streakCoverage": [None if any(stops[:n]) else sum(len(p) > n and bool(p[0]) for p in paths.values())
                                for n in (2, 3, 4)]}
 
@@ -136,9 +137,17 @@ def calculate(panel, periods, reference=None, *, weights=None):
     """Match one security to one symbol. Unresolved old symbols never create entries."""
     symbols, identifiers = defaultdict(set), defaultdict(set)
     invalid = set()
-    for filings in panel.values():
+    # Include historical holders and exits. A missing quarter still breaks the path.
+    # The trend denominator counts all continuous filers, not just holders.
+    trend_funds = sum(all(q in fs for q in periods[:4]) for fs in panel.values())
+    involved = defaultdict(list)
+    for cik, filings in panel.items():
+        seen = set()
         for filing in filings.values():
             for cusip, position in filing["positions"].items():
+                if cusip not in seen:
+                    involved[cusip].append(cik)
+                    seen.add(cusip)
                 symbol = position[0]
                 if position[1] is None:
                     invalid.add(cusip)
@@ -155,7 +164,7 @@ def calculate(panel, periods, reference=None, *, weights=None):
             continue
         ref = (reference or {}).get(ticker, {})
         detail = {} if weights is not None else None
-        row = _summarize(panel, cusip, periods, ref.get("splits"), detail)
+        row = _summarize(panel, cusip, periods, ref.get("splits"), detail, involved[cusip], trend_funds)
         if not row:
             continue
         row["splitsChecked"] = "splits" in ref

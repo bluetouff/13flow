@@ -260,11 +260,15 @@ class _StoreConfluence:
             holdings_by_ticker = {}
             if eligible:
                 rows = s.conn.execute(
-                    f"""SELECT fn.label, UPPER(h.ticker) AS ticker, h.value_usd, h.weight
-                        FROM latest_filings lf
-                        JOIN share_portfolio_holdings h ON h.accession=lf.accession AND h.put_call=''
-                        JOIN funds fn ON fn.cik=lf.cik
-                        WHERE lf.report_date=? AND lf.cik IN ({_placeholders(ciks)})""",
+                    f"""WITH selected AS MATERIALIZED (
+                            SELECT lf.accession, fn.label FROM latest_filings lf
+                            JOIN funds fn ON fn.cik=lf.cik
+                            WHERE lf.report_date=? AND lf.cik IN ({_placeholders(ciks)})
+                        )
+                        SELECT s.label, UPPER(h.ticker) AS ticker, h.value_usd, h.weight
+                        FROM share_portfolio_holdings h CROSS JOIN selected s
+                        WHERE s.accession=h.accession AND h.put_call=''
+                          AND h.accession IN (SELECT accession FROM selected)""",
                     (rd, *ciks),
                 )
                 eligible_tickers = {m.ticker.upper() for m in eligible}
@@ -938,6 +942,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "summary": "Public 13F panel manifest and versioned pages",
                     "parameters": [{"name": "page", "in": "query", "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "Manifest or immutable page"},
+                                  "503": {"description": "Missing or obsolete projection"}}}},
+                "/api/watch/v2/panel": {"get": {
+                    "summary": "Compact 13F panel with shared filing sources and versioned pages",
+                    "parameters": [{"name": "page", "in": "query", "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Manifest or compact page"},
                                   "503": {"description": "Missing or obsolete projection"}}}},
                 "/api/events/filings": {"get": {
                     "summary": "Observed 13F revisions with immutable before/after evidence",

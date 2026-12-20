@@ -8,7 +8,7 @@ import sqlite3
 from statistics import median
 
 from .watch_metrics import ACCESSION, _change
-from .watch_store import encode
+from .watch_store import PAGE_BYTES, encode
 
 
 def read_pairs(db, meta, rows):
@@ -18,6 +18,16 @@ def read_pairs(db, meta, rows):
         if not record or hashlib.sha256((encode(meta) + record[1]).encode()).hexdigest() != record[0]:
             return {}
         pairs = json.loads(record[1])
+        if "chunks" in pairs:
+            index = pairs["chunks"]
+            if index.keys() != rows.keys():
+                return {}
+            pairs = {}
+            for ticker, chunk in db.execute(
+                    "SELECT ticker,payload FROM weight_chunks WHERE length(payload)<=?", (PAGE_BYTES,)):
+                if hashlib.sha256(chunk.encode()).hexdigest() != index[ticker]:
+                    return {}
+                pairs[ticker] = json.loads(chunk)
         if pairs.keys() != rows.keys():
             return {}
         for ticker, (moves, _) in rows.items():

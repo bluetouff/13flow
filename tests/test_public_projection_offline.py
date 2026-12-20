@@ -20,6 +20,20 @@ ROUTES = ("/api/consensus/cockpit", "/api/consensus/buys?min_funds=1",
           "/api/product-status", "/api/funds")
 
 
+def test_compact_books_preserve_commas_and_reject_invalid_references():
+    buys = {"funds": ["Example, Ltd.", "Other"], "n_funds": 2}
+    holdings = {"funds": "Example, Ltd.,Other", "n_funds": 2}
+    books = {"buys": [None, None, [buys]], "holdings": [None, None, [holdings]]}
+    original = json.dumps(books)
+    public_projection._pack_books(books)
+    public_projection._unpack_books(books)
+    assert json.dumps(books) == original
+    public_projection._pack_books(books)
+    buys["funds"][0] = -1
+    with pytest.raises(ValueError, match="references"):
+        public_projection._unpack_books(books)
+
+
 def test_quality_never_combines_a_cached_report_with_newer_checks(tmp_path, monkeypatch):
     from smartmoney import confluence_cache
 

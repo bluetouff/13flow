@@ -67,7 +67,7 @@ def verify_stock_cpu(client):
 
 def verify(client, sha, baseline=None):
     from smartmoney.watch_metrics import INDEX_SYMBOL
-    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT, SYMBOL_LIMIT
+    from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT, SYMBOL_LIMIT, expand_row
 
     def get(path):
         response = client.get(path)
@@ -95,7 +95,7 @@ def verify(client, sha, baseline=None):
                     or compact["kpis"] != result["kpis"]):
                 raise RuntimeError("Watch and Confluence disagree")
     journal = get("/api/events/filings?limit=1")
-    panel = get("/api/watch/v1/panel")
+    panel = get("/api/watch/v2/panel")
     if (journal["status"] != "ok" or journal["producer_revision"] != sha
             or journal["stream_id"] != panel["stream"] or journal["head"] != panel["head"]
             or not 0 < len(panel["pages"]) <= PAGE_LIMIT
@@ -111,7 +111,7 @@ def verify(client, sha, baseline=None):
     symbols = set()
     breadth = [0, 0, 0]
     for digest in panel["pages"]:
-        response = client.get("/api/watch/v1/panel", query_string={"page": digest})
+        response = client.get("/api/watch/v2/panel", query_string={"page": digest})
         if (response.status_code != 200 or not response.is_json or len(response.data) > PAGE_BYTES
                 or hashlib.sha256(response.data).hexdigest() != digest):
             raise RuntimeError("Invalid Watch page")
@@ -120,6 +120,11 @@ def verify(client, sha, baseline=None):
                 or not all(INDEX_SYMBOL.fullmatch(ticker) for ticker in rows)):
             raise RuntimeError("Invalid Watch symbols")
         for row in rows.values():
+            managers = expand_row(row, panel["sources"])["managers"]
+            if (not managers or len({m["cik"] for m in managers}) != len(managers)
+                    or any(sum(m["move"] == k for m in managers) != row[k]
+                           for k in ("entries", "adds", "trims", "exits", "holds"))):
+                raise RuntimeError("Invalid Watch manager details")
             counts = [row[key] for key in ("entries", "adds", "trims", "exits")]
             if not all(type(n) is int and 0 <= n <= panel["funds"] for n in counts):
                 raise RuntimeError("Invalid Watch counts")

@@ -190,20 +190,28 @@ class Store:
         """Publish one manager's revisions atomically, checking peers once per quarter."""
         if not pairs:
             return
-        cik = pairs[0][1].cik.zfill(10)
-        if any(f.cik.zfill(10) != cik or p.cik.zfill(10) != cik for p, f in pairs):
-            raise ValueError("Mixed reporting managers")
-        periods = sorted({f.report_date for _, f in pairs})
+        self.save_batch([(pairs, manager)])
+
+    def save_batch(self, groups):
+        """One commit per bounded batch, one peer check per affected period."""
+        affected = set()
+        for pairs, manager in groups:
+            cik = pairs[0][1].cik.zfill(10)
+            if any(f.cik.zfill(10) != cik or p.cik.zfill(10) != cik for p, f in pairs):
+                raise ValueError("Mixed reporting managers")
+            affected.update((cik, f.report_date) for _, f in pairs)
         with self.conn:
-            self._write_fund(cik, pairs[0][0].fund_label, manager)
-            for period in periods:
+            for pairs, manager in groups:
+                self._write_fund(pairs[0][1].cik.zfill(10), pairs[0][0].fund_label, manager)
+            for cik, period in sorted(affected):
                 filing_events.capture(self.conn, cik, period, baseline=True)
-            for pf, filing in pairs:
-                self._write_filing(pf, filing)
-            for period in periods:
+            for pairs, _ in groups:
+                for pf, filing in pairs:
+                    self._write_filing(pf, filing)
+            for cik, period in sorted(affected):
                 amendments.rebuild_quarter(self.conn, cik, period)
-            filing_checks.refresh_units(self, periods)
-            for period in periods:
+            filing_checks.refresh_units(self, {period for _, period in affected})
+            for cik, period in sorted(affected):
                 filing_events.capture(self.conn, cik, period)
 
     def _write_filing(self, pf: Portfolio, filing: Filing) -> None:

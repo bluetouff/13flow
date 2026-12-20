@@ -16,7 +16,7 @@ from .exposure_prices import reference as price_reference
 from .trump_profiles import PROFILES
 from .watch_api import _reading
 from .watch_metrics import ACCESSION, INDEX_SYMBOL, quarters
-from .watch_store import PAGE_BYTES, PAGE_LIMIT, encode
+from .watch_store import PAGE_BYTES, PAGE_LIMIT, encode, expand_row
 
 MOVES = ("entries", "adds", "trims", "exits", "holds")
 PAGE_SIZE = 12
@@ -26,20 +26,24 @@ def _snapshot(db, meta):
     periods = meta["periods"]
     funds = set(meta["funds"])
     selected = funds.intersection(PROFILES)
+    compact = meta.get("compact") if not meta["pages"] else None
+    pages = compact["pages"] if compact else meta["pages"]
     if (sorted(funds) != meta["funds"] or periods != quarters(periods[0])
             or hashlib.sha256(encode(meta["funds"]).encode()).hexdigest()[:16] != meta["cohort"]
             or not all(re.fullmatch(r"[0-9]{10}", cik) for cik in funds)
-            or not 1 <= len(meta["pages"]) <= PAGE_LIMIT):
+            or not 1 <= len(pages) <= PAGE_LIMIT):
         raise ValueError("Invalid panel")
 
     rows = {}
     names = {}
-    for digest in meta["pages"]:
+    for digest in pages:
         page = db.execute("SELECT payload FROM pages WHERE digest=?", (digest,)).fetchone()
         if (not page or len(page[0]) > PAGE_BYTES
                 or hashlib.sha256(page[0].encode()).hexdigest() != digest):
             raise ValueError("Invalid panel page")
         for ticker, data in json.loads(page[0]).items():
+            if compact:
+                data = expand_row(data, compact["sources"])
             if (ticker in rows or not INDEX_SYMBOL.fullmatch(ticker) or data["quarter"] != periods[0]
                     or type(data["splitsChecked"]) is not bool):
                 raise ValueError("Inconsistent panel security")

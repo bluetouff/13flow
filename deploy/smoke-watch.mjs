@@ -17,7 +17,7 @@ let index, requests = 0, pages = 0;
 async function fetchImpl(target, options) {
   const url = new URL(target);
   assert.equal(url.origin, "https://13flow.eu");
-  assert.match(url.pathname, /^\/api\/watch\/v1\/(panel|confluence)$/);
+  assert.match(url.pathname, /^\/api\/watch\/(?:v1\/confluence|v[12]\/panel)$/);
   const digest = url.searchParams.get("page");
   assert.equal(url.search, digest ? "?page=" + digest : "");
   if (digest) assert.match(digest, /^[a-f0-9]{64}$/);

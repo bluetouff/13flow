@@ -464,11 +464,11 @@ def test_staged_candidate_uses_the_real_read_only_api(release, tmp_path, monkeyp
         payload = confluence_payload(sample_signals(days), days)
         cache = tmp_path / f"confluence-{days}.json"
         cache.write_text(json.dumps(dated_cache(db, payload, days)))
-    with pytest.raises(RuntimeError, match="watch/v1/panel"):
+    with pytest.raises(RuntimeError, match="watch/v2/panel"):
         module.verify(api, SHA)
     refresh(db, tmp_path)
     module.verify(api, SHA)
-    panel = api.get("/api/watch/v1/panel").get_json()
+    panel = api.get("/api/watch/v2/panel").get_json()
     gate = api.get("/api/data-quality").get_json()["quality_gate"]
     baseline = {"stream": panel["stream"], "head": panel["head"], "gate": gate}
     module.verify(api, SHA, baseline)

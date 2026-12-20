@@ -439,6 +439,16 @@ class _QualityReview:
         _annotate_temporal_scope(self.current_quarter, self.warnings, self.candidates)
 
 
+def watch_quality(store, active_ciks):
+    """Check every affected quarter, independently of public result limits."""
+    review = _QualityReview(store, active_ciks, 100.0)
+    gate = _quality_gate(review, policy_threshold=100.0)
+    bad = {(x["fund"]["cik"], x["event_quarter"]) for x in review.warnings}
+    bad.update((x["fund"]["cik"], x["anomaly_quarter"]) for x in review.candidates)
+    bad.update((x["fund"]["cik"], x["event_quarter"]) for x in review.issues)
+    return gate, bad
+
+
 def data_quality_report(
     store,
     aum_jump_threshold: float = 100.0,
