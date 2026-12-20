@@ -1,4 +1,4 @@
-"""Conservative Exhibit 21 fallback for public companies without a verified UEI."""
+"""Dated subsidiary disclosures from annual SEC reports and independent UEI checks."""
 from __future__ import annotations
 
 import re
@@ -25,10 +25,16 @@ class _Tables(HTMLParser):
         self.rows = []
         self.row = self.cell = None
         self.hidden = False
+        self.table = 0
+        self.starts = []
+        self.blocks = []
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self.hidden = True
+        elif tag == "table":
+            self.table += 1
+            self.starts.append(len(self.rows))
         elif tag == "tr":
             self.row = []
         elif tag in ("td", "th") and self.row is not None:
@@ -39,10 +45,16 @@ class _Tables(HTMLParser):
     def handle_data(self, data):
         if self.cell is not None and not self.hidden:
             self.cell.append(data)
+        elif not self.table and not self.hidden and len(self.blocks) < 5000:
+            value = " ".join(data.split())
+            if LEGAL.fullmatch(value):
+                self.blocks.append(value)
 
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
             self.hidden = False
+        elif tag == "table":
+            self.table = max(0, self.table - 1)
         elif tag in ("td", "th") and self.cell is not None and self.row is not None:
             value = " ".join("".join(self.cell).replace("\u200b", "").split())
             if value:
@@ -61,33 +73,71 @@ def _rows(raw):
     return parser.rows
 
 
-def _names(raw):
+def _names(raw, *, embedded=False):
+    parser = _Tables()
+    parser.feed(raw.decode("utf-8-sig"))
+    parser.close()
+    rows = parser.rows
+    if embedded:
+        # A 20-F may incorporate its list by reference. Never read arbitrary
+        # company names, counterparties or issuer mentions from the report.
+        selected = []
+        bounds = sorted(set(parser.starts + [len(rows)]))
+        for start, end in zip(bounds, bounds[1:]):
+            if (end - start > 2 and rows[start] == ["Name", "Country/Region", "Ownership Interest"]
+                    and rows[start+1] == ["(%)"]):
+                selected.extend(row for row in rows[start+2:end] if len(row) == 3 and row[-1] == "100")
+        rows = selected
+    elif not rows:
+        # Some exhibits use standalone paragraphs instead of a table.
+        rows = [[name, ""] for name in parser.blocks]
     names = {}
-    for row in _rows(raw):
-        if len(row) < 2 or not LEGAL.fullmatch(row[0]):
+    for row in rows:
+        if len(row) >= 3 and re.fullmatch(r"[0-9]{1,4}[.]", row[0]):
+            row = row[1:]
+        if len(row) < 2:
             continue
-        key = federal._legal_name(row[0])
-        if len(key) >= 2 and key[-1] in {"INC", "CORP", "LLC", "LP", "LTD", "PLC", "CO"}:
-            names[key] = row[0]
+        name = row[0].rstrip("*").strip()
+        # Ownership is sometimes split across cells or given as a number
+        # under a percentage heading. Do not retain partial or unclear stakes.
+        values = row[1:]
+        if len(values) >= 2 and values[-1] == "%":
+            name = re.split(r", [^,]+, US(?:A)?(?: [(].*[)])?$", name)[0]
+            values = [*values[:-2], values[-2] + "%"]
+        if any(("%" in v or re.fullmatch(r"[0-9.]+", v)) and not re.fullmatch(r"100(?:[.]0+)?[ ]*%?", v)
+               for v in values):
+            continue
+        if not LEGAL.fullmatch(name) or name.upper().startswith("SUBSIDIARIES OF "):
+            continue
+        key = federal._legal_name(name)
+        if len(key) >= 2 and key[-1] in {"INC", "CORP", "LLC", "LP", "LTD", "PLC", "CO", "BANK"}:
+            names[key] = name
     return names
 
 
-def _filing(number, accession, fetch, work):
+def _filing(number, accession, fetch, work, form):
     if not ACCESSION.fullmatch(accession):
         raise ValueError("Invalid 10-K accession")
     base = f"{int(number)}/{accession.replace('-', '')}/"
-    path = Path(work) / f"ex21-{number}-{accession}.json"
+    path = Path(work) / f"subs-v4-{number}-{accession}.json"
     try:
         stored = read_cache(path)
     except FileNotFoundError:
         index = fetch(ARCHIVE + base + accession + "-index.htm", limit=2_000_000)
-        files = {row[-3] for row in _rows(index)
-                 if len(row) >= 4 and re.fullmatch(r"EX-21(?:\.\d+)?", row[-2], re.I)
-                 and FILE.fullmatch(row[-3]) and ".." not in row[-3]}
+        foreign = form.startswith("20-F")
+        rows = [(r[-3].removesuffix(" iXBRL"), r[-2]) for r in _rows(index) if len(r) >= 4]
+        pattern = r"EX-8(?:\.\d+)?" if foreign else r"EX-21(?:\.\d+)?"
+        files = {filename for filename, kind in rows if re.fullmatch(pattern, kind, re.I)}
+        embedded = foreign and not files
+        if embedded:
+            files = {filename for filename, kind in rows if kind == form}
         if len(files) != 1:
             return None
         filename, = files
-        names = _names(fetch(ARCHIVE + base + filename, limit=4_000_000))
+        if not FILE.fullmatch(filename) or ".." in filename:
+            return None
+        names = _names(fetch(ARCHIVE + base + filename, limit=16_000_000 if embedded else 4_000_000),
+                       embedded=embedded)
         stored = {"file": filename, "names": list(names.values())}
         atomic_json(path, stored)
     if (not FILE.fullmatch(stored["file"]) or ".." in stored["file"] or not isinstance(stored["names"], list)
@@ -101,20 +151,26 @@ def _reports(sec, fetch, work, today):
     recent = sec.get("filings", {}).get("recent", {})
     reports = {}
     for i, form in enumerate(recent.get("form", [])):
-        if form not in ("10-K", "10-K/A"):
+        if form not in ("10-K", "10-K/A", "20-F", "20-F/A"):
             continue
         report = day(recent["reportDate"][i])
         filed = day(recent["filingDate"][i])
         if report <= filed <= today:
-            reports[report] = max(reports.get(report, ("", "")), (filed, recent["accessionNumber"][i]))
+            reports.setdefault(report, []).append((filed, recent["accessionNumber"][i], form))
     for report in sorted(reports, reverse=True)[:2]:
         if (date.fromisoformat(today) - date.fromisoformat(report)).days > 850:
             break
-        filed, accession = reports[report]
-        document = _filing(number, accession, fetch, work)
+        # An amendment may only update compensation and omit the original list.
+        for filed, accession, form in sorted(reports[report], reverse=True)[:3]:
+            document = _filing(number, accession, fetch, work, form)
+            if document:
+                break
         if not document:
             break
-        yield {"period": report, "filed": filed, "path": document[0]}, document[1]
+        info = {"period": report, "filed": filed, "path": document[0]}
+        if form.startswith("20-F"):
+            info["form"] = "20-F"
+        yield info, document[1]
 
 
 def _match(sec, names, get, today):
@@ -123,7 +179,9 @@ def _match(sec, names, get, today):
     first = sec["name"].split()[0].upper()
     ordered = sorted(names, key=lambda key: (not names[key].upper().startswith(first), names[key]))
     terms = []
-    for key in ordered[:60]:
+    if len(ordered) > 400:
+        raise ValueError("Subsidiary list requires review")
+    for key in ordered:
         terms.append(names[key])
         # Federal registrations often abbreviate or omit punctuation in legal suffixes.
         normalized = " ".join(key)
@@ -138,12 +196,44 @@ def _match(sec, names, get, today):
         if (reply["spending_level"] != "awards" or reply["page_metadata"]["page"] != 1
                 or not isinstance(reply["results"], list) or len(reply["results"]) > 100):
             raise ValueError("Invalid subsidiary search")
+        if reply["page_metadata"].get("hasNext") is not False:
+            raise ValueError("Incomplete subsidiary search")
         for hit in reply["results"]:
             name = federal._legal_name(hit["Recipient Name"])
             uei, profile = hit["Recipient UEI"], hit["recipient_id"]
             if name in names and UEI.fullmatch(uei or "") and federal.PROFILE.fullmatch(profile or ""):
                 if possible.setdefault(uei, (name, profile)) != (name, profile):
                     raise ValueError("Conflicting subsidiary identity")
+    return _confirmed(sec, names, get, possible)
+
+
+def _registered(sec, names, previous, get):
+    """A registration without awards needs two disclosures and the issuer's US address."""
+    office = federal.business_address(sec)
+    if not office:
+        return None
+    parent = federal._legal_name(sec["name"])
+    # Keep directory lookups bounded, even for large groups. A partial set of
+    # verified UEIs only describes the recipients shown on the detail page.
+    candidates = sorted(key for key in names.keys() & previous.keys() if key[:1] == parent[:1])
+    possible = {}
+    for key in candidates[:4]:
+        reply = get("recipient/", {"keyword": " ".join(key), "award_type": "all", "page": 1,
+                                   "limit": 100, "sort": "name", "order": "asc"})
+        if (reply["page_metadata"]["hasNext"] is not False or not isinstance(reply["results"], list)
+                or len(reply["results"]) > 100):
+            raise ValueError("Incomplete subsidiary directory")
+        for item in reply["results"]:
+            uei, profile = item["uei"], item["id"]
+            if (federal._legal_name(item["name"] or "") != key or not UEI.fullmatch(uei or "")
+                    or not federal.PROFILE.fullmatch(profile or "") or not profile.endswith("-C")):
+                continue
+            if possible.setdefault(uei, (key, profile)) != (key, profile):
+                raise ValueError("Competing subsidiary registrations")
+    return _confirmed(sec, names, get, possible, office=office)
+
+
+def _confirmed(sec, names, get, possible, *, office=None):
     if len(possible) > 12:
         raise ValueError("Subsidiary scope requires review")
     parent = federal._legal_name(sec["name"])
@@ -156,31 +246,47 @@ def _match(sec, names, get, today):
                 or federal._legal_name(doc.get("parent_name") or "") != parent):
             continue
         # A past, self-reported or competing parent alone cannot authorize an assignment.
-        parents = {(r.get("parent_uei"), federal._legal_name(r.get("parent_name") or "")) for r in doc["parents"]}
-        if parents != {(doc["parent_uei"], parent)}:
+        if not federal.sole_parent(doc, doc["parent_uei"], parent):
+            continue
+        if office and not federal.same_office(office, doc):
             continue
         parent_ueis.add(doc["parent_uei"])
         accepted.append(Recipient(names[name], uei, profile))
-    if len(parent_ueis) != 1:
+    if len(parent_ueis) > 1:
+        raise ValueError("Ambiguous parent identity")
+    if not parent_ueis:
         return None
     return accepted, parent_ueis.pop()
 
 
-def discover(sec, fetch, work, today, get, load_page):
+def discover(sec, fetch, work, today, get, load_page, *, reviewed=None):
     reports = list(_reports(sec, fetch, work, today))
     if not reports or (date.fromisoformat(today) - date.fromisoformat(reports[0][0]["period"])).days > 480:
         return None
     latest, names = reports[0]
-    match = _match(sec, names, get, today)
-    if not match:
-        return None
-    entities, parent = match
+    names.pop(federal._legal_name(sec["name"]), None)
+    registered = reviewed is not None
+    if reviewed:
+        # The registry is a starting point only. Revalidate *every* entity.
+        federal.roots(sec, get)
+        entities = reviewed.recipients
+        if any(federal._legal_name(r.name) not in names for r in entities):
+            return None
+        parent, = {r.parent_uei for r in entities}
+    else:
+        match = _match(sec, names, get, today)
+        if not match and len(reports) == 2:
+            match = _registered(sec, names, reports[1][1], get)
+            registered = bool(match)
+        if not match:
+            return None
+        entities, parent = match
     group = Group(sec["name"], latest["path"], tuple(entities))
     events, excluded = federal.awards(group.roots, today, get, load_page=load_page, group=group, direct=True)
     since = {r.uei: min(doc["period"] for doc, values in reports if federal._legal_name(r.name) in values)
              for r in entities}
     eligible = [e for e in events if e["date"] >= since[e["uei"]]]
-    if not eligible:
+    if not eligible and (events or excluded or not registered):
         return None
     evidence = {"reports": [r for r, _ in reports], "parent": parent,
                 "entities": [{"name": r.name, "uei": r.uei, "profile": r.profile, "since": since[r.uei]}
@@ -196,7 +302,8 @@ def validate(source, number):
         raise ValueError("Invalid Exhibit 21 provenance")
     periods = set()
     for r in evidence["reports"]:
-        if (set(r) != {"period", "filed", "path"} or not day(r["period"]) <= day(r["filed"]) <= source["through"]
+        if (set(r) != ({"period", "filed", "path", "form"} if r.get("form") == "20-F" else {"period", "filed", "path"})
+                or not day(r["period"]) <= day(r["filed"]) <= source["through"]
                 or not re.fullmatch(str(int(number)) + r"/[0-9]{18}/[^/]+", r["path"])
                 or not FILE.fullmatch(r["path"].split("/")[-1]) or ".." in r["path"]):
             raise ValueError("Invalid Exhibit 21 source")

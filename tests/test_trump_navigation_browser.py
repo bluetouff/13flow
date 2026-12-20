@@ -89,6 +89,17 @@ def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, mo
         visible(".nearby-case h3")
         assert page.locator(".nearby-case").count() == 1
         assert page.locator(".nearby-days > div").count() == 15
+        page.locator(".nearby-coverage summary").click()
+        assert page.locator(".nearby-coverage meter").get_attribute("max") == "2"
+        assert page.locator(".nearby-coverage meter").get_attribute("value") == "1"
+        assert "MSFT" in page.locator(".nearby-pending a").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        click(".nearby-pending a")
+        visible("#timeline")
+        assert "MSFT" in page.locator("#timeline h3").inner_text()
+        assert page.locator('.evidence-timeline li[data-kind="purchases"]').count() == 2
+        click("#timeline a")
+        visible("#evidence-results")
         assert page.locator(".nearby-list, .nearby-list *, .nearby-intro *").evaluate_all(
             "els => els.every(e => e.matches('.sr') || !e.clientWidth || e.scrollWidth <= e.clientWidth + 1)")
         click("#divergences > .evidence-pager a")

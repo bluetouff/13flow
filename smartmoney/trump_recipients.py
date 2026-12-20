@@ -25,6 +25,8 @@ class Group:
     subsidiaries: tuple[str, ...] = ()
     additional_source: str = ""
     ledger: bool = False
+    # For reviewed banks require a fresh subsidiary list, as well as a unique parent.
+    verify_subsidiaries: bool = False
 
     @property
     def roots(self):
@@ -41,10 +43,18 @@ GROUPS = {
     "0000010456": Group("Baxter International Inc", "10456/000162828026007733/bax-20251231xexx21.htm", (
         Recipient("Baxter Healthcare Corporation", "RSKLEFCZ6127", "d210a162-3405-47ee-3252-a38b8c00f8a6-P"),
     )),
+    "0000036029": Group("First Financial Bankshares Inc", "36029/000119312526071549/ffin-ex21_1.htm", (
+        # Abilene, 400 Pine St. The similarly named national association is out of scope.
+        Recipient("First Financial Bank", "JRMWYA9NK136", "a47f953d-17fa-fcd3-9796-550ff902ee1f-C", "W1XZRMXMGWZ8"),
+    ), verify_subsidiaries=True),
     "0000040545": Group("General Electric Company", "40545/000004054526000008/ex21subsidiariesofregistra.htm", (
         Recipient("General Electric Company", "J1T1FEN3PWX6", "61dfb4da-ba2f-398f-13e9-5792607bf051-P"),
     ), ("GE Aviation Systems LLC", "GE Aviation Systems Limited", "GE Engine Services Distribution, L.L.C.",
         "Unison Industries LLC")),
+    "0000051434": Group("International Paper Company", "51434/000005143426000055/ip-20251231.htm", (
+        # Memphis headquarters. Never infer ownership of former businesses like xpedx.
+        Recipient("International Paper Company", "J2DGZZ22C4C6", "01e07f09-6525-3522-f45c-aed134c2f473-P", "J2DGZZ22C4C6"),
+    )),
     "0000056047": Group("Kirby Corporation", "56047/000119312526054016/kex-20251231.htm", (
         Recipient("Kirby Corp", "CDG4SCAMNLB5", "62c1e57f-9ebe-b2ad-d6ab-2c41e9ed17ce-P"),
     ), ("Engine Systems Inc", "Marine Systems Inc", "Kirby Inland Marine LP")),
@@ -67,6 +77,17 @@ GROUPS = {
         Recipient("Cintas Corporation No. 2", "UMCTNNH2SVN1", "9b34eea6-8c57-3e9a-5651-ed6eb5394f22-P"),
         Recipient("Cintas Corporation No. 2", "JMPMZREZ6C65", "f424bc0d-e53d-7652-412d-bff14a5838a2-P"),
     )),
+    "0000769397": Group("Autodesk Inc", "769397/000076939726000015/adsk-20260131.htm", (
+        Recipient("Autodesk Inc.", "E5ARM36KBMX7", "c10aa0d6-b931-c62c-b303-f638b66bed59-P", "E5ARM36KBMX7"),
+    )),
+    "0000793074": Group("Werner Enterprises Inc", "793074/000079307426000071/wern-20251231.htm", (
+        # 14507 Frontier Road, Omaha. No automatic transfer from the other Werner profile.
+        Recipient("Werner Enterprises Inc", "S4QNG3H3M3J8", "3a75cf37-096e-aee8-c863-214e764037d0-P", "S4QNG3H3M3J8"),
+    )),
+    "0000798941": Group("First Citizens BancShares Inc", "798941/000079894126000015/fcnca_exx21xsubsidiariesx1.htm", (
+        Recipient("First-Citizens Bank & Trust Company", "HNS7DM2ALHB1", "529b066a-e610-93df-3a63-d7b725f6bd5a-C", "M8U6CZNAVQ23"),
+        Recipient("First-Citizens Bank & Trust Company", "LFHPJJ8DQLA5", "114cb6e7-3c68-53e4-57b3-e14790403eb9-C", "M8U6CZNAVQ23"),
+    ), verify_subsidiaries=True),
     "0000811156": Group("CMS Energy Corp", "201533/000081115626000004/cms10k20251231_ex21-1.htm", (
         Recipient("Consumers Energy Company", "MJLAKT69Z3J5", "9c21cd70-cf38-871a-18a8-dc2166810690-P"),
     )),

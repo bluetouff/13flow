@@ -13,6 +13,7 @@ from pathlib import Path
 from .confluence_cache import read_cache, snapshot_stamp
 from .trump import PAGE_SIZE
 from .trump_anomaly import sequence
+from .trump_identity import REVIEWED
 from .watch_metrics import ACCESSION, INDEX_SYMBOL
 
 FILE = "trump-evidence-v1.json"
@@ -107,7 +108,9 @@ def validate(snapshot, input_digest, periods, today):
     award_issuers = {}
     for ticker, issuer in body["issuers"].items():
         if (not INDEX_SYMBOL.fullmatch(ticker) or not isinstance(issuer, dict)
-                or set(issuer) != {"cik", "name", *SOURCES}):
+                or set(issuer) - {"contract_review"} != {"cik", "name", *SOURCES}
+                or ("contract_review" in issuer and (issuer["contracts"] is not None
+                    or issuer["contract_review"] not in ("recipient", "collection")))):
             raise ValueError("Invalid divergence issuer")
         cik(issuer["cik"])
         text(issuer["name"])
@@ -225,6 +228,9 @@ def _read_view(directory, cached, input_digest, periods, today, *, writer=False)
         issuers = validate(read_cache(path, stamp=stamp), input_digest, periods, today)
         summaries = {ticker: {key: _summary(record[key], key, today) for key in SOURCES}
                      for ticker, record in issuers.items()}
+        for ticker, record in issuers.items():
+            if "contract_review" in record:
+                summaries[ticker]["contracts"]["review"] = record["contract_review"]
         return issuers, summaries
 
     try:
@@ -275,13 +281,25 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     header, ranked, _ = prepared
     method, scores = scoring if scoring is not None else (None, None)
     issuers, summaries, stamp = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+    # Apply the same issuer checks before totals, timelines and purchase-day ranking.
+    scope = {t: item for _, t, _, item in ranked[:LIMIT] if item.get("sector") != "funds"}
+    historical = REVIEWED.get(tuple(panel["periods"]), {})
+    rejected = {t for t, issuer in issuers.items()
+                if t not in scope or scope[t].get("issuer_cik") not in (None, issuer["cik"])
+                or (t in historical and historical[t].cik != issuer["cik"])}
+    if rejected:
+        issuers = {t: r for t, r in issuers.items() if t not in rejected}
+        summaries = {t: s for t, s in summaries.items() if t not in rejected}
     if nearby and not query and sort == "rank":
         from . import trump_context, trump_nearby
         refs, ref_stamp = trump_context.references(directory, cached, panel, today)
         # A stale/mismatched identifier cannot transfer an officer's trades to another issuer.
-        eligible = {t: issuers[t] for _, t, _, item in ranked[:LIMIT]
-                    if t in issuers and item.get("issuer_cik") in (None, issuers[t]["cik"])
-                    and all(issuers[t][key] for key in SOURCES)}
+        eligible = {t: r for t, r in issuers.items() if all(r[key] for key in SOURCES)}
+        buyers = {t: len({e["date"] for e in r["purchases"]["events"]})
+                  for t, r in issuers.items() if r["purchases"] and r["purchases"]["events"]}
+        pending = sorted(buyers.keys() - eligible.keys(), key=lambda t: (-buyers[t], t))
+        empty = sum(not summaries[t]["contracts"]["count"] and not r["contracts"]["excluded_recipients"]
+                    for t, r in eligible.items())
         cases = cached("trump_nearby", lambda: trump_nearby.ranking(eligible, refs["issuers"], today),
                        version=(stamp, ref_stamp, panel["input_sha256"], tuple(panel["periods"]), today,
                                 tuple((t, v["cik"]) for t, v in eligible.items())), immutable_snapshot=True)
@@ -291,6 +309,8 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                 "observed": header["observed"], "periods": panel["periods"], "since": SINCE,
                 "selection_ciks": header["selection_ciks"],
                 "total": min(LIMIT, len(ranked)), "covered": len(eligible), "count": len(cases),
+                "in_scope": len(scope), "buyers": len(buyers), "empty": empty,
+                "pending": [(t, buyers[t]) for t in pending],
                 "matched": len({c["ticker"] for c in cases}), "priority": sum(c["tier"] == 0 for c in cases),
                 "selected": header["selection_size"], "others": header["benchmark_size"]}
     contextual = scores is not None and (contextual or sort == "cross")
@@ -332,7 +352,7 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                       "with_events": sum(r[key].get("count", 0) > 0 for r in rows)} for key in SOURCES}
     result = {"schema": "13flow/trump/divergences/v1", "since": SINCE, "periods": panel["periods"],
               "observed": header["observed"], "ranking": "absolute_net_filer_gap_pp_vs_others",
-              "total": len(rows), "coverage": coverage, "sources": {
+              "total": len(rows), "in_scope": len(scope), "coverage": coverage, "sources": {
                   "contracts": "https://www.usaspending.gov/federal-spending-guide",
                   "purchases": "https://www.sec.gov/files/form4.pdf",
               }}
@@ -349,6 +369,8 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         if not match:
             return {**result, "rows": [], "events": [], "page": 1, "pages": 1}
         issuer = issuers.get(query, {})
+        if query in historical and issuer:
+            result["sources"]["identity"] = "https://www.sec.gov/Archives/edgar/data/" + historical[query].filing
         if nearby and purchase_day:
             # Narrow the join on both sides without editing the shared source or the issuer totals.
             purchases = issuer.get("purchases") or {}

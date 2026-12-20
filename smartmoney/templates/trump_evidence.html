@@ -27,7 +27,7 @@
     {% elif kind == 'contracts' and item.excluded_recipients %}
       <strong>{{ 'Aucun contrat confirmé' if fr else 'No awards confirmed' }}</strong>
     {% else %}
-      <strong>{{ ('Aucun contrat recensé' if fr else 'No awards found') if kind == 'contracts' else ('Aucun achat recensé' if fr else 'No purchases found') }}</strong>
+      <strong>{{ ('Aucun contrat recensé dans le périmètre vérifié' if fr else 'No awards found within the verified scope') if kind == 'contracts' else ('Aucun achat recensé' if fr else 'No purchases found') }}</strong>
     {% endif %}
     {% if kind == 'purchases' and item.count and item.pending_review %}<small>{{ item.pending_review }} {{ 'dépôt(s) à vérifier' if fr else 'filing(s) under review' }}</small>{% endif %}
     {% if kind == 'contracts' and item.excluded_recipients %}<small>{{ count(item.excluded_recipients) }} {{ 'marché(s) hors périmètre vérifié' if fr else 'award(s) outside the verified scope' }}</small>{% endif %}
@@ -35,6 +35,10 @@
     {% if item.stale %}<small>{{ 'Actualisation en attente' if fr else 'Refresh pending' }}</small>{% endif %}
   {% elif item.status == 'not_applicable' %}
     <small>{{ 'Part de fonds' if fr else 'Fund share' }}</small>
+  {% elif kind == 'contracts' and item.review == 'recipient' %}
+    <small>{{ 'Bénéficiaire ou lien avec la société à confirmer' if fr else 'Recipient or company affiliation unconfirmed' }}</small>
+  {% elif kind == 'contracts' and item.review == 'collection' %}
+    <small>{{ 'Relevé des contrats indisponible' if fr else 'Award records unavailable' }}</small>
   {% else %}
     <small>{{ ('Bénéficiaire ou relevé à vérifier' if fr else 'Recipient or records unverified') if kind == 'contracts' else ('Relevé SEC indisponible' if fr else 'SEC records unavailable') }}</small>
   {% endif %}
@@ -126,7 +130,7 @@
       <div>
         <span>{{ label }}</span>
         <strong>{{ data.coverage[key].with_events }} <small>{{ ('titres avec contrat' if fr else 'securities with awards') if key == 'contracts' else ('titres avec achat déclaré' if fr else 'securities with reported purchases') }}</small></strong>
-        <small>{{ data.coverage[key].checked }} / {{ data.total }} {{ 'titres vérifiés' if fr else 'securities checked' }}</small>
+        <small>{{ data.coverage[key].checked }} / {{ data.in_scope }} {{ 'titres vérifiés, hors fonds' if fr else 'securities checked, excluding funds' }}</small>
       </div>
       {% endfor %}
     </div>
@@ -278,6 +282,9 @@
       {% include 'trump_score_method.html' %}
     </section>
     {% endif %}
+    {% if data.sources.identity %}
+    <p><a href="{{ data.sources.identity }}" rel="noreferrer">{{ 'Identité du titre pour ces trimestres' if fr else 'Security identity for these quarters' }} · SEC 13G&nbsp;↗</a></p>
+    {% endif %}
     {% set exhibit = row.contracts.get('exhibit') %}
     {% if recipient_group or exhibit %}
     <details class="evidence-review">
@@ -287,9 +294,9 @@
       <div>{{ entity.name }} · <a href="https://www.usaspending.gov/recipient/{{ entity.profile }}/latest" rel="noreferrer">UEI {{ entity.uei }}&nbsp;↗</a>{% if exhibit %} · {{ 'lien documenté au' if fr else 'affiliation documented on' }} {{ date_label(entity.since) }}{% endif %}</div>
       {% endfor %}
       {% if exhibit %}
-      <p>{{ 'Le profil fédéral et l’annexe 21 identifient la même maison mère. Le cumul commence à la première date documentée pour chaque filiale, au plus tôt le 20 janvier 2025.' if fr else 'The federal profile and Exhibit 21 identify the same parent. Each subsidiary’s total starts at the first documented date, no earlier than January 20, 2025.' }}</p>
+      <p>{{ 'Le profil fédéral et le rapport annuel identifient la même maison mère. Le cumul commence à la première date documentée pour chaque filiale, au plus tôt le 20 janvier 2025.' if fr else 'The federal profile and annual report identify the same parent. Each subsidiary’s total starts at the first documented date, no earlier than January 20, 2025.' }}</p>
       {% for report in exhibit.reports %}
-      <div><a href="https://www.sec.gov/Archives/edgar/data/{{ report.path }}" rel="noreferrer">SEC · Exhibit 21 · {{ date_label(report.period) }}&nbsp;↗</a> · {{ 'déposé le' if fr else 'filed on' }} {{ date_label(report.filed) }}</div>
+      <div><a href="https://www.sec.gov/Archives/edgar/data/{{ report.path }}" rel="noreferrer">SEC · {{ report.form or 'Exhibit 21' }} · {{ date_label(report.period) }}&nbsp;↗</a> · {{ 'déposé le' if fr else 'filed on' }} {{ date_label(report.filed) }}</div>
       {% endfor %}
       {% else %}
       {% if recipient_group.subsidiaries %}
@@ -303,7 +310,11 @@
     <div class="evidence-timeline-head" id="timeline" tabindex="-1">
       <div>
         <h3>{{ row.ticker }} · {% if data.purchase_day and data.events %}{{ 'Achat du' if fr else 'Purchase on' }} {{ date_label(data.purchase_day) }}{% else %}{{ 'Chronologie' if fr else 'Timeline' }}{% endif %}</h3>
-        {% if nearby %}<p><a href="{{ evidence_link(page=from_page) }}">← {{ 'Retour au classement' if fr else 'Back to ranking' }}</a> · {{ nearby_label }}</p>{% endif %}
+        {% if nearby %}<p><a href="{{ evidence_link(page=from_page) }}">← {{ 'Retour au classement' if fr else 'Back to ranking' }}</a> · {{ nearby_label }}</p>
+        {% elif row.contracts.status == 'unavailable' and row.purchases.count %}
+        <p>{{ 'Contrats à vérifier. Les achats sont affichés seuls.' if fr else 'Awards unverified. Only purchases are shown.' }}
+          <a href="{{ evidence_link(close=true, sort_by='rank') }}">{{ 'Voir le classement à ±7 j' if fr else 'See the ±7 day ranking' }}</a></p>
+        {% endif %}
       </div>
       <nav class="compare-switch" aria-label="{{ 'Filtrer la chronologie' if fr else 'Filter timeline' }}">
         {% for key, label in [('all', 'Tout' if fr else 'All'), ('contracts', 'Contrats' if fr else 'Contracts'), ('purchases', 'Achats' if fr else 'Purchases')] %}

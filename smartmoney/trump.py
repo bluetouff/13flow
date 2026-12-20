@@ -14,6 +14,7 @@ from .confluence_cache import cache_health, database_stamp
 from .exposure import filing_values, read_pairs, summarize
 from .exposure_prices import reference as price_reference
 from .trump_profiles import PROFILES
+from .trump_identity import REVIEWED
 from .watch_api import _reading
 from .watch_metrics import ACCESSION, INDEX_SYMBOL, quarters
 from .watch_store import PAGE_BYTES, PAGE_LIMIT, encode, expand_row
@@ -122,6 +123,7 @@ def build_comparison(panel, base, reference):
     diffs = []
     by_sector = defaultdict(list)
     index = reference["index"] if reference else {}
+    historical = REVIEWED.get(tuple(panel["periods"]), {})
     for ticker, (moves, checked) in panel["rows"].items():
         left = _counts((row for row in moves if row[0] in selected), n)
         right = _counts((row for row in moves if base == "global" or row[0] not in selected), m)
@@ -134,6 +136,9 @@ def build_comparison(panel, base, reference):
         record = {}
         if reference:
             record = index.get(_sec_issuer_symbol(ticker, index), {"sector": "unknown"})
+            if ticker in historical and record.get("issuer_cik") not in (None, historical[ticker].cik):
+                # Never borrow the sector or anomaly score of a later ticker owner.
+                record = {"sector": "unknown"}
             by_sector[record["sector"]].append(diff)
         lines = pairs.get(ticker)
         gap = None

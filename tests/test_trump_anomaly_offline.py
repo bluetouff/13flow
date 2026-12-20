@@ -125,6 +125,8 @@ def test_zero_ties_and_missing_history_or_splits():
 
 
 def test_short_selection_uses_one_sector_method_and_no_fictitious_history(tmp_path, monkeypatch):
+    # Compare the same response timestamp even when rendering spans several seconds.
+    monkeypatch.setattr("smartmoney.api._now_iso", lambda: "2026-12-20T12:00:00+00:00")
     def offline(*a, **kw):
         pytest.fail("No network for a short cohort")
     monkeypatch.setattr(requests.Session, "request", offline)

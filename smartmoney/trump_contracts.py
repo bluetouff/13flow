@@ -77,7 +77,24 @@ def _address(street, city, state, zip_code):
     return tuple(aliases.get(word, word) for word in words), tuple(_words(city)), state.upper(), zip_code[:5]
 
 
-def roots(sec, get):
+def business_address(sec):
+    address = sec["addresses"]["business"]
+    if address.get("isForeignLocation") is not True:
+        return _address(address.get("street1"), address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
+
+
+def same_office(office, profile):
+    place = profile["location"]
+    return (office is not None and place["country_code"] == "USA"
+            and office == _address(place["address_line1"], place["city_name"], place["state_code"], place["zip"]))
+
+
+def sole_parent(profile, uei, name):
+    return {(p.get("parent_uei"), _legal_name(p.get("parent_name") or ""))
+            for p in profile["parents"]} == {(uei, name)}
+
+
+def roots(sec, get, *, award_type="contracts"):
     """Use a reviewed UEI or require the same legal name and U.S. street address."""
     cik = str(sec["cik"]).zfill(10)
     if cik in REVIEWED_ROOTS:
@@ -99,15 +116,17 @@ def roots(sec, get):
                 if (profile.get("parent_uei") != entity.parent_uei
                         or _legal_name(profile.get("parent_name") or "") != _legal_name(parent)):
                     raise ValueError("Federal recipient parent changed")
+                if (group.verify_subsidiaries or name == _legal_name(entity.name)) and not sole_parent(
+                        profile, entity.parent_uei, _legal_name(parent)):
+                    raise ValueError("Competing federal recipient parents")
         return group.roots
-    address = sec["addresses"]["business"]
-    office = _address(address.get("street1"), address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
+    office = business_address(sec)
     search = " ".join(name[:-1] if len(name) > 1 and name[-1] in {"CORP", "INC", "CO", "LTD", "PLC", "LLC"} else name)
-    if not office or not search or address.get("isForeignLocation") is True:
+    if not office or not search:
         return []
     found = set()
     for page in range(1, 5):
-        reply = get("recipient/", {"keyword": search, "award_type": "contracts", "page": page, "limit": 100,
+        reply = get("recipient/", {"keyword": search, "award_type": award_type, "page": page, "limit": 100,
                                     "sort": "name", "order": "asc"})
         for candidate in reply["results"]:
             uei, identifier = candidate["uei"], candidate["id"]
@@ -115,9 +134,11 @@ def roots(sec, get):
                     or uei in found or _legal_name(candidate["name"] or "") != name):
                 continue
             profile = get(f"recipient/{identifier}/")
-            place = profile["location"]
-            if (profile["uei"] == uei and _legal_name(profile["name"]) == name and place["country_code"] == "USA"
-                    and office == _address(place["address_line1"], place["city_name"], place["state_code"], place["zip"])):
+            if award_type == "all" and (profile["recipient_id"] != identifier or profile.get("parent_uei") != uei
+                                         or _legal_name(profile.get("parent_name") or "") != name
+                                         or not sole_parent(profile, uei, name)):
+                continue
+            if profile["uei"] == uei and _legal_name(profile["name"]) == name and same_office(office, profile):
                 found.add(uei)
         if reply["page_metadata"]["hasNext"] is False:
             return sorted(found)
@@ -138,7 +159,19 @@ def award_count(filters, get):
     return expected
 
 
-def awards(roots, through, get, *, load_page=None, group=None, start=SINCE, changes=False, direct=False):
+def issuer_names(sec, through):
+    """Names of the same legal issuer, never a subsidiary or an acquired brand."""
+    names = {_legal_name(sec["name"]): [(SINCE, through)]}
+    for record in sec.get("formerNames", []):
+        start, end = day(record["from"][:10]), day(record["to"][:10])
+        key = _legal_name(record["name"])
+        if key and start < end and start <= through and end >= SINCE and key != _legal_name(sec["name"]):
+            names.setdefault(key, []).append((start, end))
+    return names
+
+
+def awards(roots, through, get, *, load_page=None, group=None, start=SINCE, changes=False, direct=False,
+           names=None):
     """Sum unique new prime awards; verify each returned recipient against the federal hierarchy."""
     events = {}
     excluded = set()
@@ -203,7 +236,9 @@ def awards(roots, through, get, *, load_page=None, group=None, start=SINCE, chan
                 if not start <= matched_date <= through or identifier in seen:
                     raise ValueError("Award outside verified federal scope")
                 seen.add(identifier)
-                if uei not in scope or (group and _legal_name(row["Recipient Name"]) != scope[uei]):
+                if (uei not in scope or (group and _legal_name(row["Recipient Name"]) != scope[uei])
+                        or (names is not None and not any(first <= signed <= last for first, last
+                                                         in names.get(_legal_name(row["Recipient Name"]), ())))):
                     # The search index also matches historic parent fields. A returned
                     # recipient must be in the independently verified UEI scope.
                     excluded.add(identifier)

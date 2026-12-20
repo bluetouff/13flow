@@ -398,6 +398,7 @@ esac
     def run(status=0, revision=sha, mode=None):
         extra = [mode] if mode else []
         slices, source, runtime = {"--contracts-only": (12, "contracts", "210min"),
+                                   "--priority-only": (3, "priority", "55min"),
                                    "--score-sec": (1, "context-sec", "20min"),
                                    "--score-only": (1, "context", "20min"), None: (3, "all", "55min")}.get(
                                        mode, (0, "invalid", "0min"))
@@ -447,6 +448,8 @@ esac
     assert "agrégat Confluence l0g dégradé" in result.stderr
     contracts_only = run(mode="--contracts-only")
     assert contracts_only.returncode == 0 and "sans nouvelle collecte" in contracts_only.stdout
+    targeted = run(mode="--priority-only")
+    assert targeted.returncode == 0 and "titres avec achat" in targeted.stdout, targeted.stderr
     assert run(mode="--unsupported").returncode == 2
     assert run(status=7).returncode == 7
     assert run(revision="short").returncode == 2

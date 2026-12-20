@@ -567,6 +567,11 @@ select{cursor:pointer}
 .nearby-scope{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:5px 16px;padding:10px var(--pad);background:var(--panel-2);font-size:14px}
 .nearby-scope summary{color:var(--text);font-weight:600}
 .nearby-scope details[open]{width:100%;margin-top:5px;max-width:90ch}
+.nearby-scope b{color:var(--text);white-space:nowrap}
+.nearby-scope:has(details[open]){align-items:flex-start}
+.nearby-coverage meter{display:block;width:100%;height:14px;margin-top:8px;accent-color:var(--purchase)}
+.nearby-pending{display:flex;flex-wrap:wrap;gap:6px;margin-block:8px}
+.nearby-pending a{padding:9px 12px;color:var(--accent);border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .nearby-case{display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.42fr) minmax(0,1.1fr);align-items:center;gap:16px 3%;padding:20px var(--pad);border-top:1px solid var(--line);font-size:14px}
 .nearby-case[data-priority="0"]{box-shadow:inset 4px 0 var(--hot)}
 .nearby-purchase h3,.nearby-case p{margin:0}

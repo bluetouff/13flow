@@ -65,7 +65,30 @@
       {% endif %}
     </div>
     <div class="nearby-scope">
-      <span>{{ 'Données croisées pour' if fr else 'Both sources cover' }} <b>{{ data.covered }} / {{ data.total }}</b> {{ 'titres' if fr else 'securities' }}</span>
+      <details class="nearby-coverage">
+        <summary>{{ 'Données croisées pour' if fr else 'Both sources cover' }} <b>{{ data.covered }} / {{ data.in_scope }}</b> {{ 'titres hors fonds' if fr else 'non-fund securities' }}</summary>
+        {% if data.in_scope %}<meter min="0" max="{{ data.in_scope }}" value="{{ data.covered }}" aria-label="{{ 'Couverture des deux sources' if fr else 'Coverage of both sources' }}"></meter>{% endif %}
+        {% if fr %}
+        <p>Sur les {{ data.total }} titres du classement, {{ data.total - data.in_scope }} parts de fonds sont hors périmètre. On compare les achats des dirigeants aux contrats fédéraux des entreprises et de leurs filiales identifiées.</p>
+        {% if data.empty %}<p>Pour {{ data.empty }} des {{ data.covered }} titres vérifiés, la recherche n’a trouvé aucun contrat dans ce périmètre.</p>{% endif %}
+        {% if data.covered < data.in_scope %}<p>Il manque encore au moins une des deux sources pour {{ data.in_scope - data.covered }} titres. Ils restent hors du classement à ±7 jours.</p>{% endif %}
+        {% else %}
+        <p>The {{ data.total }} securities include {{ data.total - data.in_scope }} fund shares outside the scope of this comparison. We compare officer purchases with federal awards to each company and its identified subsidiaries.</p>
+        {% if data.empty %}<p>For {{ data.empty }} of the {{ data.covered }} covered securities, no contracts were found within that scope.</p>{% endif %}
+        {% if data.covered < data.in_scope %}<p>At least one source is missing for {{ data.in_scope - data.covered }} securities. They are excluded from the ±7 day ranking.</p>{% endif %}
+        {% endif %}
+        {% if data.pending %}
+        <p>{{ 'Achats déclarés, contrats à vérifier. Chaque titre indique le nombre de jours d’achat. Cliquez pour voir les déclarations.' if fr else 'Purchases reported, awards still unverified. Each security shows the number of purchase days. Select one to see the filings.' }}</p>
+        <div class="nearby-pending">
+          {% for ticker, days in data.pending %}
+          <a href="{{ evidence_link(symbol=ticker, kind='purchases', close=false, target='timeline') }}">{{ ticker }} · {{ days }} {{ ('jour' if days == 1 else 'jours') if fr else ('day' if days == 1 else 'days') }}</a>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </details>
+      {% if data.buyers %}
+      <span>{{ 'Parmi les titres avec achat' if fr else 'Among securities with purchases' }} <b>{{ data.buyers - data.pending|length }} / {{ data.buyers }}</b></span>
+      {% endif %}
       <details>
         <summary>{{ 'Comment lire ce classement ?' if fr else 'How does the ranking work?' }}</summary>
         {% if fr %}

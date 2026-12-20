@@ -621,12 +621,35 @@ that a group has no other federal contracts. Multipage results must reconcile
 with the federal award count. Oversized searches leave the previous verified
 record and its date in place, or remain unavailable.
 
-For issuers without a verified recipient, the collector also checks the two
-most recent reporting periods in the SEC submissions index for 10-K and
-10-K/A filings. It reads HTML tables in Exhibit 21 and checks up to 60 names
-and their normalized variants in batches of ten search terms against the
-first 100 federal hits per batch. These hits
-only identify candidates. Inclusion requires a matching legal name, a verified
+The ±7 day view counts securities with both verified records among the original
+top 100 after excluding identified fund shares. The second count is restricted
+to securities with an officer purchase. Expand coverage to inspect the purchases
+whose recipients still need checking. A checked search with zero contracts is
+limited to its verified recipients. Unavailable data never supplies a zero.
+
+The collector checks historical share classes against the CUSIPs and names
+in the actual holdings. The dated exceptions in `smartmoney/trump_identity.py`
+are restricted to one pair of quarter ends and link to SEC Schedule 13G
+issuer records. A position may be present at only one quarter end. Conflicting
+identifiers block the match. A reassigned symbol cannot supply a sector score
+for an earlier owner.
+
+For unresolved issuers the wider USAspending recipient directory can identify
+a direct recipient with a matching US address and legal name. Only federal
+prime contracts are then queried by UEI. Historical SEC names may confirm an
+award under the same UEI within their reported dates. An all-years child list
+alone cannot extend a newly resolved direct recipient's scope.
+If award discovery fails to identify a subsidiary, the collector can check
+up to four names sharing the issuer's first word in the wider directory.
+Each must appear in both annual lists, share the issuer's US address, and
+have one confirmed parent. The contract check still runs separately by UEI.
+
+The collector also checks the two most recent reporting periods for 10-K
+Exhibit 21 and 20-F Exhibit 8, including amendments. For embedded 20-F lists
+it accepts only an identified ownership table with a 100% interest. It checks up
+to 400 names and their normalized variants in batches of ten. An oversized
+list or a truncated search needs further review. These hits only identify
+candidates. Inclusion requires a matching legal name, a verified
 recipient profile with one unambiguous parent matching the issuer, and a
 separate search by UEI. Only awards signed on or after the earliest matching
 report date count. The detail view links the disclosures and identifies that
@@ -655,6 +678,13 @@ On Zen, after the normal code deployment, run
 `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha>`.
 Append `--contracts-only` to refresh federal awards and retain existing
 Form 4 records and dates without downloading ownership filings.
+Use `--priority-only` first to check only missing contract records for issuers
+with known purchases on the current panel, most distinct purchase days first.
+It requires an existing verified Form 4 snapshot. It preserves those records
+and refuses to displace an existing award with a conflicting new match.
+The normal combined refresh is still needed for newly identified issuers
+without Form 4 coverage. No command treats a failed provider call or an
+unresolved recipient as evidence that no contracts exist.
 The job reads the existing 13F and Watch databases read-only. The combined
 job allows three 15-minute slices. Contracts alone can use up to twelve
 slices and check CAH, PRIM and RYZ individually when present in the top 100.

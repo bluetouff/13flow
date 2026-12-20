@@ -1,15 +1,18 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--contracts-only | --score-only | --score-sec]" >&2
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --contracts-only | --score-only | --score-sec]" >&2
   exit 2
 }
 cd /opt/13flow
 source=all
 slices=3
 runtime=55min
-if [[ ${2:-} == --contracts-only ]]; then
+if [[ ${2:-} == --priority-only ]]; then
+  source=priority
+  echo "Contrats manquants des sociétés avec achats de dirigeants. Relevés Form 4 conservés."
+elif [[ ${2:-} == --contracts-only ]]; then
   source=contracts
   slices=12
   runtime=210min
@@ -103,8 +106,20 @@ if score_only:
         sys.exit("Score croisé indisponible ou différent du calcul local. Vérifier la couverture.")
     print(f'Score croisé · {coverage["available"]} titres dont {coverage["exact"]} scores complets, '
           f'{coverage["revenue"]} chiffres d’affaires vérifiés.')
+targeted = sys.argv[2:] == ["--priority-only"]
+if targeted:
+    buyers = [r for r in rows if r["purchases"].get("count")]
+    covered = [r for r in buyers if r["contracts"]["status"] == "checked"]
+    missing = [r for r in buyers if r not in covered]
+    for row in buyers:
+        check(row["ticker"], "contracts")
+    print(f"Contrats vérifiés pour {len(covered)} des {len(buyers)} titres avec achat.")
+    if missing:
+        print("Contrats à vérifier pour", ", ".join(r["ticker"] for r in missing))
 for key, label in zip(() if score_only else SOURCES, ("Contrats", "Form 4")):
-    if key == "purchases" and sys.argv[2:] == ["--contracts-only"]:
+    if targeted and key == "contracts":
+        continue
+    if key == "purchases" and (targeted or sys.argv[2:] == ["--contracts-only"]):
         retained = [row for row in rows if row[key]["status"] == "checked"]
         if not retained:
             sys.exit("Aucun relevé Form 4 conservé. Contrôler le cache.")
