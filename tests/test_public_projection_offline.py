@@ -117,6 +117,36 @@ def test_invalid_projection_recalculates_but_never_writes(tmp_path, monkeypatch,
     assert (file.read_bytes() if file.exists() else None) == original
 
 
+@pytest.mark.parametrize("mode", [0o600, 0o640])
+def test_daily_refresh_leaves_a_reusable_snapshot(tmp_path, monkeypatch, mode):
+    import os
+    from smartmoney.confluence_cache import database_stamp
+
+    path = seed(tmp_path)
+    path.chmod(mode)
+    public_projection.publish(path, tmp_path)
+    before = database_stamp(path)
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "deploy/refresh-data.sh").read_text()
+    step = script.split(' - "$DB" <<\'PY\'\n')[1].split("\nPY\n")[0]
+    subprocess.run([sys.executable, "-B", "-", str(path)], cwd=root, input=step,
+                   env={**os.environ, "SMARTMONEY_CACHE_DIR": str(tmp_path)}, text=True, check=True)
+    assert path.stat().st_mode & 0o777 == 0o640
+    if mode == 0o640:
+        assert database_stamp(path) == before
+    monkeypatch.setattr(api, "consensus_moves", lambda *_a, **_kw: pytest.fail("cold rebuild"))
+    assert client(tmp_path, monkeypatch).get(ROUTES[0] + "?view=preview").status_code == 200
+
+
+def test_worker_picks_up_late_publication_without_restart(tmp_path, monkeypatch):
+    path = seed(tmp_path)
+    http = client(tmp_path, monkeypatch)
+    assert http.get("/app").status_code == 200
+    public_projection.publish(path, tmp_path)
+    monkeypatch.setattr(api, "consensus_moves", lambda *_a, **_kw: pytest.fail("stale miss"))
+    assert http.get(ROUTES[0] + "?view=preview").status_code == 200
+
+
 def test_deploy_requires_verified_projection_but_watch_can_continue(tmp_path, monkeypatch):
     path = seed(tmp_path)
     monkeypatch.setattr(public_projection, "atomic_json", lambda *args: None)

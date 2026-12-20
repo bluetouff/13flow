@@ -1726,11 +1726,23 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         path = Path(db_path).resolve()
         return path, database_stamp(path), frozenset(active_ciks())
 
-    @functools.lru_cache(maxsize=1)
     def _prepared_market(version):
+        from .confluence_cache import snapshot_stamp
+        from .public_projection import FILE
+        if not read_only or demo_mode or version[1][1] is not None:
+            return None
+        try:
+            stamp = snapshot_stamp(Path(_cache_dir) / FILE)
+        except (OSError, ValueError):
+            return None
+        return _prepared_snapshot(version, stamp)
+
+    @functools.lru_cache(maxsize=1)
+    def _prepared_snapshot(version, _stamp):
+        # A request can arrive after the DB checkpoint but before atomic publication.
+        # Do not keep a miss for the entire lifetime of this DB revision.
         from .public_projection import read
-        if read_only and not demo_mode:
-            return read(_cache_dir, version)
+        return read(_cache_dir, version)
 
     @functools.lru_cache(maxsize=1)
     def _cockpit_flows(path, _db_stamp, _registry):
@@ -1758,28 +1770,35 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return [[row[field] for field in ("cusip", "ticker", "issuer", "n_funds", *columns)]
                     for row in rows]
 
-        summary = app.json.dumps({
+        header = {
             "schema": "13flow/consensus-cockpit/v1", "date": period,
             "funds_tracked": funds_tracked, "revision": revision,
-            "buys": rank(buys), "holdings": rank(holdings, "total_value"),
+        }
+        rankings = {"buys": rank(buys), "holdings": rank(holdings, "total_value")}
+        summary = app.json.dumps({**header, **rankings}, separators=(",", ":")).encode()
+        preview = app.json.dumps({
+            **header, "schema": "13flow/consensus-preview/v1",
+            "counts": {key: len(rows) for key, rows in rankings.items()},
+            **{key: rows[:20] for key, rows in rankings.items()},
         }, separators=(",", ":")).encode()
-        return summary, revision, evidence
+        return summary, preview, revision, evidence
 
     @app.get("/api/consensus/cockpit")
     def consensus_cockpit():
         args = request.args
+        preview_only = set(args) == {"view"} and args.getlist("view") == ["preview"]
         book, cusip, revision = (args.get(k, "") for k in ("book", "cusip", "revision"))
-        if args and (set(args) != {"book", "cusip", "revision"}
+        if args and not preview_only and (set(args) != {"book", "cusip", "revision"}
                      or any(len(values) != 1 for _, values in args.lists())
                      or book not in {"buys", "holdings"} or not 0 < len(cusip) <= 64
                      or not re.fullmatch(r"[a-f0-9]{64}", revision)):
             return jsonify(error="invalid_consensus_detail"), 400
         try:
-            summary, current, evidence = _cockpit_flows(*_market_stamp())
+            summary, preview, current, evidence = _cockpit_flows(*_market_stamp())
         except (OSError, sqlite3.Error, ValueError):
             return jsonify(error="consensus_unavailable"), 503
-        if not args:
-            return ranking_response(summary)
+        if preview_only or not args:
+            return ranking_response(preview if preview_only else summary)
         if current != revision:
             return jsonify(error="consensus_snapshot_changed"), 409
         row = evidence[book].get(cusip)
@@ -7187,7 +7206,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return markup
 
     def _serve_html(path):
-        # Serve a local HTML file with a strict, per-request nonce CSP. The page's single
+        # Serve a local HTML file with a strict, per-request nonce CSP. Each
         # inline <script> gets the nonce; inline event-handler attributes are NOT used, so
         # script-src needs no 'unsafe-inline'. (Inline style attributes remain, hence
         # style-src 'unsafe-inline' — a far weaker allowance than for scripts.)

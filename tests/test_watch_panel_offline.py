@@ -95,7 +95,11 @@ def test_read_only_incremental_and_independent(tmp_path, monkeypatch):
 @pytest.mark.parametrize("single", [True, False], ids=["one-fund", "all-funds"])
 def test_sync_publishes_panel_at_the_new_journal_head(tmp_path, monkeypatch, single):
     import run
+    from smartmoney.edgar import Filing
+    from smartmoney.portfolio import build_portfolio
+    from smartmoney.parser import parse_info_table
     from smartmoney.registry import Fund
+    from tests.test_offline import _table
 
     path = tmp_path / "market.db"
     seed(path)
@@ -107,16 +111,19 @@ def test_sync_publishes_panel_at_the_new_journal_head(tmp_path, monkeypatch, sin
     monkeypatch.setenv("SEC_UA", "fixture test@example.com")
     monkeypatch.setattr("requests.sessions.Session.request", lambda *a, **k: pytest.fail("unexpected request"))
 
-    def sync(tracker, store, target, **kwargs):
-        assert target == fund
-        _save(store, CIK, fund.label, fund.manager, CIK + "-26-000005", "13F-HR/A",
-              "2026-05-01", PERIODS[0], [("Apple", AAPL, 990, 98, ""), ("Microsoft", MSFT, 2000, 100, "")],
-              amendment_type="RESTATEMENT", amendment_number=1)
-        store.apply_resolution(AAPL, "AAPL", None, "test", 1)
-        store.apply_resolution(MSFT, "MSFT", None, "test", 1)
-        return 1
+    amendment = Filing(CIK, CIK + "-26-000005", "13F-HR/A", "2026-05-01", PERIODS[0],
+                       "primary_doc.xml", amendment_type="RESTATEMENT", amendment_number=1)
+    monkeypatch.setattr(run.EdgarClient, "list_13f_filings", lambda *a, **k: [amendment])
 
-    monkeypatch.setattr(run.Tracker, "sync_fund", sync)
+    def portfolio(tracker, target, filing):
+        assert target == fund and filing == amendment
+        rows = [("Apple", AAPL, 990, 98, ""), ("Microsoft", MSFT, 2000, 100, "")]
+        pf = build_portfolio(CIK, fund.label, PERIODS[0], filing.form, parse_info_table(_table(rows)))
+        pf.positions[AAPL, ""].ticker = "AAPL"
+        pf.positions[MSFT, ""].ticker = "MSFT"
+        return pf
+
+    monkeypatch.setattr(run.Tracker, "portfolio_for_filing", portfolio)
     args = ["--sync", fund.label] if single else ["--sync-all"]
     monkeypatch.setattr(run.sys, "argv", ["run.py", "--db", str(path), *args])
     run.main()

@@ -77,6 +77,48 @@ def seed(store):
     store.apply_resolution(AAPL, "AAPL", None, "openfigi", .95)
 
 
+def test_daily_poll_keeps_published_consensus_until_a_real_change(tmp_path, monkeypatch):
+    from run import cmd_sync
+    from smartmoney import public_projection
+    from smartmoney.confluence_cache import database_stamp
+
+    path = tmp_path / "market.db"
+    sec = Archive()
+    sec.add(Q1, [(AAPL, 100, 10, "")])
+    sec.add(Q2, [(AAPL, 200, 20, "")])
+    http = client(tmp_path, monkeypatch)
+
+    def sync():
+        cmd_sync(sec, [FUND.label], str(path), False, 2, False, None, 0)
+
+    with Store(str(path)) as s:
+        seed(s)
+    sync()
+    public_projection.publish(path, tmp_path)
+    before = database_stamp(path)
+    first = http.get("/api/consensus/cockpit?view=preview").json
+    assert first["buys"][0][0] == AAPL
+    reads = sec.reads
+    sync()
+    assert sec.reads == reads and database_stamp(path) == before
+    assert http.get("/api/consensus/cockpit?view=preview").json == first
+
+    sec.add(Q2, [(KO, 200, 20, "")], amendment="RESTATEMENT")
+    sync()
+    assert sec.reads == reads + 1 and database_stamp(path) != before
+    fresh = http.get("/api/consensus/cockpit?view=preview").json
+    assert fresh["revision"] != first["revision"] and not fresh["buys"]
+
+    # A ticker correction without a new accession still needs its journal entry.
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE holdings SET ticker='FIX' WHERE cusip=?", (KO,))
+    public_projection.publish(path, tmp_path)
+    head = http.get("/api/events/filings").json["head"]
+    sync()
+    assert http.get("/api/events/filings").json["head"] > head
+    assert sec.reads == reads + 1
+
+
 def test_registry_and_existing_confluence_fingerprint(monkeypatch):
     assert len(ADDITIONAL_MANAGERS) == 100
     assert {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS} <= VERIFIED_CIKS

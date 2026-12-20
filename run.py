@@ -150,18 +150,41 @@ def _build_resolver(enrich: bool):
 
 def cmd_sync(client, labels, db_path, enrich, max_quarters, force, report_date,
              sleep_between_funds) -> None:
+    from contextlib import ExitStack
+    from pathlib import Path
+    from smartmoney.confluence_cache import database_stamp
     from smartmoney.filing_events import capture_baselines
+    from smartmoney.public_projection import read as read_projection
+    from smartmoney.registry import active_ciks
     tracker = Tracker(client, resolver=_build_resolver(enrich))
-    with Store(db_path) as store:
-        capture_baselines(store.conn, {fund.cik.zfill(10) for label in labels
-                                      if (fund := by_label(label)) is not None and fund.cik})
+    ciks = {fund.cik.zfill(10) for label in labels
+            if (fund := by_label(label)) is not None and fund.cik}
+    path = Path(db_path).resolve()
+    directory = os.environ.get("SMARTMONEY_CACHE_DIR") or path.parent
+    # Opening Store for writes migrates the views and creates a WAL even
+    # with zero new filings. Keep the published snapshot valid during polling.
+    published = (not force and path.is_file() and
+                 read_projection(directory, (path, database_stamp(path), frozenset(active_ciks()))) is not None)
+    with ExitStack() as stack:
+        if published:
+            store = stack.enter_context(Store(db_path, read_only=True))
+            ready = store.conn.execute(
+                """SELECT COUNT(*) FROM main.sqlite_master WHERE type='table'
+                   AND name IN ('filing_events','filing_revisions','filing_components','filing_unit_flags')"""
+            ).fetchone()[0] == 4
+            published = ready and not capture_baselines(store.conn, ciks, check_only=True)
+        if not published:
+            store = stack.enter_context(Store(db_path))
+            capture_baselines(store.conn, ciks)
         for i, label in enumerate(labels):
             fund = by_label(label)
             if fund is None:
                 print(f"  skip unknown fund '{label}'", file=sys.stderr)
                 continue
-            n = tracker.sync_fund(store, fund, max_quarters=max_quarters, force=force,
-                                  report_date=report_date)
+            pending = tracker.pending_filings(store, fund, max_quarters, force, report_date)
+            if pending and store.read_only:
+                store = stack.enter_context(Store(db_path))
+            n = tracker.save_pending(store, fund, pending)
             qs = store.quarters(tracker.cik_for(fund))
             action = "processed" if force else "new"
             print(f"  {fund.label:<22} +{n} {action} filing(s); {len(qs)} quarter(s) stored")

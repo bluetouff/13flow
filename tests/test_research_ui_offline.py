@@ -66,6 +66,9 @@ def test_research_ui_without_data_remains_navigable(tmp_path, monkeypatch):
     flows = client.get("/api/consensus/cockpit").json
     assert flows["date"] is None and flows["funds_tracked"] == 0
     assert flows["buys"] == flows["holdings"] == []
+    preview = client.get("/api/consensus/cockpit?view=preview").json
+    assert preview["counts"] == {"buys": 0, "holdings": 0}
+    assert preview["date"] is None and preview["revision"] == flows["revision"]
 
 
 def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, monkeypatch):
@@ -126,10 +129,37 @@ def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, m
         assert path.with_name("market.db-wal").exists()
         assert client.get(base, query_string=query).status_code == 409
         fresh = client.get(base).json
+        assert client.get(base + "?view=preview").json["revision"] == fresh["revision"]
         assert fresh["buys"][0][2] == "Nvidia Updated"
         assert fresh["revision"] != summary["revision"] and len(calls) == 2
     finally:
         writer.close()
+
+
+def test_preview_is_the_first_page_of_both_rankings(tmp_path, monkeypatch):
+    base = "/api/consensus/cockpit"
+    monkeypatch.setenv("SMARTMONEY_DB_READONLY", "1")
+    path = tmp_path / "market.db"
+    with Store(str(path)) as s:
+        for i in ("1", "2"):
+            cik = i.zfill(10)
+            for q, date in enumerate(("2025-12-31", "2026-03-31")):
+                rows = [("Issuer", str(j).zfill(9), 1000, 10 + q, "") for j in range(1, 26)]
+                _save(s, cik, "Fund " + i, "PM", i + str(q), "13F-HR", date, date, rows)
+    http = create_app(str(path)).test_client()
+    url = base + "?view=preview"
+    response = http.get(url)
+    preview = response.json
+    full = http.get(base).json
+    assert preview["schema"] == "13flow/consensus-preview/v1"
+    for key in ("date", "funds_tracked", "revision"):
+        assert preview[key] == full[key]
+    for key in ("buys", "holdings"):
+        assert preview["counts"][key] == len(full[key]) == 25
+        assert preview[key] == full[key][:20]
+    assert gzip.decompress(http.get(url, headers={"Accept-Encoding": "gzip"}).data) == response.data
+    for invalid in ("?view=full", "?view=preview&view=preview", "?view=preview&book=buys"):
+        assert http.get(base + invalid).status_code == 400
 
 
 def test_legacy_consensus_and_discovery_reuse_snapshot_across_query_variants(tmp_path, monkeypatch):

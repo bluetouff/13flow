@@ -924,6 +924,20 @@ ok = (
 )
 msg = 'Expected both 13F rankings in one compact response.'
 "
+  preview="$tmpdir/cockpit-preview.json"
+  if curl -fsS --compressed --max-time 8 --max-filesize 32000 "$SITE/api/consensus/cockpit?view=preview" -o "$preview"; then
+    json_check "Cockpit first page matches full rankings" "$preview" "
+import pathlib, json, sys
+full = json.loads(pathlib.Path(sys.argv[1]).with_name('cockpit-flows.json').read_text())
+ok = (
+    data.get('schema') == '13flow/consensus-preview/v1'
+    and all(data[k] == full[k] for k in ('revision', 'date', 'funds_tracked'))
+    and all(data[k] == full[k][:20] and data['counts'][k] == len(full[k]) for k in ('buys','holdings'))
+)
+"
+  else
+    bad "Cockpit first page" "unavailable or over its response budget"
+  fi
   if read -r cusip revision < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["buys"][0][0],p["revision"])' "$flows") \
       && curl -fsS --max-time 8 --max-filesize 100000 --get "$SITE/api/consensus/cockpit" \
         --data 'book=buys' --data-urlencode "cusip=$cusip" --data-urlencode "revision=$revision" \

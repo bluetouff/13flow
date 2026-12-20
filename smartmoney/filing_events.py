@@ -74,10 +74,10 @@ def _snapshot(conn, cik, report_date):
     return {"label": row["label"], "state": state}
 
 
-def capture(conn, cik, report_date, *, baseline=False):
-    """Append a changed state inside the caller's database transaction."""
+def capture(conn, cik, report_date, *, baseline=False, check_only=False):
+    """Append inside the caller's transaction, or signal a pending write in check-only mode."""
     if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN" if check_only else "BEGIN IMMEDIATE")
     current = _snapshot(conn, cik, report_date)
     if current is None:
         return
@@ -89,6 +89,8 @@ def capture(conn, cik, report_date, *, baseline=False):
     ).fetchone()
     if previous and previous["state_hash"] == digest:
         return
+    if check_only:
+        return True
     before = json.loads(previous["payload_json"])["after"] if previous else None
     kind = "data_revised"
     if before is None and baseline:
@@ -109,8 +111,8 @@ def capture(conn, cik, report_date, *, baseline=False):
     )
 
 
-def capture_baselines(conn, ciks):
-    """Observe each tracked fund's latest two quarters without refetching EDGAR."""
+def capture_baselines(conn, ciks, *, check_only=False):
+    """Observe the latest pair. In check-only mode stop at the first missing event."""
     with conn:
         for cik in sorted(ciks):
             quarters = conn.execute(
@@ -118,7 +120,9 @@ def capture_baselines(conn, ciks):
                 (cik,),
             ).fetchall()
             for quarter in reversed(quarters):
-                capture(conn, cik, quarter["report_date"], baseline=True)
+                if capture(conn, cik, quarter["report_date"], baseline=True, check_only=check_only):
+                    return True
+    return False
 
 
 def read(conn, *, after=0, limit=100, cik=None, active_ciks=None):

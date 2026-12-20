@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>13FLOW · Confluence — 13F × Form 4</title>
+<script>
+// Only direct links to Flows need this request while styles and scripts load.
+const flowPreviewPath="/api/consensus/cockpit?view=preview";
+let initialFlows=location.hash==="#consensus" && location.protocol!=="file:" &&
+  fetch(flowPreviewPath,{cache:"no-store",credentials:"same-origin"}).catch(()=>null);
+</script>
 <link rel="icon" href="assets/ui/mark.svg" type="image/svg+xml">
 <link href="/assets/fonts/13flow-fonts.css" rel="stylesheet">
 <link href="assets/ui/site.css" rel="stylesheet">
@@ -104,9 +110,10 @@
 //=================== data layer (API, explicit demo only) ===================
 let LIVE=false;
 const DEMO_MODE=new URLSearchParams(location.search).get("demo")==="1";
-async function api(path){
+async function api(path,pending){
   try{
-    const r=await fetch(path,{cache:"no-store",credentials:"same-origin"});
+    const r=await (pending || fetch(path,{cache:"no-store",credentials:"same-origin"}));
+    if(!r) throw new Error("Data unavailable");
     if(!r.ok) throw new Error("Data unavailable");
     LIVE=true; return await r.json();
   }catch(e){
@@ -223,6 +230,7 @@ async function boot(){
 let viewRevision=0;
 function route(){
   const view=location.hash.slice(1);
+  if(view!=="consensus") initialFlows=null;
   const routes={consensus:vConsensus,funds:vFunds,compare:vCompare,confluence:signalView.render,quality:vQuality};
   const active=Object.hasOwn(routes,view) ? view : "confluence";
   signalView.leave();
@@ -346,27 +354,36 @@ function flowRow(row, buys, max, readDetail) {
   return card;
 }
 
-function flowPanel(id, rows, buys, readDetail) {
+function flowPanel(id, rows, buys, readDetail, total, loadAll) {
   const panel=document.getElementById(id);
   const title=panel.querySelector("output");
   const list=panel.querySelector(".flows");
   const more=panel.querySelector("button");
   const max=rows.reduce((n,r)=>Math.max(n,r.n_funds),1);
-  let matches,showing;
+  let matches,showing,count;
   function append(){
     const next=matches.slice(showing,showing+20);
     list.append(...next.map(row=>flowRow(row,buys,max,readDetail)));
     showing+=next.length;
-    more.hidden=showing>=matches.length;
-    title.textContent=showing+" / "+matches.length.toLocaleString("en-US");
+    more.hidden=showing>=count;
+    title.textContent=showing+" / "+count.toLocaleString("en-US");
   }
-  more.onclick=()=>{
+  more.onclick=async ()=>{
+    if(showing>=matches.length){
+      more.disabled=true;
+      const previous=matches;
+      const full=await loadAll();
+      more.disabled=false;
+      if(!full || !panel.isConnected || previous!==matches) return;
+      matches=full[buys?"buys":"holdings"];
+    }
     const index=showing;
     append();
     list.children[index]?.querySelector("summary")?.focus({preventScroll:true});
   };
-  return query=>{
-    matches=query ? rows.filter(row=>[row.ticker,row.issuer,row.cusip].some(v=>v?.toLowerCase().includes(query))) : rows;
+  return (query,all=rows)=>{
+    matches=query ? all.filter(row=>[row.ticker,row.issuer,row.cusip].some(v=>v?.toLowerCase().includes(query))) : all;
+    count=query ? matches.length : total;
     showing=0;
     list.replaceChildren();
     append();
@@ -389,11 +406,18 @@ async function vConsensus(revision){
       </section>
     </div>
     <p class="fineprint">Includes securities reported by at least two eligible managers. Expand a row to see the funds.</p>`);
-  const data=await api("/api/consensus/cockpit");
+  const pending=initialFlows;
+  initialFlows=null;
+  const data=await api(flowPreviewPath,pending);
   if(revision!==viewRevision) return;
-  const compact=data.schema==="13flow/consensus-cockpit/v1";
+  const compact=data.schema==="13flow/consensus-preview/v1";
   if ((!compact && !DEMO_MODE) || !Array.isArray(data.buys) || !Array.isArray(data.holdings) ||
       (compact && !/^[a-f0-9]{64}$/.test(data.revision))) throw new Error("Missing flow rankings");
+  const counts=compact ? data.counts : {buys:data.buys.length,holdings:data.holdings.length};
+  if(compact) for(const key of ["buys","holdings"]){
+    if(!Number.isSafeInteger(counts[key]) || data[key].length!==Math.min(20,counts[key]))
+      throw new Error("Missing flow rows");
+  }
   function rank([cusip,ticker,issuer,n_funds,total_value]) {
     return {cusip,ticker,issuer,n_funds,total_value};
   }
@@ -411,7 +435,37 @@ async function vConsensus(revision){
     if (detail.revision!==data.revision || detail.row?.cusip!==cusip) throw new Error("Mismatched fund details");
     return detail.row;
   } : null;
-  document.getElementById("flows-loading").remove();
+  const notice=document.getElementById("flows-loading");
+  notice.hidden=true;
+  let all=buys.length===counts.buys && holdings.length===counts.holdings ? {buys,holdings} : null;
+  let loading;
+  function loadAll(){
+    if(all) return all;
+    if(loading) return loading;
+    notice.hidden=false;
+    notice.textContent="Loading full rankings…";
+    loading=api("/api/consensus/cockpit").then(full=>{
+      if(revision!==viewRevision) return null;
+      if(full.revision!==data.revision){
+        notice.textContent="Rankings changed. ";
+        const refresh=node("button","","Refresh rankings");
+        refresh.type="button";
+        refresh.onclick=route;
+        notice.append(refresh);
+        return null;
+      }
+      if(full.schema!=="13flow/consensus-cockpit/v1" || full.buys.length!==counts.buys ||
+         full.holdings.length!==counts.holdings) throw new Error("Incomplete rankings");
+      all={buys:full.buys.map(rank),holdings:full.holdings.map(rank)};
+      notice.hidden=true;
+      return all;
+    }).catch(()=>{
+      loading=null;
+      notice.textContent="Full rankings unavailable. Try again.";
+      return null;
+    });
+    return loading;
+  }
   if (!compact) V.append(node("p","meta","Demo sample · illustrative data only."));
   renderStats("cstats",[
     ["Report date",data.date,"Quarter end"],
@@ -419,12 +473,16 @@ async function vConsensus(revision){
     ["Most additions",lead?.ticker||lead?.issuer,lead && lead.n_funds+" managers"],
     ["Most held",most?.ticker||most?.issuer,most && most.n_funds+" managers"]
   ]);
-  const showBuys=flowPanel("buys",buys,true,readDetail);
-  const showHolds=flowPanel("holds",holdings,false,readDetail);
-  input.oninput=()=>{
+  const showBuys=flowPanel("buys",buys,true,readDetail,counts.buys,loadAll);
+  const showHolds=flowPanel("holds",holdings,false,readDetail,counts.holdings,loadAll);
+  let search=0;
+  input.oninput=async ()=>{
+    const request=++search;
     const query=input.value.trim().toLowerCase();
-    showBuys(query);
-    showHolds(query);
+    if(query && !all && !(await loadAll())) return;
+    if(request!==search || revision!==viewRevision) return;
+    showBuys(query,all?.buys);
+    showHolds(query,all?.holdings);
   };
   input.oninput();
 }
@@ -783,7 +841,7 @@ function sampleFor(path){
   if(path.startsWith("/api/live-status")) return {public_state:"DEMO",source:"DEMO SAMPLE",uses_synthetic_data:true,git_sha:"demo",generated_at:new Date().toISOString(),data_as_of:null,period_13f:{from:null,to:null},coverage:{overall_value_share:null},accessions:{latest_count:0}};
   if(path.startsWith("/api/funds")) return SAMPLE.funds;
   if(path.startsWith("/api/fund/")) return SAMPLE.detail[path.split("/")[3].split("?")[0]]||SAMPLE.detail._default;
-  if(path==="/api/consensus/cockpit") return {
+  if(path===flowPreviewPath) return {
     date:SAMPLE.buys.date,funds_tracked:SAMPLE.funds.length,buys:SAMPLE.buys.rows,holdings:SAMPLE.holds.rows
   };
   if(path.startsWith("/api/compare")) return SAMPLE.compare;

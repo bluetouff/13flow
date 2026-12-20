@@ -130,6 +130,11 @@ class Tracker:
         normalization fixes. report_date narrows repair jobs to one quarter. Returns
         #saved/replaced.
         """
+        pending = self.pending_filings(store, fund, max_quarters, force, report_date)
+        return self.save_pending(store, fund, pending)
+
+    def pending_filings(self, store: Store, fund: Fund, max_quarters, force, report_date):
+        """Check the SEC index without opening a writer for an unchanged fund."""
         cik = self.cik_for(fund)
         if cik in VERIFIED_CIKS and max_quarters is not None and 0 < max_quarters <= 12 and not report_date:
             # Bound index pagination for high-volume issuers in the daily job.
@@ -149,17 +154,19 @@ class Tracker:
         )
         already = store.stored_accessions(cik) if not force else set()
         already -= store.unclassified_amendments(cik)
-        if cik in VERIFIED_CIKS:
+        return [f for f in filings if f.accession not in already]
+
+    def save_pending(self, store: Store, fund: Fund, filings: list[Filing]) -> int:
+        if not filings:
+            return 0
+        if self.cik_for(fund) in VERIFIED_CIKS:
             # Fetch and verify the whole chain before exposing any new base.
-            pending = [(self.portfolio_for_filing(fund, f), f)
-                       for f in filings if f.accession not in already]
+            pending = [(self.portfolio_for_filing(fund, f), f) for f in filings]
             if pending:
                 store.save_filings(pending, manager=fund.manager)
             return len(pending)
         saved = 0
         for filing in filings:
-            if filing.accession in already:
-                continue
             try:
                 pf = self.portfolio_for_filing(fund, filing)
             except FileNotFoundError:

@@ -36,17 +36,23 @@ flock --wait 3300 9
 "$VENV/bin/python" run.py --db "$DB" --sync-all --enrich ${MAXQ:+--max-quarters $MAXQ} \
   $force_arg $report_arg
 
-# Collapse the WAL into the main file so a read-only (mode=ro) open needs no -wal/-shm.
+# Store.close already checkpoints before Watch publishes the read model.
+# A redundant chmod changes ctime and invalidates that model in every worker.
 "$VENV/bin/python" - "$DB" <<'PY'
-import sqlite3, sys
-c = sqlite3.connect(sys.argv[1])
+import os, sqlite3, stat, sys
+from pathlib import Path
+from smartmoney.public_projection import publish_optional
+
+db = Path(sys.argv[1])
+c = sqlite3.connect(db)
 c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 c.execute("PRAGMA journal_mode=DELETE")   # rollback journal -> clean mode=ro open by the web user
 c.close()
+if stat.S_IMODE(db.stat().st_mode) != 0o640:
+    db.chmod(0o640)
+# Reuse the published file when valid, or repair it after the final DB changes.
+publish_optional(db, os.environ["SMARTMONEY_CACHE_DIR"])
 PY
-
-# Let the web group read the fresh snapshot (group = flowapp); owner stays the ingest user.
-chmod 640 "$DB" 2>/dev/null || true
 flock --unlock 9
 
 # Precompute the Confluence screen (13F accumulation x live Form 4) into cache JSON so the
