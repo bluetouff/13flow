@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --contracts-only | --score-only | --score-sec]" >&2
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --contracts-only | --score-only | --score-sec]" >&2
   exit 2
 }
 cd /opt/13flow
@@ -11,7 +11,12 @@ slices=3
 runtime=55min
 if [[ ${2:-} == --priority-only ]]; then
   source=priority
-  echo "Contrats manquants des sociétés avec achats de dirigeants. Relevés Form 4 conservés."
+  echo "Achats de dirigeants. Recherche des contrats pour les sociétés en attente d’un premier contrôle."
+elif [[ ${2:-} == --retry-deferred ]]; then
+  source=deferred
+  slices=1
+  runtime=20min
+  echo "Reprise manuelle pour une seule société différée, sous réserve du délai de pause."
 elif [[ ${2:-} == --contracts-only ]]; then
   source=contracts
   slices=12
@@ -106,7 +111,7 @@ if score_only:
         sys.exit("Score croisé indisponible ou différent du calcul local. Vérifier la couverture.")
     print(f'Score croisé · {coverage["available"]} titres dont {coverage["exact"]} scores complets, '
           f'{coverage["revenue"]} chiffres d’affaires vérifiés.')
-targeted = sys.argv[2:] == ["--priority-only"]
+targeted = sys.argv[2:] in (["--priority-only"], ["--retry-deferred"])
 if targeted:
     buyers = [r for r in rows if r["purchases"].get("count")]
     covered = [r for r in buyers if r["contracts"]["status"] == "checked"]
@@ -114,8 +119,11 @@ if targeted:
     for row in buyers:
         check(row["ticker"], "contracts")
     print(f"Contrats vérifiés pour {len(covered)} des {len(buyers)} titres avec achat.")
-    if missing:
-        print("Contrats à vérifier pour", ", ".join(r["ticker"] for r in missing))
+    for reason, label in ((None, "Non traités"), ("collection", "Collecte différée"),
+                          ("recipient", "Bénéficiaire à confirmer")):
+        names = [r["ticker"] for r in missing if r["contracts"].get("review") == reason]
+        if names:
+            print(label, "·", ", ".join(names))
 for key, label in zip(() if score_only else SOURCES, ("Contrats", "Form 4")):
     if targeted and key == "contracts":
         continue

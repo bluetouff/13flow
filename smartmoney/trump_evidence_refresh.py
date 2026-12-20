@@ -21,7 +21,7 @@ from zipfile import BadZipFile, ZipFile
 
 import requests
 
-from . import trump_contracts, trump_exhibits, trump_ledger, trump_purchases
+from . import trump_contracts, trump_exhibits, trump_ledger, trump_purchases, trump_spending_pause
 from .confluence_cache import database_stamp, read_cache, snapshot_stamp
 from .confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, atomic_json
 from .db import Store
@@ -44,8 +44,12 @@ SOURCE_ERRORS = (requests.RequestException, OSError, KeyError, TypeError, ValueE
 class ProviderPause(ConfluencePending):
     """A provider refused a request. Never treat this as an expired work slice."""
 
-    def __init__(self, source, status):
-        super().__init__(f"Pause {source} (HTTP {status}). Aucune relance automatique.")
+    def __init__(self, source, status, retry_after=None):
+        self.source = source
+        self.status = status
+        self.retry_after = retry_after
+        reason = "réponse absente ou illisible" if status is None else f"HTTP {status}"
+        super().__init__(f"Pause {source} ({reason}). Aucune relance automatique.")
 
 
 class _QuarterLinks(HTMLParser):
@@ -86,7 +90,7 @@ def _raw(session, limiter, url, *, limit, payload=None):
     with response:
         response.raise_for_status()
         if response.status_code != 200:
-            raise ValueError("Unexpected source HTTP status")
+            raise requests.HTTPError("Unexpected source HTTP status", response=response)
         length = response.headers.get("Content-Length", "")
         if length.isdigit() and int(length) > limit:
             raise ValueError("Source exceeds refresh byte budget")
@@ -234,17 +238,33 @@ def _checked_candidate(body, ticker, issuer, key, value, today):
     issuer[key] = value
 
 
-def _priority(item):
+def _priority(item, recent=()):
     issuer = item[1]
+    if issuer.get("contract_review") == "collection" or issuer["cik"] in recent:
+        # A refusal should not put this issuer first again after a restart.
+        return 5, recent.index(issuer["cik"]) if issuer["cik"] in recent else -1
     days = {row["date"] for row in (issuer["purchases"] or {}).get("events", ())}
     group = GROUPS.get(issuer["cik"])
     if days and not issuer["contracts"]:
+        if issuer.get("contract_review") == "recipient":
+            return 1, -len(days)
         return 0, -len(days)
-    return (3 if group and group.ledger else 1 if group else 2), 0
+    return (4 if group and group.ledger else 2 if group else 3), 0
+
+
+def _targets(prior, recent, retry):
+    pending = [(t, r) for t, r in prior.items() if not r["contracts"] and (r["purchases"] or {}).get("events")]
+    ordered = sorted(pending, key=lambda item: _priority(item, recent))
+    if retry:
+        # A previous refusal affects ordering, never the proof of affiliation.
+        return [t for t, r in ordered if r.get("contract_review") == "collection"][:1]
+    return [t for t, r in ordered if not r.get("contract_review")]
 
 
 def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     from .trump_sectors import reference
+
+    started = time.monotonic()
 
     def cached(name, build, **kw):
         return build()
@@ -262,13 +282,29 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     today = clock.date().isoformat()
     body = {"periods": panel["periods"], "input_sha256": panel["input_sha256"], "issuers": {}}
     prior = read_snapshot(directory, cached, body["input_sha256"], body["periods"], today)
-    priority_only = sources == ("priority",)
-    if priority_only:
+    retry = sources == ("deferred",)
+    targeted = sources == ("priority",) or retry
+    if targeted:
         if not any(r["purchases"] for r in prior.values()):
             raise ValueError("Verified Form 4 records required for targeted collection")
         sources = ("contracts",)
     if sources == ("contracts",) and not prior and (Path(directory) / FILE).exists():
         raise ValueError("Existing evidence cannot be verified for this panel; full evidence refresh required")
+    work = checkpoint.directory
+    recent = []
+    if "contracts" in sources:
+        legacy = any(r.get("contract_review") == "collection" for r in prior.values())
+        pause_state = trump_spending_pause.load(work, legacy_snapshot=Path(directory) / FILE if legacy else None)
+        if clock.timestamp() < pause_state["until"]:
+            print(trump_spending_pause.notice(pause_state["until"]), flush=True)
+            return {"provider_paused": 1}
+        recent = pause_state["recent"]
+    if targeted:
+        targets = _targets(prior, recent, retry)
+        if not targets:
+            print("Aucun dossier à traiter dans cette sélection. Aucun appel externe.", flush=True)
+            return {"targeted": 0}
+        print("Contrats à vérifier pour " + ", ".join(targets), flush=True)
     sec_index = json.loads(sec(SEC_WWW + "/files/company_tickers.json", limit=4_000_000))
     ids = candidates(rows, names, sec_index, securities=securities, periods=panel["periods"])
     if not ids:
@@ -292,7 +328,6 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     notes = defaultdict(int)
     if "purchases" in sources and cutoff is None:
         notes["quarterly_archives_unavailable"] = 1
-    work = checkpoint.directory
     existing_xml = _read_existing_xml(db_path.parent / "form4-filings") if cutoff else None
     pages = work / "federal"
     if "contracts" in sources:
@@ -331,7 +366,7 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
         discovery = {"date": today, "version": 4, "matches": {}}
     for ticker, (number, name) in ids.items():
         issuer = prior.get(ticker)
-        if priority_only and not issuer:
+        if targeted and not issuer:
             continue
         records[ticker] = dict(issuer) if issuer and issuer["cik"] == number else {
             "cik": number, "name": name, "purchases": None, "contracts": None,
@@ -376,16 +411,18 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
         return trump_purchases.xml_document(cached_xml, number, accession, filed, form)
 
     try:
-        for i, (ticker, issuer) in enumerate(sorted(records.items(), key=_priority), 1):
+        ordered = sorted(records.items(), key=lambda item: _priority(item, recent))
+        for i, (ticker, issuer) in enumerate(ordered, 1):
             checkpoint.check_budget()
             number = issuer["cik"]
             doc = None
             existing = issuer["contracts"]
-            if priority_only and (existing or not (issuer["purchases"] or {}).get("events")):
+            if targeted and ticker not in targets:
                 continue
             group = GROUPS.get(number)
             scope_changed = group is not None and existing is not None and existing["roots"] != group.roots
-            contracts_due = ("contracts" in sources and (group is not None or discovery["matches"].get(number) is not False)
+            contracts_due = ("contracts" in sources
+                             and (retry or group is not None or discovery["matches"].get(number) is not False)
                              and (not existing or existing["as_of"] != today or scope_changed))
             purchases = issuer["purchases"]
             if not existing and "contracts" in sources and not contracts_due:
@@ -395,11 +432,13 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
             )
             if not (contracts_due or purchases_due):
                 continue
-            if contracts_due and not existing:
-                issuer["contract_review"] = "collection"
+            if retry:
+                trump_spending_pause.remember(work, pause_state, number)
             try:
                 doc = submissions(number)
             except SOURCE_ERRORS:
+                if contracts_due and not existing:
+                    issuer["contract_review"] = "collection"
                 notes["submissions_unavailable"] += 1
             if doc and contracts_due:
                 try:
@@ -424,8 +463,12 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
                         discovery["matches"][number] = False
                         atomic_json(company_status, discovery)
                 except trump_contracts.AwardLimit:
+                    if not existing:
+                        issuer["contract_review"] = "collection"
                     notes["contracts_over_limit"] += 1
                 except SOURCE_ERRORS:
+                    if not existing:
+                        issuer["contract_review"] = "collection"
                     notes["contracts_unavailable"] += 1
             if purchases_due:
                 known = history.get(number, {})
@@ -446,20 +489,33 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     except ProviderPause as pause:
         # Operator journal only. Never include request URLs, headers or response bodies.
         print(str(pause), flush=True)
+        if contracts_due and not issuer["contracts"] and issuer.get("contract_review") != "recipient":
+            issuer["contract_review"] = "collection"
+        if pause.source == "USAspending":
+            now = math.ceil(clock.timestamp() + (time.monotonic() - started))
+            until = trump_spending_pause.defer(work, pause_state, number, pause.status, pause.retry_after, now)
+            print(f"{ticker} différé. " + trump_spending_pause.notice(until), flush=True)
         notes["provider_paused"] += 1
     except ConfluencePending:
         notes["collection_paused"] += 1
     if "contracts" in sources:
         _exclude_conflicts(records, notes)
-        if priority_only and any(old["contracts"] and records[ticker]["contracts"] != old["contracts"]
-                                 for ticker, old in prior.items()):
+        if targeted and any(old["contracts"] and records[ticker]["contracts"] != old["contracts"]
+                            for ticker, old in prior.items()):
             raise ValueError("Conflicting recipient in targeted collection, previous evidence retained")
+        # If all new awards were disputed, the issuer still needs an identity check.
+        for ticker, record in records.items():
+            source = record["contracts"]
+            if (source and not source["events"] and "ledger" not in source and source["excluded_recipients"]
+                    and not prior.get(ticker, {}).get("contracts")):
+                record["contracts"] = None
+                record["contract_review"] = "recipient"
         trump_ledger.check_collisions(directory, records)
     current_panel = read_panel(directory, str(db_path), cached)
     if (original_db != database_stamp(db_path) or not current_panel
             or any(current_panel[k] != panel[k] for k in ("input_sha256", "periods"))):
         raise ValueError("13F inputs changed during collection; previous evidence retained")
-    if not priority_only and not any(record[key] for record in records.values() for key in sources):
+    if not targeted and not any(record[key] for record in records.values() for key in sources):
         if notes.get("collection_paused") or notes.get("provider_paused"):
             return dict(notes)
         raise ValueError("No verified records for the requested sources")
@@ -528,7 +584,7 @@ def collect(directory, db_path, ua, rate, sources, expected_sha=None):
 def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources):
     edgar.headers["User-Agent"] = ua
     spending.headers["User-Agent"] = "13FLOW (https://13flow.eu)"
-    sec_rate, federal_rate = RateLimiter(min(rate, 1.0)), RateLimiter(3.0)
+    sec_rate, federal_rate = RateLimiter(min(rate, 1.0)), RateLimiter(1.0)
 
     def sec(url, *, limit):
         checkpoint.check_budget()
@@ -544,19 +600,20 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
 
     def federal(path, payload=None):
         checkpoint.check_budget()
-        for attempt in range(2):
-            try:
-                raw = _raw(spending, federal_rate, trump_contracts.API + path, limit=4_000_000, payload=payload)
-                break
-            except requests.HTTPError as error:
-                if error.response is not None and error.response.status_code in {403, 429, 503}:
-                    raise ProviderPause("USAspending", error.response.status_code) from None
-                raise
-            except (requests.Timeout, requests.ConnectionError):
-                if attempt:
-                    raise
-                checkpoint.check_budget()
-        return json.loads(raw, parse_float=Decimal)
+        try:
+            raw = _raw(spending, federal_rate, trump_contracts.API + path, limit=4_000_000, payload=payload)
+            return json.loads(raw, parse_float=Decimal)
+        except requests.HTTPError as error:
+            response = error.response
+            if response is not None:
+                status = response.status_code
+                retry_after = response.headers.get("Retry-After")
+                if status < 400 or status in {401, 403, 407, 408, 429, 451} or status >= 500 or retry_after is not None:
+                    raise ProviderPause("USAspending", status, retry_after) from None
+            raise
+        except (requests.RequestException, json.JSONDecodeError, UnicodeDecodeError):
+            # A proxy can return an HTML block page even with HTTP 200.
+            raise ProviderPause("USAspending", None) from None
 
     clock = datetime.now(timezone.utc)
     if sources in (("context",), ("context-sec",)):
@@ -570,12 +627,14 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("all", "contracts", "priority", "purchases", "context", "context-sec"), default="all")
+    parser.add_argument("--source", choices=("all", "contracts", "priority", "deferred", "purchases", "context", "context-sec"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     args = parser.parse_args()
     if args.slices > 3 and args.source != "contracts":
         parser.error("Extended collection is reserved for contracts.")
+    if args.source == "deferred" and args.slices != 1:
+        parser.error("Deferred checks require a single manual work slice.")
     if args.expected_sha is not None and not re.fullmatch("[0-9a-f]{40}", args.expected_sha):
         parser.error("Expected a complete commit SHA")
     directory = Path(os.environ["SMARTMONEY_CACHE_DIR"])

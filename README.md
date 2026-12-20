@@ -678,18 +678,28 @@ On Zen, after the normal code deployment, run
 `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha>`.
 Append `--contracts-only` to refresh federal awards and retain existing
 Form 4 records and dates without downloading ownership filings.
-Use `--priority-only` first to check only missing contract records for issuers
-with known purchases on the current panel, most distinct purchase days first.
-It requires an existing verified Form 4 snapshot. It preserves those records
-and refuses to displace an existing award with a conflicting new match.
+Use `--priority-only` first for issuers with known purchases whose contracts
+have yet to be checked, most distinct purchase days first. This leaves interrupted
+checks and unresolved recipient identities aside. After the pause, use
+`--retry-deferred` to retry one interrupted issuer per manual run, in one slice.
+Both modes require and preserve verified Form 4 records and refuse to displace
+an existing award with a conflicting new match. A general refresh can revisit
+unresolved recipients and puts interrupted checks last.
 The normal combined refresh is still needed for newly identified issuers
 without Form 4 coverage. No command treats a failed provider call or an
 unresolved recipient as evidence that no contracts exist.
 The job reads the existing 13F and Watch databases read-only. The combined
 job allows three 15-minute slices. Contracts alone can use up to twelve
 slices and check CAH, PRIM and RYZ individually when present in the top 100.
-A provider refusal stops the job without a retry.
-Run the same refresh command to resume. The final check compares the public
+USAspending requests are limited to one per second. A refusal, server error
+or connection failure stops the job without an automatic retry. All contract
+modes share a private pause deadline across restarts. The local minimum is
+one hour for a 503 or connection failure, six hours for a 429 and 24 hours
+for a 403. Repeated failures increase the delay up to 24 hours. A longer
+`Retry-After` takes precedence. For older snapshots with an interrupted check
+and no saved deadline, allow one hour from the snapshot's last write.
+Resume manually after the UTC deadline shown in the journal.
+The final check compares the public
 ranking and sample timelines to the local snapshot, checks the filing journal
 against Watch and l0g, and reports l0g Confluence health separately.
 
