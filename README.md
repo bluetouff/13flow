@@ -732,8 +732,9 @@ snapshot cannot trigger the provisional method. It leaves scoring unavailable.
 Separately, compare awards signed one to seven days after each officer purchase
 date in the report quarter or following 90 days against the preceding 26 weeks.
 Keep the window beating the most prior weeks by count, breaking ties by count
-then recency. Show current net obligations by signing date when daily amounts
-exist. This is a selected window, sensitive to seasonality and multiple
+then recency. The cockpit and `sort=cross` show obligations through the end
+of each seven-day period. The original `sort=anomaly` API retains revised
+totals for compatibility. This is a selected window, sensitive to seasonality and multiple
 comparisons. Missing coverage, stale sources or unresolved purchase reviews
 suppress the comparison. Neither event source changes the 13F score.
 
@@ -772,11 +773,34 @@ comparison cannot establish advance knowledge or estimate a fraud probability.
 The cockpit also offers `/api/trump?level=divergences&sort=cross`.
 The original top 100, default response and `sort=anomaly` stay unchanged.
 The combined view requires a 13F score, the same issuer CIK and a verified
-quarter of awards with no excluded recipients. It uses current net obligations
-by signature date, including subsequent revisions. This is a retrospective
-screen. A quarter-end position cannot date a manager's order.
+quarter of awards with no excluded recipients. For awards signed in each
+quarter, `cross.history` and `cross.previous_history` separate the original
+obligation, signed changes through **that quarter's own close**, the latest
+verified award total and the net change since close. `quarter_usd` and
+`previous_usd` use the closing amounts. This is a reconstruction by action
+date. A filing or correction may have become public later. A quarter-end
+position cannot date a manager's order.
 
-The heuristic `13f-contracts-officers-v1` uses four components rounded to tenths.
+After deploying the code, use
+`sudo /bin/bash /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha> --history-only`.
+This mode requests only [USAspending transactions](https://github.com/fedspendingtransparency/usaspending-api/blob/master/usaspending_api/api_contracts/contracts/v2/transactions.md)
+on already identified awards, using [transaction search](https://github.com/fedspendingtransparency/usaspending-api/blob/master/usaspending_api/api_contracts/contracts/v2/search/spending_by_transaction.md)
+for large sets. It prioritizes purchase windows, the two quarters and the
+26 reference weeks. It never refreshes SEC filings, award lists or sales.
+The same pause rules and 12-slice limit apply. Repeat the command to resume
+after a pause. The separate `trump-obligations-v1.json` is bound to the
+panel, issuer, award list and coverage date. Rerun after changing these inputs.
+Ordinary page views never start a refresh.
+
+An award needs an original transaction, unique modifications, a complete
+response and a sum that matches the award to the cent. Negative adjustments
+reduce obligations. The amounts are neither payments nor contract ceilings.
+The cockpit shows the last ten amendments and links to the source for the rest.
+Weekly amounts also stop at the end of each window, including control weeks.
+Missing transactions leave affected amounts unknown. Monthly ledger totals
+alone never supply transaction histories. A verified empty period counts as zero.
+
+The heuristic `13f-contracts-officers-v2` uses four components rounded to tenths.
 
 - **70 points for 13F** from the unchanged industry score times 0.7.
 - **10 for seasonality** from the fraction of positive net obligations above

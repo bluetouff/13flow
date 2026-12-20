@@ -290,6 +290,10 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     if rejected:
         issuers = {t: r for t, r in issuers.items() if t not in rejected}
         summaries = {t: s for t, s in summaries.items() if t not in rejected}
+    contextual = scores is not None and (contextual or sort == "cross")
+    if contextual or (nearby and not query and sort == "rank"):
+        from . import trump_obligations
+        histories, history_stamp = trump_obligations.read(directory, cached, issuers, panel, today, stamp)
     if nearby and not query and sort == "rank":
         from . import trump_context, trump_nearby
         refs, ref_stamp = trump_context.references(directory, cached, panel, today)
@@ -300,8 +304,8 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         pending = sorted(buyers.keys() - eligible.keys(), key=lambda t: (-buyers[t], t))
         empty = sum(not summaries[t]["contracts"]["count"] and not r["contracts"]["excluded_recipients"]
                     for t, r in eligible.items())
-        cases = cached("trump_nearby", lambda: trump_nearby.ranking(eligible, refs["issuers"], today),
-                       version=(stamp, ref_stamp, panel["input_sha256"], tuple(panel["periods"]), today,
+        cases = cached("trump_nearby", lambda: trump_nearby.ranking(eligible, refs["issuers"], today, histories),
+                       version=(stamp, ref_stamp, history_stamp, panel["input_sha256"], tuple(panel["periods"]), today,
                                 tuple((t, v["cik"]) for t, v in eligible.items())), immutable_snapshot=True)
         pages = max(1, (len(cases) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(page, pages)
@@ -313,7 +317,6 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                 "pending": [(t, buyers[t]) for t in pending],
                 "matched": len({c["ticker"] for c in cases}), "priority": sum(c["tier"] == 0 for c in cases),
                 "selected": header["selection_size"], "others": header["benchmark_size"]}
-    contextual = scores is not None and (contextual or sort == "cross")
     if contextual:
         from . import trump_context
         refs, ref_stamp = trump_context.references(directory, cached, panel, today)
@@ -321,9 +324,10 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         eligible = tuple(t for t, issuer in issuers.items() if issuer["contracts"])
         def build_context():
             return {t: trump_context.components(issuers[t], panel["periods"], today,
-                                                refs["issuers"].get(issuers[t]["cik"], {})) for t in eligible}
+                                                refs["issuers"].get(issuers[t]["cik"], {}),
+                                                histories.get(t, {})) for t in eligible}
         parts = cached("trump_components", build_context, immutable_snapshot=True,
-                       version=(stamp, ref_stamp, panel["input_sha256"], tuple(panel["periods"]), today, eligible))
+                       version=(stamp, ref_stamp, history_stamp, panel["input_sha256"], tuple(panel["periods"]), today, eligible))
 
     # Compare dated events only for the visible page, never the entire ranking.
     matched = {}
@@ -332,7 +336,9 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         if scores is None:
             return row
         record = matched.get(row["ticker"], {})
-        return {**row, "sequence": sequence(record, panel["periods"], today, SINCE, FRESHNESS_DAYS)}
+        actions = histories.get(row["ticker"], {}) if contextual else None
+        return {**row, "sequence": sequence(record, panel["periods"], today, SINCE, FRESHNESS_DAYS,
+                                            history=actions)}
 
     rows = []
     for rank, (_, ticker, _, item) in enumerate(ranked[:LIMIT], 1):
@@ -362,6 +368,7 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     if contextual:
         values = [r["cross"] for r in rows if r["cross"]]
         result["cross_method"] = trump_context.METHOD
+        result["history_coverage"] = {k: sum(x["history"][k] for x in values) for k in ("verified", "count")}
         result["cross_coverage"] = {"available": len(values), "exact": sum(x["score"] is not None for x in values),
                                     "revenue": sum(bool(x["revenue"]) for x in values), "as_of": refs["as_of"]}
     if query:
@@ -410,6 +417,10 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                                        f"{identifier.replace('-', '')}/{identifier}-index.htm")
             else:
                 event["source_url"] = f"https://www.usaspending.gov/award/{identifier}/"
+                if contextual:
+                    event["history"] = trump_obligations.detail(
+                        event, histories.get(query, {}).get(identifier), issuer["contracts"]["through"],
+                        purchase_day if nearby else None)
             shown.append(event)
         review = (issuer.get("purchases") or {}).get("review", [])
         return {**result, "rows": [with_sequence(match)], "page": page, "pages": pages, "events": shown, "timeline": timeline,

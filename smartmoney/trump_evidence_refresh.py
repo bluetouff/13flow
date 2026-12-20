@@ -616,6 +616,9 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
             raise ProviderPause("USAspending", None) from None
 
     clock = datetime.now(timezone.utc)
+    if sources == ("history",):
+        from .trump_obligations_refresh import refresh as reconstruct
+        return reconstruct(directory, db_path, checkpoint, federal, clock, ProviderPause)
     if sources in (("context",), ("context-sec",)):
         from .trump_context_refresh import refresh as refresh_context
         return refresh_context(directory, db_path, checkpoint, sec, clock.date().isoformat(),
@@ -627,11 +630,11 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("all", "contracts", "priority", "deferred", "purchases", "context", "context-sec"), default="all")
+    parser.add_argument("--source", choices=("all", "contracts", "priority", "deferred", "purchases", "context", "context-sec", "history"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     args = parser.parse_args()
-    if args.slices > 3 and args.source != "contracts":
+    if args.slices > 3 and args.source not in ("contracts", "history"):
         parser.error("Extended collection is reserved for contracts.")
     if args.source == "deferred" and args.slices != 1:
         parser.error("Deferred checks require a single manual work slice.")
@@ -656,6 +659,8 @@ def main():
         except SOURCE_ERRORS as error:
             raise SystemExit(f"Evidence refresh failed ({type(error).__name__}); previous snapshot retained") from None
         print(json.dumps(report, sort_keys=True), flush=True)
+        if report.get("history_error"):
+            raise SystemExit("Historique incomplet. Engagements vérifiés conservés, sans relance automatique.")
         if report.get("context_paused") or report.get("reference_error"):
             raise SystemExit("Vérification des revenus interrompue. Références validées conservées, sans relance automatique.")
         if report.get("provider_paused"):

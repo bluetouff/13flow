@@ -327,6 +327,10 @@ def test_public_gate_checks_real_html_and_api_against_the_same_panel(tmp_path, m
     assert check() == 0
     original_cross = cross.read_bytes()
     broken = json.loads(original_cross)
+    broken["rows"][0]["cross"]["history"]["later_usd"] = "0.01"
+    cross.write_text(encode(broken))
+    assert check() == 19
+    broken = json.loads(original_cross)
     broken["rows"][0]["cross"]["min"] += 1
     cross.write_text(encode(broken))
     assert check() == 19

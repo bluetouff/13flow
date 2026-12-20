@@ -181,6 +181,7 @@
       <p>{{ '70 points pour le mouvement 13F, 10 pour la hausse des contrats sur un an, 10 pour leur poids dans les ventes annuelles et 10 pour le calendrier des achats des dirigeants.' if fr else '70 points for 13F activity, 10 for year-over-year award growth, 10 for awards relative to annual sales and 10 for officer purchase timing.' }}</p>
       <small>{{ 'Scores sans incertitude sur le barème' if fr else 'Scores with all points resolved' }} · {{ data.cross_coverage.exact }} / {{ data.cross_coverage.available }}.
         {{ 'Le tri utilise la borne basse des fourchettes.' if fr else 'Sorting uses the lower bound of each range.' }}</small>
+      <p>{{ 'Engagements à la clôture du' if fr else 'Obligations at quarter end' }} {{ date_label(data.periods[0]) }} · <b>{{ count(data.history_coverage.verified) }} / {{ count(data.history_coverage.count) }}</b> {{ 'contrats du trimestre reconstitués pour les titres évalués. Les avenants ultérieurs restent hors score.' if fr else 'quarterly award histories verified for scored securities. Later amendments are excluded from scoring.' }}</p>
       {% include 'trump_score_method.html' %}
     </section>
     <div class="evidence-controls" id="evidence-results" tabindex="-1">
@@ -217,7 +218,16 @@
             {% if row.sequence %}<small>{{ count(row.sequence.count) }} {{ ('contrat' if fr else 'award') ~ ('s' if row.sequence.count != 1 else '') }} {{ 'dans les 7 jours après achat' if fr else 'within 7 days after purchase' }}</small>{% endif %}
             {% if sort != 'rank' %}<small>{{ 'Rang 13F' if fr else '13F rank' }} · {{ row.rank }}</small>{% endif %}
           </td>
-          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', href=evidence_link(symbol=row.ticker, kind='contracts', return_to=data.page, target='timeline')) }}</td>
+          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ contracts }}</span>
+            {{ source_cell(row.contracts, 'contracts', href=evidence_link(symbol=row.ticker, kind='contracts', return_to=data.page, target='timeline')) }}
+            {% if sort == 'cross' and row.cross %}
+            {% set h = row.cross.history %}
+            <small><a href="{{ evidence_link(symbol=row.ticker, return_to=data.page, target='evidence-intro') }}">
+              {{ quarter(h.end) }} · {{ 'à la clôture' if fr else 'at close' }} · <b>{{ amount(h.close_usd, true) }}</b>
+            </a></small>
+            {% if h.verified < h.count %}<small>{{ count(h.verified) }} / {{ count(h.count) }} {{ 'vérifiés' if fr else 'verified' }}</small>{% endif %}
+            {% endif %}
+          </td>
           <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases', href=evidence_link(symbol=row.ticker, kind='purchases', return_to=data.page, target='timeline')) }}</td>
         </tr>
         {% endfor %}
@@ -273,7 +283,7 @@
         <strong>{{ 'Après l’achat du' if fr else 'After the purchase on' }} {{ date_label(s.purchase) }}</strong>
         <p>{{ count(s.count) }} {{ ('contrat signé' if s.count == 1 else 'contrats signés') if fr else ('award signed' if s.count == 1 else 'awards signed') }} {{ 'du lendemain au' if fr else 'from the following day through' }} {{ date_label(s.until) }}. {{ 'Médiane des 26 semaines précédentes' if fr else 'Median over the previous 26 weeks' }} · {{ score_label(s.prior_median) }}.</p>
         {% if s.amount_usd is not none %}
-        <p>{{ 'Engagements nets' if fr else 'Net obligations' }} · <b>{{ amount(s.amount_usd) }}</b> · {{ 'médiane hebdomadaire' if fr else 'weekly median' }} {{ amount(s.prior_median_usd) }}</p>
+        <p>{{ 'Engagements nets au' if fr else 'Net obligations through' }} {{ date_label(s.until) }} · <b>{{ amount(s.amount_usd) }}</b> · {{ 'médiane hebdomadaire' if fr else 'weekly median' }} {{ amount(s.prior_median_usd) }}</p>
         {% endif %}
         <small>{{ s.lower }} / {{ s.weeks }} {{ 'semaines avec moins de contrats. Dates d’achat comparées' if fr else 'weeks with fewer awards. Purchase dates compared' }} · {{ s.tested }}.</small>
         <a href="{{ evidence_link(symbol=row.ticker, return_to=from_page, close=true, target='timeline') }}">{{ nearby_label }} ↗</a>
@@ -333,12 +343,24 @@
           {% endif %}
         </div>
         {% if event.kind == 'contracts' %}
-          <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }} · UEI {{ event.uei }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a></div>
+          <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }} · UEI {{ event.uei }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a>
+          {% set h = event.history %}
+          {% if h %}
+          <small>{{ 'À la signature' if fr else 'At signing' }} · {{ amount(h.initial_usd) }}</small>
+          {% if h.close_usd is not none %}<small>{{ 'Au' if fr else 'Through' }} {{ date_label(h.end) }} · {{ amount(h.close_usd) }}</small>{% endif %}
+          {% if h.recent %}
+          <details>
+            <summary>{{ ('10 derniers avenants' if fr else 'Latest 10 amendments') if h.amendments > 10 else ('Avenants' if fr else 'Amendments') }} · {{ h.amendments }}</summary>
+            {% for change in h.recent %}<small>{{ date_label(change.date) }} · {{ change.mod }} · {{ amount(change.amount_usd) }}</small>{% endfor %}
+          </details>
+          {% endif %}
+          {% else %}<small>{{ 'Historique non vérifié' if fr else 'History unverified' }}</small>{% endif %}
+          </div>
         {% else %}
           <div><strong>{{ event.owner }}</strong>{% if event.title %}<small>{{ event.title }}</small>{% endif %}<small>{{ event.security }} · {{ event.shares }} {{ 'titres' if fr else 'shares' }}{% if event.unit_price_usd %} × {{ amount(event.unit_price_usd) }}{% endif %} · {{ ('détention directe' if fr else 'direct ownership') if event.ownership == 'D' else ('détention indirecte' if fr else 'indirect ownership') }}</small><a href="{{ event.source_url }}" rel="noreferrer">Form 4 ↗</a> <small>{{ 'déposé le' if fr else 'filed on' }} {{ date_label(event.filed) }}</small>
           <small>10b5-1 · {% if event.filing_plan_10b5_1 is none %}{{ 'information indisponible' if fr else 'unknown' }}{% elif event.filing_plan_10b5_1 %}{{ 'plan déclaré dans le dépôt, exclu du calcul' if fr else 'plan reported on filing, excluded from scoring' }}{% else %}{{ 'case non cochée' if fr else 'box unchecked' }}{% endif %}</small></div>
         {% endif %}
-        <b>{{ amount(event.amount_usd) }}</b>
+        <b>{{ amount(event.amount_usd) }}{% if event.kind == 'contracts' %}<small>{{ 'Au' if fr else 'As of' }} {{ date_label(row.contracts.through) }}</small>{% endif %}</b>
       </li>
       {% endfor %}
     </ol>

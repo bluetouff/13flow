@@ -9,6 +9,7 @@ from fractions import Fraction
 from .trump_anomaly import WEEKS
 from .trump_context import ORDINARY, plan_for
 from .trump_evidence import FRESHNESS_DAYS, NEARBY_DAYS, SINCE, TIMELINE_SIZE, _purchase_amount
+from .trump_obligations import at
 
 SPAN = range(-NEARBY_DAYS, NEARBY_DAYS + 1)
 REFERENCE_DAYS = WEEKS * 5
@@ -19,7 +20,7 @@ def _ordinal(value):
     return date.fromisoformat(value).toordinal()
 
 
-def _comparison(day, following, totals, covered, start):
+def _comparison(day, following, window, covered, start):
     # 26 weeks of weekday anchors. Even the latest control window ends
     # before the first day of the observed window. Weekends still count for awards.
     stop = day - 2 * NEARBY_DAYS
@@ -28,11 +29,13 @@ def _comparison(day, following, totals, covered, start):
         return None
     hits = sum(d in covered for d in range(first, stop) if date.fromordinal(d).weekday() < 5)
     history = {"hits": hits, "days": REFERENCE_DAYS, "percent": round(100 * hits / REFERENCE_DAYS)}
-    if totals is None:
+    if following is None:
         return history
     # Compare like-sized blocks, excluding the purchase day and its entire preceding week.
-    weeks = [sum(totals.get(d, 0) for d in range(end - 7, end))
+    weeks = [window(end - 7, end - 1)["amount"]
              for end in range(day - NEARBY_DAYS, day - NEARBY_DAYS - 7 * WEEKS, -7)]
+    if None in weeks:
+        return history
     positive = [v for v in weeks if v > 0]
     return {**history, "positive": len(positive), "lower": sum(v < following for v in positive)}
 
@@ -46,7 +49,7 @@ def _priority(case):
         return (5, "same") if case["same"]["count"] else (6, "after")
     if not case["eligible"]:
         return 4, "plan" if case["planned"] else "security"
-    if after["amount"] is None:
+    if after["amount"] is None or case["before"]["amount"] is None:
         return 3, "missing"
     if after["amount"] <= 0:
         return 2, "nonpositive"
@@ -54,6 +57,8 @@ def _priority(case):
         return 3, "history"
     if history["hits"] * 2 >= history["days"]:
         return 2, "frequent"
+    if "positive" not in history:
+        return 3, "missing"
     if history["positive"] < MIN_POSITIVE_WEEKS:
         return 3, "limited"
     if history["lower"] * 4 < history["positive"] * 3:
@@ -90,19 +95,19 @@ def _purchase_day(events, ref):
     }
 
 
-def _cases(ticker, issuer, ref, today):
+def _cases(ticker, issuer, ref, today, actions):
     awards, purchases = issuer["contracts"], issuer["purchases"]
     if not awards or not purchases or not purchases["events"]:
         return
     if "ledger" in awards:
         counts = {_ordinal(d): n for d, n in awards["ledger"]["days"].items()}
-        totals = None  # The manifest has only monthly dollars, never allocate them to individual days.
+        by_day = None  # Monthly dollars cannot be allocated to individual days.
     else:
-        counts, totals = Counter(), defaultdict(Decimal)
+        counts, by_day = Counter(), defaultdict(list)
         for event in awards["events"]:
             day = _ordinal(event["date"])
             counts[day] += 1
-            totals[day] += Decimal(event["amount_usd"])
+            by_day[day].append(event)
     covered = {d + delta for d in counts for delta in SPAN}
     grouped = defaultdict(list)
     for event in purchases["events"]:
@@ -117,14 +122,19 @@ def _cases(ticker, issuer, ref, today):
 
     def window(first, last):
         dates = range(first, last + 1)
-        return {"count": sum(counts.get(d, 0) for d in dates),
-                "amount": sum(totals.get(d, 0) for d in dates) if totals is not None else None}
+        end = date.fromordinal(last).isoformat()
+        events = [e for d in dates for e in by_day.get(d, ())] if by_day is not None else []
+        count = sum(counts.get(d, 0) for d in dates)
+        complete = last <= through and len(events) == count and all(e["id"] in actions for e in events)
+        return {"count": count, "end": end,
+                "revised": sum(Decimal(e["amount_usd"]) for e in events) if len(events) == count else None,
+                "amount": sum(at(actions[e["id"]], end) for e in events) if complete else None}
 
     for day, trades in grouped.items():
         calendar = [(date.fromordinal(day + i).isoformat(), counts.get(day + i, 0)) for i in SPAN]
         case = {
             "ticker": ticker, "issuer": issuer["name"], "date": date.fromordinal(day).isoformat(),
-            "ordinal": day,
+            "ordinal": day, "revised_through": awards["through"],
             "complete": fresh and not awards["excluded_recipients"]
                         and start <= day - NEARBY_DAYS and day + NEARBY_DAYS <= through,
             "review": bool(purchases["review"]),
@@ -136,15 +146,16 @@ def _cases(ticker, issuer, ref, today):
         }
         # Purchases sort before signatures on the same day. Link straight to the first purchase.
         case["timeline_page"] = case["after"]["count"] // TIMELINE_SIZE + 1
-        case["history"] = (_comparison(day, case["after"]["amount"], totals, covered, start)
+        case["history"] = (_comparison(day, case["after"]["amount"], window, covered, start)
                            if case["complete"] else None)
         case["tier"], case["reason"] = _priority(case)
         yield case
 
 
-def ranking(issuers, references, today):
+def ranking(issuers, references, today, histories):
     with localcontext() as ctx:
         ctx.prec = 100
         cases = [case for ticker, issuer in issuers.items()
-                 for case in _cases(ticker, issuer, references.get(issuer["cik"], {}), today)]
+                 for case in _cases(ticker, issuer, references.get(issuer["cik"], {}), today,
+                                    histories.get(ticker, {}))]
         return sorted(cases, key=_order)

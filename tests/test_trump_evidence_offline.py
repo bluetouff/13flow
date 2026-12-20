@@ -398,6 +398,7 @@ esac
     def run(status=0, revision=sha, mode=None):
         extra = [mode] if mode else []
         slices, source, runtime = {"--contracts-only": (12, "contracts", "210min"),
+                                   "--history-only": (12, "history", "210min"),
                                    "--priority-only": (3, "priority", "55min"),
                                    "--retry-deferred": (1, "deferred", "20min"),
                                    "--score-sec": (1, "context-sec", "20min"),
@@ -437,6 +438,8 @@ esac
         assert result.returncode == 0 and "Score croisé" in result.stdout and "alignés" in result.stdout, result.stderr
         result = run(mode="--score-sec")
         assert result.returncode == 0 and "sans appel à Massive" in result.stdout and "alignés" in result.stdout
+        result = run(mode="--history-only")
+        assert result.returncode == 0 and "2/2 contrats" in result.stdout and "alignés" in result.stdout, result.stderr
         log["filingEvents"]["cursor"] -= 1
         (tmp_path / "log").write_text(json.dumps(log))
         assert "non alignés" in run(mode="--score-only").stderr

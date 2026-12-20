@@ -9,10 +9,11 @@ from pathlib import Path
 from .confluence_cache import read_cache, snapshot_stamp
 from .trump_anomaly import WEEKS, sequence
 from .trump_evidence import FRESHNESS_DAYS, LIMIT, SINCE, cik, day, decimal, seal
+from .trump_obligations import summary
 from .watch_metrics import ACCESSION
 
 FILE = "trump-context-v1.json"
-METHOD = "13f-contracts-officers-v1"
+METHOD = "13f-contracts-officers-v2"
 REVENUE_TAGS = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
 TAX_INCLUSIVE = "RevenueFromContractWithCustomerIncludingAssessedTax"
 ORDINARY = re.compile(r"(?:class [a-z0-9-]+ )?(?:common|ordinary)(?: stocks?| shares?)?"
@@ -142,28 +143,42 @@ def _timing(issuer, periods, today, ref):
     return confirmed, ceiling, window, counts
 
 
-def components(issuer, periods, today, ref):
-    amounts = totals(issuer["contracts"], periods, today)
+def quarters(source, periods, today, history):
+    amounts = totals(source, periods, today)
     if amounts is None:
         return None
-    current, previous, prior_end = amounts
+    revised, previous, prior_end = amounts
+    start = date.fromisoformat(periods[1]) + timedelta(days=1)
+    current = summary(source, start.isoformat(), periods[0], revised, history)
+    prior = (summary(source, start.replace(year=start.year - 1).isoformat(), prior_end, previous, history)
+             if previous is not None else None)
+    return current, prior, prior_end
+
+
+def components(issuer, periods, today, ref, history):
+    amounts = quarters(issuer["contracts"], periods, today, history)
+    if amounts is None:
+        return None
+    quarter, prior, prior_end = amounts
+    current = Decimal(quarter["close_usd"]) if quarter["close_usd"] is not None else None
+    previous = Decimal(prior["close_usd"]) if prior and prior["close_usd"] is not None else None
     revenue = ref.get("revenue")
-    positive = max(Decimal(0), current)
     season = weight = bp = None
-    if not positive:
+    if current is not None and current <= 0:
         season = weight = 0  # No positive obligations, regardless of either denominator.
-    elif previous is not None:
-        excess = max(0, positive - max(0, previous))
-        season = _points(10 * excess / positive)
-    if revenue:
+    elif current is not None and previous is not None:
+        excess = max(0, current - max(0, previous))
+        season = _points(10 * excess / current)
+    if revenue and current is not None:
         with localcontext() as ctx:
             ctx.prec = 60
             bp = current * 10000 / Decimal(revenue["usd"])
             weight = _points(min(10, max(0, bp) / 10))
             bp = format(bp.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f")
     timing, ceiling, window, filings = _timing(issuer, periods, today, ref)
-    return {"quarter_usd": format(current, "f"), "previous_end": prior_end,
-            "previous_usd": format(previous, "f") if previous is not None else None,
+    return {"quarter_usd": quarter["close_usd"], "previous_end": prior_end,
+            "previous_usd": prior["close_usd"] if prior else None,
+            "history": quarter, "previous_history": prior,
             "revenue": revenue, "revenue_bp": bp,
             "filings": filings, "window": window, "season": season, "weight": weight,
             "timing": timing if timing == ceiling else None, "timing_min": timing, "timing_max": ceiling}

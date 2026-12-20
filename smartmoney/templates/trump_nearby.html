@@ -93,7 +93,7 @@
         <summary>{{ 'Comment lire ce classement ?' if fr else 'How does the ranking work?' }}</summary>
         {% if fr %}
         <p>Entre {{ quarter(data.periods[1]) }} et {{ quarter(data.periods[0]) }}, on compare {{ data.selected }} gestionnaires de la sélection Trump à {{ data.others }} autres. Pour chaque titre, on mesure dans chaque groupe la part de ceux qui augmentent leur position moins la part de ceux qui la réduisent. On garde les {{ data.total }} plus grands écarts dans les deux sens. Les déclarations trimestrielles 13F ne datent pas les ordres des fonds.</p>
-        <p>On rapproche les achats déclarés depuis le {{ date_label(data.since) }} par les dirigeants des sociétés cotées (Form 4) et les signatures recensées par USAspending, même hors de ce trimestre. Chaque fiche regroupe les achats des dirigeants d’une même société à une même date. Deux fiches peuvent montrer le même contrat. Les montants des contrats indiquent les sommes nettes que l’État s’engage à verser. Ils peuvent changer. Les fiches arrondissent les montants. La chronologie donne les chiffres détaillés.</p>
+        <p>On rapproche les achats déclarés depuis le {{ date_label(data.since) }} par les dirigeants des sociétés cotées (Form 4) et les signatures recensées par USAspending, même hors de ce trimestre. Chaque fiche regroupe les achats des dirigeants d’une même société à une même date. Deux fiches peuvent montrer le même contrat. Les montants des contrats indiquent les sommes nettes que l’État s’engage à verser. On arrête chaque montant à la fin de sa fenêtre, y compris pour les 26 semaines de référence. Les avenants ultérieurs figurent à part. Les fiches arrondissent les montants. La chronologie donne les chiffres détaillés.</p>
         <p><b>Fréquence.</b> On teste 130 autres dates, du lundi au vendredi, sur 26 semaines. Pour chacune, on cherche un contrat dans les sept jours avant ou après. La dernière date testée précède l’achat d’au moins 15 jours. Plus la barre est remplie, plus la coïncidence est banale.</p>
         <p><b>Priorité.</b> On retient les cas où moins de 65 dates sur 130 donnent une signature. Les sept jours après l’achat doivent aussi dépasser en montant les sept jours avant. Le jour même, on ignore quel événement a eu lieu en premier.</p>
         <p>On compare ensuite le montant signé après l’achat à 26 semaines antérieures, en laissant de côté les 15 jours de la fiche. On garde les semaines où l’État a engagé une somme nette positive. Il en faut au moins quatre. Le montant doit dépasser celui d’au moins 75 % de ces semaines.</p>
@@ -101,7 +101,7 @@
         <p>Dans chaque groupe, les rapprochements les plus rares passent en premier, puis ceux qui dépassent le plus de semaines positives en proportion. À égalité, on privilégie le nombre de dirigeants distincts puis le montant de leurs achats retenus. Ces seuils sont des choix de méthode. Ils ne mesurent pas la probabilité d’un délit.</p>
         {% else %}
         <p>From {{ quarter(data.periods[1]) }} to {{ quarter(data.periods[0]) }}, we compare {{ data.selected }} managers in the Trump selection with {{ data.others }} others. For each security we subtract the share of managers reducing their position from the share increasing it. We keep the {{ data.total }} largest differences in either direction. Quarterly 13F reports cannot date trades.</p>
-        <p>Starting on {{ date_label(data.since) }}, we compare issuer officers’ Form 4 purchases with USAspending awards, even outside that quarter. Each entry groups purchases for one company on one date. The same award can appear in more than one entry. Federal obligations can change. Cards show rounded amounts. The timeline gives the full figures.</p>
+        <p>Starting on {{ date_label(data.since) }}, we compare issuer officers’ Form 4 purchases with USAspending awards, even outside that quarter. Each entry groups purchases for one company on one date. The same award can appear in more than one entry. Each window, including each of the 26 reference weeks, uses obligations through its last day. Later amendments appear separately. Cards show rounded amounts. The timeline gives the full figures.</p>
         <p><b>Frequency.</b> Over 26 weeks, how many Monday to Friday dates also had an award within seven days? The 130 dates end at least 15 days before the purchase. A longer bar means the timing is more common.</p>
         <p><b>Priority.</b> Frequency must be below half. Net obligations in the seven days following the purchase must exceed the preceding seven days and beat at least 75% of positive weeks in the 26 weeks before the 15-day window. At least four positive weeks are required. The order of same-day events is unknown.</p>
         <p>Only priced ordinary share purchases with an unchecked trading plan box contribute to priority. Pending filings, missing prices or unknown plan flags prevent top priority. Cases needing confirmation come next, followed by routine, incomplete and excluded cases, then purchases with no later award.</p>
@@ -139,7 +139,13 @@
         <div>
           <span>{{ label }}</span>
           <strong>{{ count(w.count) }} {{ ('contrats' if w.count > 1 else 'contrat') if fr else ('award' if w.count == 1 else 'awards') }}</strong>
-          {% if w.count %}<small>{{ amount(w.amount, w.amount is not none and w.amount|abs >= 100000) }}</small>{% endif %}
+          {% if w.count %}
+          <small>{{ amount(w.amount, w.amount is not none and w.amount|abs >= 100000) }}</small>
+          <small>{{ 'Au' if fr else 'Through' }} {{ date_label(w.end) }}</small>
+          {% if w.revised is not none and w.amount != w.revised %}
+          <small>{{ 'Au' if fr else 'As of' }} {{ date_label(c.revised_through) }} · {{ amount(w.revised, true) }}</small>
+          {% endif %}
+          {% endif %}
         </div>
         {% endfor %}
       </div>

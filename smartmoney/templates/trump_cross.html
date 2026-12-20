@@ -5,6 +5,27 @@
 </div>
 {% if x %}
 <p>13F · {{ score_label(x.base) }} / 70{% if x.score is none %} · {{ 'La fourchette couvre les points encore incertains.' if fr else 'The range covers points still in question.' }}{% endif %}</p>
+{% set h = x.history %}
+{% if h.count %}
+<h4>{{ 'Engagements fédéraux sur les contrats signés au' if fr else 'Federal obligations on awards signed in' }} {{ quarter(h.end) }}</h4>
+<div class="cross-grid federal-history">
+  <div>
+    <span>{{ 'À la signature' if fr else 'At signing' }}</span>
+    <strong>{{ amount(h.initial_usd) }}</strong>
+    <small>{{ h.verified }} / {{ h.count }} {{ 'historiques vérifiés' if fr else 'award histories verified' }}</small>
+  </div>
+  <div class="federal-close">
+    <span>{{ 'Clôture du' if fr else 'Quarter end' }} {{ date_label(h.end) }}</span>
+    <strong>{{ amount(h.close_usd) }}</strong>
+    <small>{{ ('Montant retenu pour le score' if fr else 'Used for scoring') if h.close_usd is not none else ('Historique incomplet' if fr else 'Incomplete history') }}</small>
+  </div>
+  <div>
+    <span>{{ 'Au' if fr else 'As of' }} {{ date_label(h.through) }}</span>
+    <strong>{{ amount(h.revised_usd) }}</strong>
+    {% if h.later_usd is not none %}<small>{{ 'Variation depuis la clôture' if fr else 'Change since close' }} · {{ amount(h.later_usd) }}</small>{% endif %}
+  </div>
+</div>
+{% endif %}
 <div class="cross-grid">
   <div>
     <span>{{ 'Saisonnalité' if fr else 'Seasonality' }}</span>
@@ -16,7 +37,7 @@
     <span>{{ 'Poids économique' if fr else 'Economic weight' }}</span>
     <strong>{{ points(x.weight) }}</strong>
     {% if x.revenue %}
-    <small>{{ x.revenue_bp|replace('.', ',' if fr else '.') }} {{ bp }} · {{ 'CA annuel' if fr else 'Annual sales' }} {{ amount(x.revenue.usd, true) }}</small>
+    <small>{% if x.revenue_bp is not none %}{{ x.revenue_bp|replace('.', ',' if fr else '.') }} {{ bp }} · {% endif %}{{ 'CA annuel' if fr else 'Annual sales' }} {{ amount(x.revenue.usd, true) }}</small>
     <small>{{ 'Exercice clos le' if fr else 'Year ended' }} {{ date_label(x.revenue.end) }}</small>
     <small>{% if x.revenue.massive_filed is defined %}Massive · {% endif %}<a href="{{ sec_url(row.issuer_cik, x.revenue.accession) }}{{ x.revenue.accession }}-index.htm" rel="noreferrer">SEC {{ x.revenue.form|default('') }} {{ date_label(x.revenue.filed) }} ↗</a></small>
     {% else %}<small>{{ 'CA annuel non vérifié' if fr else 'Annual sales unverified' }}</small>{% endif %}

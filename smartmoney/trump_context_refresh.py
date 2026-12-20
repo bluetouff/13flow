@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from zipfile import ZipFile
 
-from . import trump_context as context, trump_evidence as evidence, trump_purchases as purchases
+from . import trump_context as context, trump_evidence as evidence, trump_obligations, trump_purchases as purchases
 from .confluence_cache import database_stamp, snapshot_stamp
 from .confluence_checkpoint import ConfluencePending, atomic_json
 from .edgar import RateLimiter
@@ -203,15 +203,19 @@ def refresh(directory, db_path, checkpoint, sec, today, *, sec_only=False):
     if not issuers:
         raise ValueError("Verified evidence required")
     old, _ = context.references(directory, uncached, panel, today)
+    histories, _ = trump_obligations.read(directory, uncached, issuers, panel, today, stamp)
     flags = plans(checkpoint.directory, issuers)
     records, pending = {}, set()
-    for issuer in issuers.values():
+    for ticker, issuer in issuers.items():
         number = issuer["cik"]
         revenue = old["issuers"].get(number, {}).get("revenue")
         records[number] = {"plans": flags[number], "revenue": revenue}
-        amounts = context.totals(issuer["contracts"], panel["periods"], today)
-        if amounts and amounts[0] > 0 and revenue is None:
-            pending.add(number)
+        amounts = context.quarters(issuer["contracts"], panel["periods"], today, histories.get(ticker, {}))
+        if amounts and revenue is None:
+            # Before reconstruction the revised amount can guide reference collection only.
+            amount = amounts[0]["close_usd"]
+            if Decimal(amount if amount is not None else amounts[0]["revised_usd"]) > 0:
+                pending.add(number)
 
     key = None if sec_only else os.environ.get("MASSIVE_API_KEY")
     rate = RateLimiter(1 / 13)

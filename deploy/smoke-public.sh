@@ -1155,6 +1155,15 @@ import json, pathlib, sys
 root = pathlib.Path(sys.argv[1]).parent
 base = json.loads((root / 'anomaly.json').read_text())
 coverage = data['cross_coverage']
+from decimal import Decimal
+def reconciled(h, end, amount):
+    if h is None:
+        return amount is None
+    if not (h['end'] == end <= h['through'] and 0 <= h['verified'] <= h['count'] and h['close_usd'] == amount):
+        return False
+    if h['verified'] < h['count']:
+        return h['initial_usd'] is amount is h['later_usd'] is None
+    return h['initial_usd'] is not None and Decimal(amount) + Decimal(h['later_usd']) == Decimal(h['revised_usd'])
 values = [r['cross'] for r in data['rows'] if r['cross'] is not None]
 def bounded(row):
     x = row['cross']
@@ -1163,6 +1172,9 @@ def bounded(row):
     amounts = [x['season'], x['weight']]
     low = x['base'] + sum(v for v in amounts if v is not None)
     return (row['anomaly'] and row['contracts']['status'] == 'checked' and not row['contracts']['stale']
+            and x['history'] and reconciled(x['history'], data['periods'][0], x['quarter_usd'])
+            and reconciled(x['previous_history'], x['previous_end'], x['previous_usd'])
+            and (x['quarter_usd'] is not None or x['weight'] is x['season'] is x['revenue_bp'] is None)
             and abs(x['base'] - 0.7 * row['anomaly']['score']) < 0.051
             and all(v is None or 0 <= v <= 10 for v in amounts)
             and 0 <= x['timing_min'] <= x['timing_max'] <= 10
@@ -1170,7 +1182,8 @@ def bounded(row):
             and x['min'] == round(low + x['timing_min'], 1)
             and x['max'] == round(low + 10 * amounts.count(None) + x['timing_max'], 1)
             and x['score'] == (x['min'] if x['min'] == x['max'] else None))
-ok = (data['cross_method'] == '13f-contracts-officers-v1'
+ok = (data['cross_method'] == '13f-contracts-officers-v2'
+      and 0 <= data['history_coverage']['verified'] <= data['history_coverage']['count']
       and all(data[k] == base[k] for k in ('anomaly_method', 'observed', 'periods', 'total', 'scored'))
       and 0 <= coverage['exact'] <= coverage['available'] <= data['scored']
       and len(data['rows']) == len(base['rows']) and len(values) == min(coverage['available'], len(data['rows']))

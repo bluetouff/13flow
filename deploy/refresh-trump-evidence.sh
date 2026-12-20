@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --contracts-only | --score-only | --score-sec]" >&2
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec || $2 == --history-only ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --contracts-only | --score-only | --score-sec | --history-only]" >&2
   exit 2
 }
 cd /opt/13flow
@@ -17,6 +17,11 @@ elif [[ ${2:-} == --retry-deferred ]]; then
   slices=1
   runtime=20min
   echo "Reprise manuelle pour une seule société différée, sous réserve du délai de pause."
+elif [[ ${2:-} == --history-only ]]; then
+  source=history
+  slices=12
+  runtime=210min
+  echo "Historique USAspending des contrats déjà identifiés. Aucun téléchargement 13F ou Form 4."
 elif [[ ${2:-} == --contracts-only ]]; then
   source=contracts
   slices=12
@@ -99,7 +104,8 @@ if not report["total"] or b'id="divergences" data-panel="ready"' not in fetch("/
 rows = list(report["rows"])
 for page in range(2, report["pages"] + 1):
     rows.extend(view(root, cached, panel, ranking, "", page, today)["rows"])
-score_only = sys.argv[2:] in (["--score-only"], ["--score-sec"])
+history_only = sys.argv[2:] == ["--history-only"]
+score_only = history_only or sys.argv[2:] in (["--score-only"], ["--score-sec"])
 if score_only:
     from smartmoney.trump_anomaly import read
     from smartmoney.trump_evidence import LIMIT
@@ -107,8 +113,15 @@ if score_only:
     expected = view(root, cached, panel, ranking, "", 1, today, scoring=scoring, sort="cross")
     coverage = expected["cross_coverage"]
     if (json.loads(fetch("/api/trump?level=divergences&sort=cross")) != expected
-            or coverage["as_of"] != today or not coverage["available"]):
+            or (not history_only and coverage["as_of"] != today) or not coverage["available"]):
         sys.exit("Score croisé indisponible ou différent du calcul local. Vérifier la couverture.")
+    if history_only:
+        history = expected["history_coverage"]
+        print(f'Engagements à la clôture · {history["verified"]}/{history["count"]} contrats du trimestre.')
+        if history["count"] and not history["verified"]:
+            sys.exit("Aucun engagement du trimestre reconstitué.")
+        if not any(row["purchases"]["status"] == "checked" for row in rows):
+            sys.exit("Aucun relevé Form 4 conservé.")
     print(f'Score croisé · {coverage["available"]} titres dont {coverage["exact"]} scores complets, '
           f'{coverage["revenue"]} chiffres d’affaires vérifiés.')
 targeted = sys.argv[2:] in (["--priority-only"], ["--retry-deferred"])

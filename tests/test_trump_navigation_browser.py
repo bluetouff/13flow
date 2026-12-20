@@ -121,3 +121,45 @@ def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, mo
         click('.compare-tabs a[href*="view=higher"]')
         visible(".compare-tabs")
         browser.close()
+
+
+def test_history_and_dated_changes_fit_mobile_and_desktop(tmp_path, monkeypatch):
+    from tests.test_trump_obligations_offline import fixture, response
+    from smartmoney import trump_evidence_refresh as job
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    db, _ = fixture(tmp_path)
+    monkeypatch.setattr(job, "_raw", lambda *a, payload, **kw: response(payload))
+    job.collect(tmp_path, db, "User test@offline.test", 1, ("history",))
+    api = client(tmp_path, monkeypatch)
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.netloc != "test.invalid" or not (url.path in ("/trump", "/fr/trump") or url.path.startswith("/assets/")):
+            return route.abort()
+        reply = api.get(url.path + ("?" + url.query if url.query else ""))
+        route.fulfill(status=reply.status_code, content_type=reply.content_type, body=reply.data)
+
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("No local Chromium installation for Playwright")
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.route("**/*", serve)
+        for width in (320, 1440):
+            page.set_viewport_size({"width": width, "height": 850})
+            for lang in ("/fr", ""):
+                root = "https://test.invalid" + lang + "/trump?level=divergences"
+                page.goto(root + "&sort=cross&q=X00")
+                assert "180" in page.locator(".federal-close").inner_text()
+                page.locator(".evidence-timeline details summary").first.click()
+                assert "P1" in page.locator(".evidence-timeline details[open]").inner_text()
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                assert page.locator(".federal-history *, .evidence-timeline details").evaluate_all(
+                    "els => els.every(e => !e.clientWidth || e.scrollWidth <= e.clientWidth + 1)")
+                page.goto(root + "&nearby=1")
+                windows = page.locator(".nearby-windows").first.inner_text()
+                assert "180" in windows and "203" in windows
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        browser.close()

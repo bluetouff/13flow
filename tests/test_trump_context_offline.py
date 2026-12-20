@@ -9,6 +9,7 @@ import requests
 
 from smartmoney import trump_context as ctx, trump_context_refresh as worker
 from smartmoney import trump_evidence as evidence, trump_evidence_refresh as job
+from smartmoney import trump_obligations as obligations
 from smartmoney.confluence_checkpoint import ConfluenceCheckpoint
 from tests.test_trump_anomaly_offline import prepared, TARGET
 from tests.test_trump_evidence_offline import _snapshot
@@ -40,8 +41,12 @@ def refs(flag=False):
             "plans": {ACC: ["2026-06-11", flag]} if flag is not None else {}}
 
 
+def initial(r):
+    return {e["id"]: [[e["date"], "0", e["amount_usd"]]] for e in (r["contracts"] or {}).get("events", [])}
+
+
 def cross(r, ref, today=TODAY):
-    return ctx.combine({"score": 80}, ctx.components(r, PERIODS, today, ref))
+    return ctx.combine({"score": 80}, ctx.components(r, PERIODS, today, ref, initial(r)))
 
 
 @pytest.mark.parametrize("ledger", [False, True])
@@ -51,6 +56,11 @@ def test_same_quarter_signed_amounts_and_plan_bounds(ledger):
         r["contracts"].update(ledger={"monthly": {"2025-06": "50.00", "2026-06": "100.00", "2026-03": "9000"},
                                       "days": {"2025-06-30": 1, "2026-06-17": 2, "2026-03-01": 1}}, events=[])
     x = cross(r, refs())
+    if ledger:
+        assert x["quarter_usd"] is x["previous_usd"] is x["weight"] is x["season"] is None
+        assert x["history"]["revised_usd"] == "100.00" and x["previous_history"]["revised_usd"] == "50.00"
+        assert x["score"] is None and (x["min"], x["max"]) == (66, 86)
+        return
     assert (x["quarter_usd"], x["previous_usd"], x["previous_end"]) == ("100.00", "50.00", "2025-06-30")
     assert (x["base"], x["season"], x["weight"], x["revenue_bp"]) == (56, 5, 5, "50.0000")
     assert x["score"] == x["min"] == x["max"] == 76 and x["window"]["count"] == 2
@@ -274,6 +284,8 @@ def install(tmp_path, db):
         r[part].update(through=today, as_of=today)
     raw["issuers"] = {"X00": r}
     (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(raw)))
+    history = {**raw, "as_of": today, "issuers": {"X00": {"source": obligations.source_key(r), "awards": initial(r)}}}
+    (tmp_path / obligations.FILE).write_text(json.dumps(evidence.seal(history)))
     work = tmp_path / "trump-evidence"
     work.mkdir(exist_ok=True)
     archive(work, "false")

@@ -156,7 +156,7 @@ def read(directory, cached, panel, prepared, limit, version):
         return None, {}
 
 
-def _week_amounts(awards, purchase):
+def _week_amounts(awards, purchase, history):
     # Older large ledgers have counts by day but only amounts by month.
     # Never spread a month's obligations over its signing days.
     if "ledger" in awards:
@@ -167,11 +167,21 @@ def _week_amounts(awards, purchase):
         for row in awards["events"]:
             offset = (date.fromisoformat(row["date"]) - purchase).days
             if -WEEKS * 7 < offset <= 7:
-                amounts[WEEKS + (offset - 1) // 7] += Decimal(row["amount_usd"])
-        return format(amounts[-1], "f"), format(median(amounts[:-1]), "f")
+                week = (offset - 1) // 7
+                index = WEEKS + week
+                if history is None:  # Preserve the non-contextual anomaly API.
+                    amounts[index] += Decimal(row["amount_usd"])
+                elif row["id"] not in history:
+                    amounts[index] = None
+                elif amounts[index] is not None:
+                    from .trump_obligations import at
+                    end = purchase + timedelta(days=(week + 1) * 7)
+                    amounts[index] += at(history[row["id"]], end.isoformat())
+        return (format(amounts[-1], "f") if amounts[-1] is not None else None,
+                format(median(amounts[:-1]), "f") if None not in amounts[:-1] else None)
 
 
-def sequence(issuer, periods, today, since, freshness, *, purchase_dates=None):
+def sequence(issuer, periods, today, since, freshness, *, purchase_dates=None, history=None):
     """For each distinct purchase date compare the next seven days to 26 prior weeks."""
     awards, buys = issuer.get("contracts"), issuer.get("purchases")
     if not awards or not buys or buys["review"]:
@@ -216,6 +226,6 @@ def sequence(issuer, periods, today, since, freshness, *, purchase_dates=None):
               "count": count, "prior_median": typical, "lower": lower, "weeks": WEEKS}
     if purchase_dates is not None:
         return result  # The quarterly score only uses counts.
-    amount, typical_amount = _week_amounts(awards, d)
+    amount, typical_amount = _week_amounts(awards, d, history)
     return {**result, "tested": len(dates), "through": through,
             "amount_usd": amount, "prior_median_usd": typical_amount}

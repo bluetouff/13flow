@@ -8,7 +8,7 @@ import pytest
 
 from smartmoney import trump_evidence as evidence, trump_nearby as nearby
 from smartmoney.watch_store import refresh
-from tests.test_trump_context_offline import CIK, TODAY, record, refs
+from tests.test_trump_context_offline import CIK, TODAY, initial, record, refs
 from tests.test_trump_evidence_offline import _snapshot
 from tests.test_trump_offline import seed
 from tests.test_watch_panel_offline import client
@@ -24,12 +24,13 @@ def example(*orders):
     event.update(shares="100", unit_price_usd="11.327", price_verified=True)
     # Four distinct, positive weeks in the history. Ties never count as lower.
     history = [(-175, "10"), (-133, "20"), (-91, "30"), (-49, "40")]
-    issuer["contracts"]["events"] = [{"date": day(i), "amount_usd": amount} for i, amount in history + list(orders)]
+    issuer["contracts"]["events"] = [{"date": day(i), "amount_usd": amount, "id": str(j)}
+                                     for j, (i, amount) in enumerate(history + list(orders))]
     return issuer
 
 
 def assess(issuer, ref=None, today=TODAY):
-    return nearby.ranking({"ABC": issuer}, {CIK: refs() if ref is None else ref}, today)
+    return nearby.ranking({"ABC": issuer}, {CIK: refs() if ref is None else ref}, today, {"ABC": initial(issuer)})
 
 
 def test_reference_windows_ignore_focal_awards_and_do_not_look_forward():
@@ -37,9 +38,9 @@ def test_reference_windows_ignore_focal_awards_and_do_not_look_forward():
     original = deepcopy(issuer)
     c, = assess(issuer)
     assert c["reason"] == "review" and c["tier"] == 0
-    assert c["before"] == {"count": 1, "amount": 9}
-    assert c["same"] == {"count": 1, "amount": 98000}
-    assert c["after"] == {"count": 2, "amount": 40}
+    assert c["before"] == {"count": 1, "amount": 9, "revised": 9, "end": day(-1)}
+    assert c["same"] == {"count": 1, "amount": 98000, "revised": 98000, "end": day(0)}
+    assert c["after"] == {"count": 2, "amount": 40, "revised": 40, "end": day(7)}
     assert c["history"]["positive"] == 4 and c["history"]["lower"] == 3
     assert c["next_day"] == 1 and c["calendar"][7] == (day(0), 1)
     assert c["paid"] == Decimal("1132.7")
@@ -80,7 +81,7 @@ def test_rank_distinct_officers_then_verified_amount_without_planned_lines():
     c["purchases"]["events"][1].update(owner_cik="0000000003", owner="Second", shares="1", accession="0000000003-26-000001")
     ref = refs()
     ref["plans"]["0000000003-26-000001"] = [day(1), False]
-    rows = nearby.ranking({"A": a, "B": b, "C": c}, {CIK: ref}, TODAY)
+    rows = nearby.ranking({"A": a, "B": b, "C": c}, {CIK: ref}, TODAY, dict.fromkeys("ABC", initial(a)))
     assert [(r["ticker"], r["buyers"]) for r in rows] == [("C", 2), ("B", 1), ("A", 1)]
     assert rows[1]["verified_usd"] == Decimal("2548.575")
     ref["plans"]["0000000003-26-000001"][1] = True
