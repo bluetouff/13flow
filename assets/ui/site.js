@@ -176,7 +176,64 @@
     refresh();
   }
 
+  function setupComparisonNavigation(container) {
+    // Keep the clicked row in place across server renders. Direct links and
+    // new tabs still use the section anchors, as do browsers without storage.
+    const key = "13flow-comparison-position";
+    let saved;
+    try {
+      const raw = sessionStorage.getItem(key);
+      if (raw) {
+        sessionStorage.removeItem(key);
+        saved = JSON.parse(raw);
+      }
+    } catch { return; }
+
+    for (const nav of container.querySelectorAll(".watch-levels, .compare-tabs")) {
+      const param = nav.classList.contains("watch-levels") ? "level" : "view";
+      const active = nav.querySelector("a[aria-current]");
+      if (active && !location.hash && saved?.param === param && saved.until > Date.now() &&
+          saved.value === new URL(location.href).searchParams.get(param) && Number.isFinite(saved.top)) {
+        function align() {
+          const header = document.querySelector(".site-header")?.getBoundingClientRect().bottom || 0;
+          const top = Math.max(header, Math.min(saved.top, innerHeight - nav.offsetHeight));
+          window.scrollBy(0, nav.getBoundingClientRect().top - top);
+        }
+        // Avoid competing with browser scroll anchoring during font swaps.
+        container.style.overflowAnchor = "none";
+        align();
+        active.focus({preventScroll: true});
+        const y = window.scrollY;
+        document.fonts.ready.then(() => {
+          if (window.scrollY === y && document.activeElement === active && !location.hash) align();
+          container.style.removeProperty("overflow-anchor");
+        });
+      }
+
+      nav.addEventListener("click", event => {
+        if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+            event.shiftKey || event.altKey) return;
+        const link = event.target.closest("a[href]");
+        if (!link || link.target || link.origin !== location.origin || link.pathname !== location.pathname) return;
+        if (link.search === location.search || (!location.search && link === active)) {
+          event.preventDefault();
+          return;
+        }
+        const url = new URL(link.href);
+        try {
+          sessionStorage.setItem(key, JSON.stringify({
+            param, value: url.searchParams.get(param), top: nav.getBoundingClientRect().top, until: Date.now() + 30000
+          }));
+        } catch { return; }
+        event.preventDefault();
+        url.hash = "";
+        location.assign(url);
+      });
+    }
+  }
+
   function setupComparison(container) {
+    setupComparisonNavigation(container);
     document.querySelectorAll(".langlinks a").forEach(link => {
       const url = new URL(link.href);
       url.search = location.search;
