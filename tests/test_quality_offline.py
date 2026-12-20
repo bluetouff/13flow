@@ -201,6 +201,53 @@ def test_quality_cache_filters_before_limit_and_detects_new_filing(tmp_path, mon
     assert len(calls) == 2
 
 
+def test_quality_summary_matches_report_without_loading_findings(tmp_path, monkeypatch):
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    path = tmp_path / "quality.db"
+    with _seed_quality_db(str(path)):
+        pass
+    client = create_app(str(path), open_mode=True).test_client()
+
+    fields = {"current_quarter", "current_review_items", "historical_review_items",
+              "current_status", "status"}
+    for threshold in (2, 100, 1101):
+        query = f"/api/data-quality?threshold={threshold}&limit=1"
+        full = client.get(query)
+        compact = client.get(query + "&view=summary")
+        assert compact.status_code == full.status_code == 200
+        assert client.get(query + "&view=full").json == full.json
+        report = full.json
+        decisions = report["quality_gate"]["funds"]
+        counts = {
+            "active_funds": len(decisions),
+            "signal_eligible_funds": sum(row["signal_eligible"] for row in decisions),
+            "comparable_funds": sum(row["moves_eligible"] for row in decisions),
+        }
+        assert compact.json == {
+            "summary": {field: report["summary"][field] for field in fields},
+            "quality_gate": {"summary": counts},
+            "confluence_caches": report["confluence_caches"],
+        }
+        assert len(compact.data) < len(full.data)
+    for suffix in ("view=other", "view=", "view=summary&view=full", "view=summary&threshold=abc"):
+        assert client.get("/api/data-quality?" + suffix).status_code == 400
+
+
+def test_empty_quality_summary_keeps_zero_counts_and_unavailable_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    response = create_app(str(tmp_path / "market.db"), open_mode=True).test_client().get(
+        "/api/data-quality?view=summary"
+    )
+    assert response.status_code == 200
+    assert response.json["summary"]["current_quarter"] is None
+    assert response.json["quality_gate"]["summary"] == {
+        "active_funds": 0, "signal_eligible_funds": 0, "comparable_funds": 0,
+    }
+    assert [(row["window_days"], row["status"]) for row in response.json["confluence_caches"]] == [
+        (30, "unavailable"), (90, "unavailable"), (180, "unavailable"),
+    ]
+
+
 def test_public_quality_surface_filters_legacy_ciks_when_registry_is_present():
     with tempfile.TemporaryDirectory() as d:
         db = str(Path(d) / "active-surface.db")

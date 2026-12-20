@@ -258,6 +258,8 @@ tr:hover td{background:var(--panel-2)}
 .section-bar>a{margin-left:auto;font-size:14px;font-weight:600}
 .excluded,.qrecord{display:grid;grid-template-columns:1fr 120px 2fr;align-items:center;gap:12px;padding:13px var(--pad);border-top:1px solid var(--line-soft);overflow-wrap:anywhere}
 .qsection{margin-bottom:16px}
+#qdetail-status:empty{padding:0;border:0}
+#qdetail-toggle[aria-disabled=true]{cursor:wait}
 .qsection summary{cursor:pointer;font:600 16px var(--sans);padding:16px var(--pad)}
 .qsection summary:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
 .qrecord,.qreasons,.qsnapshots{color:var(--muted);font:400 14px/1.5 var(--sans)}

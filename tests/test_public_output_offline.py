@@ -96,3 +96,5 @@ def test_anonymous_responses_exclude_operator_details(tmp_path, monkeypatch):
                 values = {key: fixtures[key] for key in rule.arguments}
                 check(method, rule.build(values)[1])
     check("GET", "/missing-page")
+    check("GET", "/api/data-quality?view=summary")
+    check("GET", "/api/data-quality?view=invalid")

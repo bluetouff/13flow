@@ -746,31 +746,42 @@ function qualityName(fund){
   return a;
 }
 
-async function vQuality(revision){
-  V.innerHTML=`<div class="section-bar"><h2>Data quality</h2><a href="/coverage">Coverage policy →</a></div>
-    <div class="stats" id="qstats"></div>
-    <section class="sheet eligibility">
-      <div class="sheet-h"><h3>Signal eligibility</h3><span class="meta" id="qeligibility"></span></div>
-      <div id="qexcluded"></div>
-    </section>
-    <p class="fineprint">Current-quarter issues are separated from historical anomalies. Changes require two consecutive, usable reports from the same manager. Suspect values are never rescaled automatically.</p>
-    <section class="sheet qsection" id="qcaches"><div class="sheet-h"><h3>Confluence snapshots</h3></div></section>
-    <section class="sheet qsection" id="qmanagers" hidden><div class="sheet-h"><h3>Reporting changes &amp; archives</h3></div></section>
-    <div id="qhistory"></div>`;
-  const q=await api("/api/data-quality?threshold=100&limit=500");
-  if(revision!==viewRevision) return;
-  const s=q.summary||{}, gate=q.quality_gate, decisions=gate?.funds;
-  const excluded=decisions?.filter(f=>!f.signal_eligible);
+function renderQualitySummary(q){
+  const s=q.summary||{}, gate=q.quality_gate?.summary;
+  document.getElementById("qstats").replaceChildren();
   renderStats("qstats",[
     ["Signal quarter",s.current_quarter],
-    ["Excluded funds",excluded?.length,s.current_review_items!=null?s.current_review_items+" current findings":null],
-    ["Comparable funds",gate?.summary?.comparable_funds,"Quarter over quarter"],
+    ["Excluded funds",gate ? gate.active_funds-gate.signal_eligible_funds : null,
+     s.current_review_items!=null?s.current_review_items+" current findings":null],
+    ["Comparable funds",gate?.comparable_funds,"Quarter over quarter"],
     ["Historical anomalies",s.historical_review_items,"No current impact"],
   ]);
-  const info=document.getElementById("qeligibility"), results=document.getElementById("qexcluded");
-  info.textContent="Eligibility data unavailable";
+  document.getElementById("qeligibility").textContent=gate
+    ? gate.signal_eligible_funds+" / "+gate.active_funds+" eligible for holdings"
+    : "Eligibility data unavailable";
+  const snapshots=node("div","qsnapshots");
+  const statuses={fresh:"Up to date",stale:"Out of date",scope_changed:"Scope changed · withheld",unverified:"Not verified · withheld"};
+  for(const c of q.confluence_caches||[]){
+    const card=node("div",c.status==="fresh"?"":"qwarning");
+    card.append(node("strong","",c.window_days+" days"),node("span","",statuses[c.status]||"Unavailable"));
+    if(c.generated_at) card.append(node("time","meta",c.generated_at));
+    snapshots.append(card);
+  }
+  document.getElementById("qcache-status").replaceChildren(
+    snapshots.childElementCount?snapshots:node("p","no-data","Snapshot status unavailable.")
+  );
+}
+
+function qualityDetails(q){
+  const s=q.summary||{}, decisions=q.quality_gate?.funds;
+  const content=document.createDocumentFragment();
+  const results=node("section","sheet qsection");
+  const heading=node("div","sheet-h");
+  heading.append(node("h3","","Fund eligibility details"));
+  results.append(heading);
+  content.append(results);
   if(Array.isArray(decisions)){
-    info.textContent=(decisions.length-excluded.length)+" / "+decisions.length+" eligible for holdings";
+    const excluded=decisions.filter(f=>!f.signal_eligible);
     for(const f of excluded){
       const line=node("div","excluded"), reasons=node("div","qreasons");
       for(const r of f.reasons){
@@ -789,28 +800,25 @@ async function vQuality(revision){
     if(!excluded.length) results.append(node("p","no-data",decisions.length?"All tracked funds are eligible for holdings.":"No tracked funds."));
     const first=decisions.filter(f=>f.signal_eligible&&f.moves_eligible===false);
     if(first.length) results.append(node("p","no-data","Holdings only, no comparable prior filing: "+first.map(f=>f.label).join(", ")+"."));
+  }else{
+    results.append(node("p","no-data","Fund eligibility details unavailable."));
   }
 
-  const caches=document.getElementById("qcaches");
-  const snapshots=node("div","qsnapshots");
-  const statuses={fresh:"Up to date",stale:"Out of date",scope_changed:"Scope changed · withheld",unverified:"Not verified · withheld"};
-  for(const c of q.confluence_caches||[]){
-    const card=node("div",c.status==="fresh"?"":"qwarning");
-    card.append(node("strong","",c.window_days+" days"),node("span","",statuses[c.status]||"Unavailable"));
-    if(c.generated_at) card.append(node("time","meta",c.generated_at));
-    snapshots.append(card);
-  }
-  caches.append(snapshots.childElementCount?snapshots:node("p","no-data","Snapshot status unavailable."));
-  const managers=document.getElementById("qmanagers");
-  for(const f of q.reporting_changes||[]){
-    managers.hidden=false;
-    const line=node("div","qrecord");
-    const detail=node("div","", "Archived since "+f.since+". ");
-    if(f.successor_cik) detail.append("Now reported by ",qualityName({label:f.reporting_managers[0],cik:f.successor_cik}),". Separate series.");
-    else if(f.reporting_managers) detail.append("Reported by "+f.reporting_managers.join("; ")+". No combined portfolio.");
-    else detail.append("Last available portfolio retained for reference.");
-    line.append(qualityName(f),qualitySource(f.cik,f.accession,"SEC "+f.form),detail);
-    managers.append(line);
+  if(q.reporting_changes?.length){
+    const managers=node("section","sheet qsection");
+    const header=node("div","sheet-h");
+    header.append(node("h3","","Reporting changes & archives"));
+    managers.append(header);
+    for(const f of q.reporting_changes){
+      const line=node("div","qrecord");
+      const detail=node("div","", "Archived since "+f.since+". ");
+      if(f.successor_cik) detail.append("Now reported by ",qualityName({label:f.reporting_managers[0],cik:f.successor_cik}),". Separate series.");
+      else if(f.reporting_managers) detail.append("Reported by "+f.reporting_managers.join("; ")+". No combined portfolio.");
+      else detail.append("Last available portfolio retained for reference.");
+      line.append(qualityName(f),qualitySource(f.cik,f.accession,"SEC "+f.form),detail);
+      managers.append(line);
+    }
+    content.append(managers);
   }
 
   const findings=[...q.warnings||[],...q.unit_scale_candidates||[],...q.amendment_warnings||[],...q.portfolio_warnings||[]];
@@ -833,8 +841,69 @@ async function vQuality(revision){
       line.append(qualityName(w.fund),qualitySource(w.fund.cik,f.accession,f.report_date),detail);
       section.append(line);
     }
-    document.getElementById("qhistory").append(section);
+    content.append(section);
   }
+  return content;
+}
+
+async function vQuality(revision){
+  V.innerHTML=`<div class="section-bar"><h2>Data quality</h2><a href="/coverage">Coverage policy →</a></div>
+    <p class="meta" id="qloading" role="status">Loading quality summary…</p>
+    <div id="qoverview" hidden>
+      <div class="stats" id="qstats"></div>
+      <section class="sheet qsection">
+        <div class="sheet-h"><h3>Signal eligibility</h3><span class="meta" id="qeligibility"></span></div>
+        <button type="button" class="more-rows" id="qdetail-toggle" aria-controls="qdetails" aria-expanded="false">Show audit details</button>
+        <p class="sheet-note" id="qdetail-status" role="status"></p>
+      </section>
+      <div id="qdetails" hidden></div>
+      <section class="sheet qsection" id="qcaches">
+        <div class="sheet-h"><h3>Confluence snapshots</h3></div><div id="qcache-status"></div>
+      </section>
+      <p class="fineprint">Current-quarter issues are separated from historical anomalies. Changes require two consecutive, usable reports from the same manager. Suspect values are never rescaled automatically.</p>
+    </div>`;
+  const reportPath="/api/data-quality?threshold=100&limit=500";
+  const summary=await api(reportPath+"&view=summary");
+  if(revision!==viewRevision) return;
+  renderQualitySummary(summary);
+  document.getElementById("qloading").hidden=true;
+  document.getElementById("qoverview").hidden=false;
+
+  const button=document.getElementById("qdetail-toggle"), details=document.getElementById("qdetails");
+  const status=document.getElementById("qdetail-status");
+  let loading=false, loaded=false;
+  function showDetails(show){
+    details.hidden=!show;
+    button.setAttribute("aria-expanded",String(show));
+    button.textContent=show?"Hide audit details":"Show audit details";
+  }
+  button.addEventListener("click",async ()=>{
+    if(loading || revision!==viewRevision) return;
+    if(loaded){ showDetails(details.hidden); return; }
+    loading=true;
+    button.setAttribute("aria-disabled","true");
+    status.textContent="Loading detailed diagnostics…";
+    try{
+      const report=await api(reportPath,fetch(reportPath,{
+        cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(10000)
+      }));
+      if(revision!==viewRevision) return;
+      const content=qualityDetails(report);
+      // Refresh counts from the same response as the rows if a new filing arrived.
+      renderQualitySummary(report);
+      details.replaceChildren(content);
+      loaded=true;
+      status.textContent="";
+      showDetails(true);
+    }catch{
+      if(revision!==viewRevision) return;
+      status.textContent="Detailed diagnostics unavailable. Try again.";
+      button.textContent="Retry audit details";
+    }finally{
+      loading=false;
+      button.removeAttribute("aria-disabled");
+    }
+  });
 }
 
 //=================== auth UI ===================

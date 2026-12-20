@@ -1009,8 +1009,16 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                           "responses": {"200": {"description": "Overlap matrix"}}}},
                 "/api/coverage": {"get": {"summary": "Ticker-resolution coverage",
                                            "responses": {"200": {"description": "Coverage report"}}}},
-                "/api/data-quality": {"get": {"summary": "Read-only data-quality warnings",
-                                               "responses": {"200": {"description": "Quality report"}}}},
+                "/api/data-quality": {"get": {
+                    "summary": "Read-only data-quality warnings",
+                    "parameters": [
+                        {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["full", "summary"]},
+                         "description": "Use summary for quality counts and snapshot status without detailed findings."},
+                    ],
+                    "responses": {"200": {"description": "Quality report"},
+                                  "400": {"description": "Invalid query parameters"},
+                                  "503": {"description": "Quality snapshot changed during the request"}},
+                }},
                 "/api/signals/confluence": {"get": {
                     "summary": "Confluence signal screen",
                     "parameters": [
@@ -1883,6 +1891,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @app.get("/api/data-quality")
     def data_quality_ep():
         from .confluence_cache import cache_statuses
+        view = request.args.getlist("view")
+        if view not in ([], ["full"], ["summary"]):
+            return jsonify(error="invalid_quality_view"), 400
         threshold = clean_float(request.args.get("threshold"), 100.0, 2.0, 10000.0)
         limit = clean_int(request.args.get("limit"), 100, 1, 500)
         version = _market_stamp() if read_only else None
@@ -1893,7 +1904,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             )
         else:
             snapshot = _quality_for_version(None)
-        report = quality_view(snapshot, threshold, limit)
+        report = quality_view(snapshot, threshold, limit, summary_only=view == ["summary"])
         # Confluence files and their 26h deadlines change independently of SQLite.
         report["confluence_caches"] = cache_statuses(
             db_path, _cache_dir, receipt_for=app.extensions["confluence_receipt"])
