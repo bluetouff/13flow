@@ -13,7 +13,7 @@
   {{ icon('bars') }} <strong>{{ trump_title }}</strong> <span>37 tracked filers · Compare quarterly portfolios</span> {{ icon('arrow') }}
 </a>
 {% endif %}
-<section class="sheet directory {{ kind }}-list" aria-label="{{ title }}">
+<section class="sheet directory {{ kind }}-list">
   {% if rows %}
   <div class="filters" data-js>
     <label class="filter-field">
@@ -37,14 +37,16 @@
     </select>
   </div>
   {% if funds %}{{ gradient() }}{% endif %}
+  <div class="directory-scroll" role="region" aria-labelledby="directory-caption" tabindex="0">
   <table>
+    <caption class="sr" id="directory-caption">{{ title }}</caption>
     <thead>
       {% if funds %}
-      <tr><th>Fund</th><th>Report date</th><th>13F value</th><th class="series">Value trend</th></tr>
+      <tr><th scope="col">Fund</th><th scope="col">Report date</th><th scope="col">13F value</th><th scope="col" class="series">Value trend</th></tr>
       {% elif stocks %}
-      <tr><th>Ticker</th><th>Funds</th><th>Value</th><th>SEC</th></tr>
+      <tr><th scope="col">Ticker</th><th scope="col">Funds</th><th scope="col">Value</th><th scope="col">SEC</th></tr>
       {% else %}
-      <tr><th>Ticker</th><th>Score</th><th>Quadrant</th><th>Rationale</th></tr>
+      <tr><th scope="col">Ticker</th><th scope="col">Score</th><th scope="col">Quadrant</th><th scope="col">Rationale</th></tr>
       {% endif %}
     </thead>
     <tbody>
@@ -80,6 +82,7 @@
     {% endif %}
     </tbody>
   </table>
+  </div>
   <button type="button" class="more-rows" data-js hidden>Show more</button>
   <p class="no-data" hidden>No results. Try another name or clear the search.</p>
   {% else %}

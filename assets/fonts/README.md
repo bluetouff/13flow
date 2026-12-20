@@ -9,7 +9,15 @@ Families:
 - Hanken Grotesk: body/UI face.
 - Geist Mono: tabular and technical UI face.
 
-The files were downloaded from the Google Fonts CDN and are kept unmodified. Before adding
-or replacing a family, verify the upstream font license and keep the public UI dependency-free:
-HTML must load `/assets/fonts/13flow-fonts.css`, and the CSP must keep `style-src` and
-`font-src` on `'self'`.
+The original TTFs are kept unmodified as fallbacks. The WOFF2 copies compress the same
+font tables without subsetting or changing the glyphs or naming data. They are distributed
+under the [SIL Open Font License 1.1](OFL.txt). To regenerate a copy with FontTools and its
+optional Brotli support:
+
+```sh
+fonttools ttLib.woff2 compress --no-glyf-transform -o <face>.woff2 <face>.ttf
+```
+
+Public pages use `/assets/fonts/13flow-fonts-v2.css`. Both versions of the stylesheet
+remain available because the font route serves files with immutable caching. Use a new
+URL when changing a published stylesheet or font, and keep fonts on the same origin.

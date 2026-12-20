@@ -2,17 +2,44 @@
   "use strict";
   const root = document.documentElement;
   root.classList.add("js");
-  if (location.pathname === "/signals") root.classList.add("signals-pending");
-  try {
-    if (localStorage.getItem("13flow-theme") === "dark") root.dataset.theme = "dark";
-  } catch { /* Storage is optional. */ }
+  const isComposing = event => event.isComposing || event.keyCode === 229;
+
+  function setupTheme(button) {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    const system = matchMedia("(prefers-color-scheme: dark)");
+    const key = "13flow-theme";
+    const systemScheme = () => system.matches ? "dark" : "light";
+    const renderedScheme = () => meta.content === "light dark" ? systemScheme() : meta.content;
+    const sync = () => button.setAttribute("aria-pressed", String(renderedScheme() === "dark"));
+    button.addEventListener("click", () => {
+      const next = renderedScheme() === "dark" ? "light" : "dark";
+      const followSystem = next === systemScheme();
+      meta.content = followSystem ? "light dark" : next;
+      try {
+        if (followSystem) localStorage.removeItem(key);
+        else localStorage.setItem(key, next);
+      } catch { /* The change still works for this page. */ }
+      sync();
+    });
+    system.addEventListener("change", sync);
+    window.addEventListener("storage", event => {
+      if (event.key !== key && event.key !== null) return;
+      try {
+        const saved = localStorage.getItem(key);
+        meta.content = saved === "light" || saved === "dark" ? saved : "light dark";
+      } catch { return; }
+      sync();
+    });
+    sync();
+  }
 
   function setupFinder(dialog) {
     const fr = root.lang === "fr";
     const field = dialog.querySelector("input");
     const list = dialog.querySelector(".find-matches");
     const status = dialog.querySelector(".find-status");
-    let funds, loading;
+    const trigger = document.querySelector(".search-trigger");
+    let funds, loading, invoker;
 
     function result(path, label, detail) {
       const link = document.createElement("a");
@@ -47,8 +74,9 @@
       }
     }
 
-    async function open() {
+    async function open(from) {
       if (dialog.open) return;
+      invoker = from instanceof HTMLElement && from !== document.body ? from : trigger;
       dialog.showModal();
       field.select();
       if (funds || loading) return;
@@ -62,20 +90,34 @@
       render();
     }
 
-    document.querySelector(".search-trigger").addEventListener("click", open);
+    trigger.addEventListener("click", () => open(trigger));
     document.addEventListener("keydown", event => {
-      if (event.key !== "/" || event.ctrlKey || event.altKey || event.metaKey ||
-          event.target.closest("input,textarea,select,[contenteditable]") || dialog.open) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== "k" || isComposing(event) || dialog.open ||
+          event.defaultPrevented || event.target.closest?.("input,textarea,select,[contenteditable]")) return;
       event.preventDefault();
-      open();
+      open(document.activeElement);
     });
-    dialog.querySelector("button").addEventListener("click", () => dialog.close());
-    dialog.addEventListener("click", event => {
-      if (event.target === dialog) dialog.close();
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) invoker?.focus({ preventScroll: true });
     });
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      // Older browsers only dismiss modals through Escape or the form button.
+      dialog.addEventListener("click", event => {
+        if (event.target !== dialog) return;
+        const { left, right, top, bottom } = dialog.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+          dialog.close();
+        }
+      });
+    }
     field.addEventListener("input", render);
     dialog.addEventListener("keydown", event => {
-      if (event.key === "Enter" && event.target === field) list.firstElementChild?.click();
+      if (isComposing(event)) return;
+      if (event.key === "Enter" && event.target === field) {
+        event.preventDefault();
+        list.firstElementChild?.click();
+      }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
       const items = [field, ...list.children];
@@ -176,7 +218,10 @@
       lookup.querySelector("button").addEventListener("click", search);
       field.addEventListener("input", () => field.setCustomValidity(""));
       field.addEventListener("keydown", event => {
-        if (event.key === "Enter") search();
+        if (event.key === "Enter" && !isComposing(event)) {
+          event.preventDefault();
+          search();
+        }
       });
     }
 
@@ -202,30 +247,22 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     const theme = document.querySelector(".theme");
-    theme?.setAttribute("aria-pressed", String(root.dataset.theme === "dark"));
-    theme?.addEventListener("click", () => {
-      const dark = root.dataset.theme !== "dark";
-      root.dataset.theme = dark ? "dark" : "light";
-      theme.setAttribute("aria-pressed", String(dark));
-      try { localStorage.setItem("13flow-theme", root.dataset.theme); } catch { /* Optional. */ }
-    });
+    if (theme) setupTheme(theme);
 
-    const menu = document.querySelector(".menu");
-    const links = document.getElementById("primary-links");
-    function toggle(open) {
-      links.classList.toggle("open", open);
-      menu.setAttribute("aria-expanded", String(open));
-    }
-    menu?.addEventListener("click", () => toggle(!links.classList.contains("open")));
-    document.addEventListener("click", event => {
-      if (menu && !menu.contains(event.target)) toggle(false);
-    });
-    document.addEventListener("keydown", event => {
-      if (event.key === "Escape" && links?.classList.contains("open")) {
-        toggle(false);
-        menu.focus();
+    const menu = document.querySelector(".mobile-nav");
+    if (menu) {
+      function dismissOutside(event) {
+        if (menu.open && !menu.contains(event.target)) menu.open = false;
       }
-    });
+      document.addEventListener("click", dismissOutside);
+      document.addEventListener("focusin", dismissOutside);
+      menu.addEventListener("keydown", event => {
+        if (!menu.open || event.key !== "Escape") return;
+        event.preventDefault();
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      });
+    }
     const more = document.querySelector(".recent .more");
     if (more) {
       const list = document.getElementById("filing-list");
@@ -238,7 +275,7 @@
       });
     }
     const finder = document.getElementById("finder");
-    if (finder) setupFinder(finder);
+    if (finder && typeof finder.showModal === "function") setupFinder(finder);
     document.querySelectorAll(".directory").forEach(setupDirectory);
     document.querySelectorAll(".trump-watch").forEach(setupComparison);
   });

@@ -116,7 +116,10 @@ const signalView = (() => {
       circles.push(dot);
     }
     // Draw the highest-ranked dot on top where distinct coordinates overlap.
-    svg.append(...circles.slice().reverse());
+    // Keep circles in rank order for keyboard traversal.
+    const points = document.createDocumentFragment();
+    for (let i = circles.length - 1; i >= 0; i--) points.append(circles[i]);
+    svg.append(points);
   }
 
   async function showExposure(parent, ticker, period) {
@@ -189,23 +192,23 @@ const signalView = (() => {
   function signalRow({signal:s,rank,period,revision,window,reload}) {
     const item = element("details","sig");
     const row = element("summary","sig-grid");
-    row.setAttribute("aria-label",[
-      "Rank "+(rank+1),s.ticker,s.issuer_name,s.quadrant_label,
-      number(s.institutional.funds_accumulating)+" funds adding",number(s.insider.n_buyers)+" buyers",
-      usd(s.insider.buy_value_usd)+" insider purchases","Score "+score(s.score)
-    ].filter(Boolean).join(", "));
+    const metric = (name, label, value) => {
+      const span = element("span",name);
+      span.append(element("span","sr",label+" "),String(value));
+      return span;
+    };
     const company = element("span","company");
     company.append(element("b",null,s.ticker),element("small",null,s.issuer_name));
     const category = element("span","classification",s.quadrant_label);
     category.dataset.group = s.quadrant;
-    const mark = element("span","score",score(s.score));
+    const mark = metric("score","Score",score(s.score));
     const bar = element("i");
     bar.style.width = Math.max(0,Math.min(100,s.score))+"%";
     mark.append(bar);
-    row.append(element("span","rank",rank+1), company, category,
-      element("span","adding",number(s.institutional.funds_accumulating)),
-      element("span","buyers",number(s.insider.n_buyers)),
-      element("span","purchases",usd(s.insider.buy_value_usd)),mark,element("span","caret"));
+    row.append(metric("rank","Rank",rank+1), company, category,
+      metric("adding","Funds adding",number(s.institutional.funds_accumulating)),
+      metric("buyers","Buyers",number(s.insider.n_buyers)),
+      metric("purchases","Insider purchases",usd(s.insider.buy_value_usd)),mark,element("span","caret"));
     item.append(row);
     item.ontoggle = async () => {
       if (!item.open || item.childElementCount!==1) return;

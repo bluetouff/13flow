@@ -2,6 +2,7 @@
 import gzip
 import json
 import sqlite3
+from html.parser import HTMLParser
 
 from smartmoney import api
 from smartmoney.api import create_app
@@ -69,6 +70,45 @@ def test_research_ui_without_data_remains_navigable(tmp_path, monkeypatch):
     preview = client.get("/api/consensus/cockpit?view=preview").json
     assert preview["counts"] == {"buys": 0, "holdings": 0}
     assert preview["date"] is None and preview["revision"] == flows["revision"]
+
+
+def test_public_pages_load_native_controls_and_same_origin_fonts(tmp_path, monkeypatch):
+    class Elements(HTMLParser):
+        def __init__(self, source):
+            super().__init__()
+            self.tags = []
+            self.feed(source)
+
+        def handle_starttag(self, tag, attrs):
+            self.tags.append((tag, dict(attrs)))
+
+    client = _client(tmp_path, monkeypatch)
+    for path in ("/", "/fr", "/app", "/funds"):
+        response = client.get(path)
+        tags = Elements(response.get_data(as_text=True)).tags
+        by_id = {attrs["id"]: (tag, attrs) for tag, attrs in tags if "id" in attrs}
+        assert ("meta", {"name": "color-scheme", "content": "light dark"}) in tags, path
+        assert any(tag == "script" and attrs.get("src", "").endswith("/ui/site.js")
+                   and "defer" in attrs for tag, attrs in tags), path
+        assert by_id["main"][1]["tabindex"] == "-1", path
+        assert any(tag == "details" and attrs.get("class") == "mobile-nav"
+                   for tag, attrs in tags), path
+        assert by_id["finder"][1]["closedby"] == "any", path
+        assert any(tag == "form" and attrs.get("method") == "dialog" for tag, attrs in tags), path
+        assert any(tag == "link" and attrs.get("href") == "/assets/fonts/13flow-fonts-v2.css"
+                   for tag, attrs in tags), path
+        csp = response.headers["Content-Security-Policy"]
+        assert "form-action 'none'" in csp
+        assert all(attrs.get("nonce") and f"'nonce-{attrs['nonce']}'" in csp
+                   for tag, attrs in tags if tag == "script" and "src" not in attrs), path
+    table = Elements(client.get("/funds").get_data(as_text=True)).tags
+    assert ("caption", {"class": "sr", "id": "directory-caption"}) in table
+    assert any(tag == "div" and attrs.get("aria-labelledby") == "directory-caption"
+               and attrs.get("tabindex") == "0" for tag, attrs in table)
+    font = client.get("/assets/fonts/hanken-grotesk-400.woff2")
+    assert font.status_code == 200 and font.data.startswith(b"wOF2")
+    assert font.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+    assert len(font.data) < len(client.get("/assets/fonts/hanken-grotesk-400.ttf").data)
 
 
 def test_flow_ranking_matches_full_api_and_invalidates_on_wal_commit(tmp_path, monkeypatch):

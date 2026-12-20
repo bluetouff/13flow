@@ -12,7 +12,7 @@
       <span id="srcText" class="pill">{{ status|replace('LIVE EDGAR','LIVE · EDGAR') }}</span>
       <span>13F &nbsp;+&nbsp; FORM 4</span>
     </div>
-    <h2 id="headline">{{ 'Suivez les fonds' if fr else 'Follow the filings' }}<span>.</span></h2>
+    <h1 id="headline">{{ 'Suivez les fonds' if fr else 'Follow the filings' }}<span>.</span></h1>
     <p>{{ 'Explorez les portefeuilles des fonds et les transactions des initiés.' if fr else 'Track institutional portfolios and insider activity in SEC disclosures.' }}</p>
     <div class="lead-actions">
       <a class="button hot" href="/app">{{ 'Ouvrir le cockpit' if fr else 'Open research app' }} {{ icon('arrow') }}</a>
@@ -46,11 +46,11 @@
     {{ gradient() }}
     <table>
       <thead><tr>
-        <th>{{ 'Fonds' if fr else 'Fund' }}</th>
-        <th aria-sort="descending">{{ 'Valeur 13F' if fr else '13F value' }} ↓</th>
-        <th class="n-pos">Positions</th>
-        <th class="series">{{ 'Historique' if fr else 'Value trend' }}</th>
-        <th aria-label="{{ 'Détail' if fr else 'Details' }}"></th>
+        <th scope="col">{{ 'Fonds' if fr else 'Fund' }}</th>
+        <th scope="col" aria-sort="descending">{{ 'Valeur 13F' if fr else '13F value' }} ↓</th>
+        <th scope="col" class="n-pos">Positions</th>
+        <th scope="col" class="series">{{ 'Historique' if fr else 'Value trend' }}</th>
+        <th scope="col"><span class="sr">{{ 'Détail' if fr else 'Details' }}</span></th>
       </tr></thead>
       <tbody>
       {% for fund in funds %}

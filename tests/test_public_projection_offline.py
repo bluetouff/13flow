@@ -167,11 +167,11 @@ def test_preload_preserves_snapshot_checks_after_fork_and_wal_commit(tmp_path, m
         warm.setattr(trump, "compare", lambda *_a, **_kw: pytest.fail("reassembled default data"))
         render = api.render_template
 
-        def navigation_only(template, **context):
-            assert template == "navigation.html"
+        def layout_only(template, **context):
+            assert template in {"navigation.html", "site-head.html"}
             return render(template, **context)
 
-        warm.setattr(api, "render_template", navigation_only)
+        warm.setattr(api, "render_template", layout_only)
         assert worker.get("/api/trump").status_code == 200
         assert b'data-panel="ready"' in worker.get("/trump").data
         assert b'data-panel="ready"' in worker.get("/fr/trump").data

@@ -135,7 +135,8 @@ tr:hover td{background:var(--panel-2)}
 
 /* detail / controls */
 .back{font-family:var(--sans);font-size:13px;color:var(--muted);cursor:pointer;margin-bottom:18px;display:inline-block;
-  padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);transition:.14s}
+  padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2)}
+@media (prefers-reduced-motion:no-preference){.back{transition:color .14s,border-color .14s}}
 .back:hover{color:var(--accent);border-color:var(--accent)}
 .fund-hd{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:6px}
 .fund-hd h2{font-family:var(--display);font-size:30px;font-weight:800;margin:0;letter-spacing:-.03em}

@@ -1,0 +1,17 @@
+<meta name="color-scheme" content="light dark">
+<script nonce="{{ nonce }}">
+(() => {
+  try {
+    const saved = localStorage.getItem("13flow-theme");
+    if (saved === "light" || saved === "dark") {
+      document.querySelector('meta[name="color-scheme"]').content = saved;
+    }
+  } catch { /* Follow the system when storage is unavailable. */ }
+  if (location.pathname === "/signals") {
+    const root = document.documentElement;
+    root.classList.add("signals-pending");
+    // Restore the server-rendered directory even if the deferred script fails.
+    window.addEventListener("load", () => root.classList.remove("signals-pending"), { once: true });
+  }
+})();
+</script>

@@ -10,29 +10,38 @@ const flowPreviewPath="/api/consensus/cockpit?view=preview";
 let initialFlows=location.hash==="#consensus" && location.protocol!=="file:" &&
   fetch(flowPreviewPath,{cache:"no-store",credentials:"same-origin"}).catch(()=>null);
 </script>
+<!--13flow-site-head-->
 <link rel="icon" href="assets/ui/mark.svg" type="image/svg+xml">
-<link href="/assets/fonts/13flow-fonts.css" rel="stylesheet">
+<link href="/assets/fonts/13flow-fonts-v2.css" rel="stylesheet">
 <link href="assets/ui/site.css" rel="stylesheet">
-<script src="assets/ui/site.js"></script>
+<script defer src="assets/ui/site.js"></script>
 <link href="assets/ui/cockpit.css" rel="stylesheet">
 <script src="assets/ui/confluence.js" defer></script>
 </head>
 <body>
 <!--13flow-navigation-->
-<main class="wrap cockpit" id="main">
+<main class="wrap cockpit" id="main" tabindex="-1">
   <header class="masthead">
     <h1>The Filings</h1>
     <span id="srcBadge" class="badge"><span class="led"></span><span id="srcText">VERIFYING DATA</span></span>
     <div class="meta" id="mast-meta"></div>
   </header>
-  <nav class="nav-scope" aria-label="Research tools">
+  <nav class="nav-scope" aria-label="Research tools" hidden>
     <button class="nav-item" type="button" data-view="confluence"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Signals</button>
     <button class="nav-item" type="button" data-view="consensus"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19V5m0 14h18M6 14l4-5 4 3 6-7m-5 0h5v5"/></svg>Flows</button>
     <button class="nav-item" type="button" data-view="funds"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h18V7l-9-5-9 5ZM5 12v6m4.7-6v6m4.6-6v6M19 12v6M2 21h20"/></svg>Funds</button>
     <button class="nav-item" type="button" data-view="compare"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h7v16H3zM14 4h7v16h-7z"/></svg>Compare</button>
     <button class="nav-item" type="button" data-view="quality"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L4 5v6c0 5 5 9 8 11 3-2 8-6 8-11V5ZM8 12l3 3 5-6"/></svg>Quality</button>
   </nav>
-  <div id="view"><p class="muted" role="status">Loading research data…</p></div>
+  <div id="view">
+    <section class="panel">
+      <h2>Browse the research</h2>
+      <p>The interactive cockpit requires JavaScript. You can still browse
+        <a href="/signals">signals</a>, <a href="/funds">funds</a>,
+        <a href="/stocks">stocks</a> and <a href="/coverage">data coverage</a>.
+      </p>
+    </section>
+  </div>
   <details class="about-data">
     <summary>SEC EDGAR · Data status and sources</summary>
     <div id="srcDetail" style="margin-top:10px">Source: SEC EDGAR · public API verification pending</div>
@@ -218,8 +227,15 @@ async function boot(){
   }else{
     refreshAuth();
   }
-  window.addEventListener("hashchange",route);
-  document.querySelector(".nav-scope").addEventListener("click",event=>{
+  window.addEventListener("hashchange",()=>{
+    if(location.hash!=="#main") route();
+  });
+  const nav=document.querySelector(".nav-scope");
+  nav.hidden=false;
+  const loading=node("p","muted","Loading research data…");
+  loading.setAttribute("role","status");
+  V.replaceChildren(loading);
+  nav.addEventListener("click",event=>{
     const button=event.target.closest(".nav-item");
     if(!button) return;
     if(location.hash==="#"+button.dataset.view) route();

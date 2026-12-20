@@ -7160,8 +7160,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             f'<span id="srcText">{html_escape(status["src_text"])}</span>',
         )
         build = "open" if open_mode else "full"
-        markup = markup.replace('<main class="wrap cockpit" id="main">',
-                                f'<main class="wrap cockpit" id="main" data-build="{build}">')
+        markup = markup.replace('<main class="wrap cockpit" id="main" tabindex="-1">',
+                                f'<main class="wrap cockpit" id="main" data-build="{build}" tabindex="-1">')
         markup = markup.replace('<div class="meta" id="mast-meta"></div>',
                                 f'<div class="meta" id="mast-meta">{html_escape(status["mast"])}</div>')
         markup = markup.replace(
@@ -7217,6 +7217,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             html = fh.read()
         if os.path.abspath(path) == os.path.abspath(dash):
             html = _inject_dashboard_live_status(html)
+            html = html.replace("<!--13flow-site-head-->", render_template("site-head.html", nonce=nonce))
             html = html.replace("<!--13flow-navigation-->", _navigation("/app", "en"))
         html = html.replace("<script>", f'<script nonce="{nonce}">')
         resp = Response(html, mimetype="text/html; charset=utf-8")
@@ -7396,37 +7397,35 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
         footer = (
             '<footer class="site-footer"><div class="foot-grid">'
-            f'<div><h4>{icon_brand}<span>13FLOW</span></h4><p>{html_escape(footer_intro)}</p></div>'
-            f'<div><h4>{icon_app}<span>{html_escape(product_title)}</span></h4>{_foot_link("/app", "Cockpit", icon_app)}'
+            f'<div><h2>{icon_brand}<span>13FLOW</span></h2><p>{html_escape(footer_intro)}</p></div>'
+            f'<div><h2>{icon_app}<span>{html_escape(product_title)}</span></h2>{_foot_link("/app", "Cockpit", icon_app)}'
             f'{_foot_link("/signals", footer_labels["signals"], icon_signal)}{_foot_link("/funds", footer_labels["funds"], icon_fund)}'
             f'{_foot_link("/trump", TRUMP_TITLE[lang], icon_fund)}'
             f'{_foot_link("/stocks", footer_labels["stocks"], icon_stock)}{_foot_link("/sandbox", "Sandbox", icon_api)}'
             f'{_foot_link("/agents", footer_labels["agents"], icon_signal)}'
             f'{_foot_link("/developers", footer_labels["api_docs"], icon_api)}</div>'
-            f'<div><h4>{icon_security}<span>{html_escape(trust_title)}</span></h4>{_foot_link("/status", footer_labels["status"], icon_status)}'
+            f'<div><h2>{icon_security}<span>{html_escape(trust_title)}</span></h2>{_foot_link("/status", footer_labels["status"], icon_status)}'
             f'{_foot_link("/coverage", footer_labels["coverage"], icon_coverage)}{_foot_link("/validation", "Validation", icon_signal)}'
             f'{_foot_link("/security", footer_labels["security"], icon_security)}{_foot_link("/methodology", footer_labels["methodology"], icon_method)}'
             f'{_foot_link("/methodology/app", footer_labels["app_method"], icon_doc)}'
             f'{_foot_link("/methodology/mcp", footer_labels["mcp_method"], icon_api)}</div>'
-            f'<div><h4>{icon_company}<span>{html_escape(project_title)}</span></h4>{_foot_link("/alternatives", footer_labels["alternatives"], icon_doc)}'
+            f'<div><h2>{icon_company}<span>{html_escape(project_title)}</span></h2>{_foot_link("/alternatives", footer_labels["alternatives"], icon_doc)}'
             f'{_foot_link("/trust-artifact", footer_labels["trust_artifact"], icon_doc)}{_foot_link("/about", footer_labels["about"], icon_company)}'
             f'{_foot_link("/faq", "FAQ", icon_status)}{_foot_link("/legal", footer_labels["legal"], icon_legal)}</div>'
             f'</div><div class="fine"><span>{html_escape(footer_fine_left)}</span>'
             f'<span>{footer_fine_right}</span></div></footer>'
         )
-        script_tag = (
-            f'<script nonce="{nonce}">{script}</script>'
-            if script
-            else f'<script nonce="{nonce}"></script>'
-        )
+        script_tag = f'<script nonce="{nonce}">{script}</script>' if script else ""
+        head = render_template("site-head.html", nonce=nonce)
         html = f"""<!doctype html>
 <html lang="{html_escape(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html_escape(title)} · 13FLOW</title>{alternates}
+{head}
 <link rel="icon" href="/assets/ui/mark.svg" type="image/svg+xml">
-<link href="/assets/fonts/13flow-fonts.css" rel="stylesheet">
+<link href="/assets/fonts/13flow-fonts-v2.css" rel="stylesheet">
 <link href="/assets/ui/site.css" rel="stylesheet">
-<script src="/assets/ui/site.js"></script>
-</head><body>{nav}<main id="main" class="wrap page">{body}</main>
+<script defer src="/assets/ui/site.js"></script>
+</head><body>{nav}<main id="main" class="wrap page" tabindex="-1">{body}</main>
 <div class="wrap">{footer}</div>{script_tag}</body></html>"""
         resp = Response(html, mimetype="text/html; charset=utf-8")
         resp.headers["Content-Security-Policy"] = (

@@ -39,6 +39,13 @@ def _hrefs(markup: str) -> set[str]:
     return parser.hrefs
 
 
+def _assert_local_storage_is_theme_only(markup: str) -> None:
+    # Private tools share the public theme reader, not a credential store.
+    read_theme = 'localStorage.getItem("13flow-theme")'
+    assert read_theme in markup
+    assert "localStorage" not in markup.replace(read_theme, "", 1)
+
+
 def _href_targets(markup: str) -> set[tuple[str, str | None, int | None, str, str, str]]:
     return {
         (parsed.scheme, parsed.hostname, parsed.port, parsed.path, parsed.query, parsed.fragment)
@@ -293,7 +300,7 @@ def test_dashboard_initial_html_exposes_live_state_for_crawlers():
         html = create_app(db, secure_cookies=False, open_mode=True).test_client() \
             .get("/").get_data(as_text=True)
 
-        assert "<h1>13FLOW</h1>" in html
+        assert '<h1 id="headline">Follow the filings' in html
         assert '<span id="srcText" class="pill">LIVE · EDGAR</span>' in html
         assert "SAMPLE DATA" not in html
         assert "Sign in" not in html
@@ -741,7 +748,7 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch, caplog):
         assert "/signals/snapshot" in pro_workspace_page
         assert "/delete" in pro_workspace_page
         assert "window.confirm" in pro_workspace_page
-        assert "localStorage" not in pro_workspace_page
+        _assert_local_storage_is_theme_only(pro_workspace_page)
         assert "?token=" not in pro_workspace_page
         assert "checkout" not in pro_workspace_page.lower()
 
@@ -754,7 +761,7 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch, caplog):
         assert "Authorization" in pro_onboarding_page
         assert "token_echoed" in pro_onboarding_page
         assert "token_in_url_allowed" in pro_onboarding_page
-        assert "localStorage" not in pro_onboarding_page
+        _assert_local_storage_is_theme_only(pro_onboarding_page)
         assert "?token=" not in pro_onboarding_page
         assert "checkout" not in pro_onboarding_page.lower()
 
@@ -824,7 +831,7 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch, caplog):
         assert "rotation_due_at" in pro_admin_page
         assert "sessionStorage" in pro_admin_page
         assert "Authorization" in pro_admin_page
-        assert "localStorage" not in pro_admin_page
+        _assert_local_storage_is_theme_only(pro_admin_page)
         assert "?token=" not in pro_admin_page
         assert protected.post("/pro/admin/logout").status_code == 302
         assert protected.get("/pro/admin").status_code == 302
@@ -930,7 +937,7 @@ def test_static_research_pages_public_openapi_and_mcp(monkeypatch, caplog):
         assert "public_submission_endpoint:none" in pilot_request_page
         assert "server_side_pii_storage:false" in pilot_request_page
         assert "navigator.clipboard.writeText" in pilot_request_page
-        assert "localStorage" not in pilot_request_page
+        _assert_local_storage_is_theme_only(pilot_request_page)
         assert "sessionStorage" not in pilot_request_page
 
         pilot_md_resp = c.get("/api/pilot-intake.md")
@@ -1399,9 +1406,9 @@ def test_csp_nonce_and_no_inline_handlers_and_json_errors():
         assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
         assert "font-src 'self'" in csp
         assert "fonts.googleapis.com" not in csp and "fonts.gstatic.com" not in csp
-        assert "/assets/fonts/13flow-fonts.css" in html
+        assert "/assets/fonts/13flow-fonts-v2.css" in html
         assert "fonts.googleapis.com" not in html and "fonts.gstatic.com" not in html
-        # the served page's single <script> carries that exact nonce
+        # The inline theme initializer carries that exact nonce.
         assert f'<script nonce="{nonce}">' in html
         # nonce is per-request (different each call)
         assert re.search(r"nonce-([A-Za-z0-9_-]+)", c.get("/").headers["Content-Security-Policy"]).group(1) != nonce
@@ -1418,10 +1425,11 @@ def test_csp_nonce_and_no_inline_handlers_and_json_errors():
         # JSON responses carry a locked-down baseline CSP
         assert c.get("/api/funds").headers.get("Content-Security-Policy") == \
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-        font_css = c.get("/assets/fonts/13flow-fonts.css")
-        assert font_css.status_code == 200
-        assert font_css.headers.get("Cache-Control") == "public, max-age=31536000, immutable"
-        assert "fonts.gstatic.com" not in font_css.get_data(as_text=True)
+        for path in ("/assets/fonts/13flow-fonts.css", "/assets/fonts/13flow-fonts-v2.css"):
+            font_css = c.get(path)
+            assert font_css.status_code == 200
+            assert font_css.headers.get("Cache-Control") == "public, max-age=31536000, immutable"
+            assert "fonts.gstatic.com" not in font_css.get_data(as_text=True)
 
 
 def test_confluence_cache_served_when_present(monkeypatch):

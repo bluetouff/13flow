@@ -1,23 +1,25 @@
 {% from "icons.html" import icon %}
 {% set fr = lang == 'fr' %}
+{% macro primary_links() %}
+  {% for href, en, label in [
+    ('/', 'Overview', 'Accueil'), ('/app', 'Cockpit', 'Cockpit'),
+    ('/funds', 'Funds', 'Fonds'), ('/stocks', 'Stocks', 'Titres'),
+    ('/signals', 'Signals', 'Signaux'), ('/developers', 'API', 'API')] %}
+    <a href="{{ local_path(href) }}"{% if page == href or page.startswith(href + '/') %} aria-current="page"{% endif %}>{{ label if fr else en }}</a>
+  {% endfor %}
+{% endmacro %}
 <header class="site-header">
   <a class="skip" href="#main">{{ 'Aller au contenu' if fr else 'Skip to content' }}</a>
   <nav class="topnav wrap" aria-label="{{ 'Navigation principale' if fr else 'Main navigation' }}">
     <a class="brand" href="{{ local_path('/') }}">
       <img src="/assets/ui/mark.svg" width="32" height="32" alt="">
-      {% if page == '/' %}<h1>13FLOW</h1>{% else %}<span>13FLOW</span>{% endif %}
+      <span>13FLOW</span>
     </a>
-    <div id="primary-links" class="navlinks">
-      {% for href, en, label in [
-        ('/', 'Overview', 'Accueil'), ('/app', 'Cockpit', 'Cockpit'),
-        ('/funds', 'Funds', 'Fonds'), ('/stocks', 'Stocks', 'Titres'),
-        ('/signals', 'Signals', 'Signaux'), ('/developers', 'API', 'API')] %}
-        <a href="{{ local_path(href) }}"{% if page == href or page.startswith(href + '/') %} aria-current="page"{% endif %}>{{ label if fr else en }}</a>
-      {% endfor %}
-    </div>
+    <div id="primary-links" class="navlinks">{{ primary_links() }}</div>
     <div class="tools">
-      <button type="button" class="search-trigger" aria-haspopup="dialog" aria-controls="finder" aria-label="{{ 'Rechercher' if fr else 'Search' }}" data-js>
-        {{ icon('search') }}<span>{{ 'Fonds ou symbole…' if fr else 'Search funds or tickers' }}</span><kbd>/</kbd>
+      <button type="button" class="search-trigger" aria-haspopup="dialog" aria-controls="finder"
+              aria-keyshortcuts="Control+K Meta+K" data-js>
+        {{ icon('search') }}<span>{{ 'Rechercher un fonds ou un symbole' if fr else 'Search funds or tickers' }}</span><kbd aria-hidden="true">Ctrl K</kbd>
       </button>
       {% set support_label = 'Soutenir' if fr else 'Support' %}
       <a class="support-link" href="{{ 'https://l0g.fr/soutenir/' if fr else 'https://l0g.fr/en/support/' }}"
@@ -32,16 +34,22 @@
         {% endfor %}
       </div>
       {% endif %}
-      <button data-js class="tool menu" type="button" aria-controls="primary-links" aria-expanded="false" aria-label="Menu">{{ icon('menu') }}{{ icon('close') }}</button>
     </div>
+    <details class="mobile-nav">
+      <summary class="tool menu" aria-label="Menu" aria-controls="mobile-links">{{ icon('menu') }}{{ icon('close') }}</summary>
+      <div id="mobile-links" class="navlinks">{{ primary_links() }}</div>
+    </details>
   </nav>
 </header>
-<dialog id="finder" aria-labelledby="finder-title">
+<dialog id="finder" aria-labelledby="finder-title" closedby="any">
   <div class="find-box">
     {{ icon('search') }}
     <label class="sr" id="finder-title" for="find">{{ 'Chercher un fonds, un gérant ou un symbole' if fr else 'Search for a fund, manager or ticker' }}</label>
-    <input id="find" type="search" autofocus autocomplete="off" placeholder="{{ 'Fonds, gérant ou symbole…' if fr else 'Fund, manager or ticker…' }}" maxlength="100">
-    <button type="button" class="tool" aria-label="{{ 'Fermer' if fr else 'Close search' }}">{{ icon('close') }}</button>
+    <input id="find" type="search" autofocus autocomplete="off" enterkeyhint="search"
+           placeholder="{{ 'Fonds, gérant ou symbole…' if fr else 'Fund, manager or ticker…' }}" maxlength="100">
+    <form method="dialog">
+      <button type="submit" class="tool" aria-label="{{ 'Fermer la recherche' if fr else 'Close search' }}">{{ icon('close') }}</button>
+    </form>
   </div>
   <p class="find-status" role="status"></p>
   <div class="find-matches"></div>
