@@ -17,7 +17,8 @@
     <strong>{{ points(x.weight) }}</strong>
     {% if x.revenue %}
     <small>{{ x.revenue_bp|replace('.', ',' if fr else '.') }} {{ bp }} · {{ 'CA annuel' if fr else 'Annual sales' }} {{ amount(x.revenue.usd, true) }}</small>
-    <small>Massive · <a href="{{ sec_url(row.issuer_cik, x.revenue.accession) }}{{ x.revenue.accession }}-index.htm" rel="noreferrer">SEC {{ date_label(x.revenue.filed) }} ↗</a></small>
+    <small>{{ 'Exercice clos le' if fr else 'Year ended' }} {{ date_label(x.revenue.end) }}</small>
+    <small>{% if x.revenue.massive_filed is defined %}Massive · {% endif %}<a href="{{ sec_url(row.issuer_cik, x.revenue.accession) }}{{ x.revenue.accession }}-index.htm" rel="noreferrer">SEC {{ x.revenue.form|default('') }} {{ date_label(x.revenue.filed) }} ↗</a></small>
     {% else %}<small>{{ 'CA annuel non vérifié' if fr else 'Annual sales unverified' }}</small>{% endif %}
   </div>
   <div>

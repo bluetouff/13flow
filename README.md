@@ -747,10 +747,17 @@ The heuristic `13f-contracts-officers-v1` uses four components rounded to tenths
   annual revenue, capped at 100 basis points. Quarterly commitments are
   neither annualized nor treated as earned revenue. Use the latest annual USD
   10-K or 10-K/A available before the quarter, 350–380 days long, ending
-  within 550 days of the cutoff. Require agreement with
+  within 550 days of the cutoff. In SEC-only mode, match
+  [SEC Company Facts to the issuer's submissions](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+  by CIK, accession, form, period end and filing date (`source: "sec"`).
+  When an entire 10-K is missing from those US GAAP facts, check its extracted
+  XBRL instance for a consolidated USD amount (`source: "sec-xbrl"`).
+  [Total Revenues](https://xbrl.fasb.org/impguidance/Rev2_TIG/revenue_2.pdf#page=47)
+  takes precedence over its customer-contract component. Conflicting totals
+  or an amendment without matching annual facts leave the amount unknown.
+  The separate dual-source mode requires agreement with
   [Massive income statements](https://massive.com/docs/rest/stocks/fundamentals/income-statements)
-  on the CIK, period end and whole-dollar amount from
-  [SEC Company Facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces).
+  on the CIK, period end and whole-dollar amount and retains `massive_filed`.
   [Later comparative disclosures](https://massive.com/knowledge-base/article/does-massive-provide-the-filing-date-for-any-financial-reports)
   can leave the denominator unavailable. Zero or negative net obligations
   earn no points even without a verified denominator.
@@ -768,13 +775,15 @@ Unknown components retain their possible range. `cross.score` is null when
 `min` and `max` differ. Sort on `min`, with unavailable rows last. A missing
 or incompatible reference file leaves local seasonality available.
 
-After deployment, run `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha> --score-only`
+After deployment, run `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha> --score-sec`
 to update just `trump-context-v1.json`. This reads the existing panel, awards,
 local XML and [SEC quarterly submissions](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets).
 No 13F, Form 4, contracts or Exhibit 21 documents are downloaded. The worker
 reuses verified revenue for the same panel and only requests missing annual
-references for issuers with positive quarterly obligations when authorized
-Massive access is configured. Without it, uncovered revenue stays unavailable.
+references for issuers with positive quarterly obligations. This mode never
+calls Massive, even with credentials configured. Use `--score-only` for the
+existing dual-source check on missing references. Without Massive access,
+that mode leaves uncovered revenue unavailable and never silently switches sources.
 Run again after an evidence update to pick up newly cached plan declarations.
 Web reads never call a provider. The launcher checks the published ranking
 and verifies the Watch and l0g journal alignment.

@@ -14,6 +14,7 @@ from .watch_metrics import ACCESSION
 FILE = "trump-context-v1.json"
 METHOD = "13f-contracts-officers-v1"
 REVENUE_TAGS = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
+TAX_INCLUSIVE = "RevenueFromContractWithCustomerIncludingAssessedTax"
 ORDINARY = re.compile(r"(?:class [a-z0-9-]+ )?(?:common|ordinary)(?: stocks?| shares?)?"
                       r"(?:,? (?:(?:no|without) par value|(?:par value )?\$[0-9.]+(?: par value)?))?", re.I)
 
@@ -38,11 +39,19 @@ def validate(snapshot, panel, today):
         r = item["revenue"]
         if r is None:
             continue
-        if (set(r) != {"start", "end", "filed", "accession", "tag", "usd", "massive_filed", "verified"}
-                or r["tag"] not in REVENUE_TAGS or not ACCESSION.fullmatch(r["accession"])
+        if not isinstance(r, dict):
+            raise ValueError("Invalid annual revenue reference")
+        common = {"start", "end", "filed", "accession", "tag", "usd", "verified"}
+        if set(r) == common | {"source", "form"}:
+            if (r["source"] not in ("sec", "sec-xbrl") or r["form"] not in ("10-K", "10-K/A")
+                    or (r["source"] == "sec-xbrl" and r["form"] != "10-K")):
+                raise ValueError("Invalid SEC revenue source")
+        elif set(r) != common | {"massive_filed"} or not r["end"] <= day(r["massive_filed"]) <= cutoff:
+            raise ValueError("Invalid revenue provenance")
+        tags = (*REVENUE_TAGS, TAX_INCLUSIVE) if r.get("source") == "sec-xbrl" else REVENUE_TAGS
+        if (r["tag"] not in tags or not ACCESSION.fullmatch(r["accession"])
                 or not panel["periods"][0] <= day(r["verified"]) <= body["as_of"]
                 or not day(r["start"]) < day(r["end"]) <= day(r["filed"]) <= cutoff
-                or not r["end"] <= day(r["massive_filed"]) <= cutoff
                 or not re.fullmatch(r"[1-9][0-9]{0,15}", r["usd"]) or decimal(r["usd"]) > 2**53 - 1
                 or not 350 <= (date.fromisoformat(r["end"]) - date.fromisoformat(r["start"])).days + 1 <= 380
                 or (date.fromisoformat(cutoff) - date.fromisoformat(r["end"])).days > 550):

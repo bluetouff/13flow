@@ -172,6 +172,100 @@ def test_only_matching_dated_massive_and_sec_annual_dollars():
     assert run() is None
 
 
+def submissions():
+    return {"cik": CIK, "filings": {"recent": {
+        "form": ["10-K"], "filingDate": ["2026-02-20"], "reportDate": ["2025-12-31"],
+        "accessionNumber": [FILING]}}}
+
+
+def test_sec_annual_requires_matching_latest_filing_and_unambiguous_amount():
+    index = submissions()
+    _, facts = providers()
+    recent = index["filings"]["recent"]
+    gaap = facts["facts"]["us-gaap"]
+    fact = gaap["Revenues"]["units"]["USD"][0]
+
+    def run():
+        def sec(url, *, limit):
+            return json.dumps({f"https://data.sec.gov/submissions/CIK{CIK}.json": index,
+                               f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK}.json": facts}[url])
+        return worker.annual(CIK, PERIODS[1], None, sec, TODAY)
+
+    expected = refs()["revenue"]
+    del expected["massive_filed"]
+    expected.update(source="sec", form="10-K")
+    assert run() == expected
+    for data, key, invalid in ((index, "cik", 2), (facts, "cik", 2), (recent, "form", ["10-Q"]),
+                               (recent, "reportDate", []), (recent, "filingDate", ["2026-02-21"]),
+                               (recent, "accessionNumber", [ACC]), (fact, "fp", "Q4"),
+                               (fact, "form", "10-K/A"), (fact, "start", "2025-08-01"),
+                               (fact, "val", 0), (fact, "val", -10), (fact, "val", 2**53),
+                               (fact, "val", 1.5), (fact, "val", True)):
+        original, data[key] = data[key], invalid
+        assert run() is None
+        data[key] = original
+    gaap["SalesRevenueNet"] = {"units": {"USD": [{**fact, "val": 30000}]}}
+    assert run() is None
+    del gaap["SalesRevenueNet"]
+    # Customer contracts are a component, while conflicting consolidated totals block publication.
+    gaap["RevenueFromContractWithCustomerExcludingAssessedTax"] = {"units": {"USD": [{**fact, "val": 17000}]}}
+    assert run() == expected
+    gaap["Revenues"]["units"]["USD"].append({**fact, "val": 19000})
+    assert run() is None
+    gaap["Revenues"]["units"]["USD"].pop()
+    del gaap["RevenueFromContractWithCustomerExcludingAssessedTax"]
+    # A later amendment cannot influence the earlier cutoff. Once in scope,
+    # its own annual facts must be available, with the matching accession.
+    for key, value in zip(("form", "reportDate", "filingDate", "accessionNumber"),
+                          ("10-K/A", "2025-12-31", "2026-04-01", ACC)):
+        recent[key].append(value)
+    assert run() == expected
+    recent["filingDate"][-1] = "2026-03-01"
+    assert run() is None
+    fact.update(form="10-K/A", accn=ACC, filed="2026-03-01")
+    assert run() == {**expected, "form": "10-K/A", "accession": ACC, "filed": "2026-03-01"}
+    recent["filingDate"][0] = "2026-03-01"
+    assert run() is None
+
+
+def test_missing_filing_uses_only_the_matching_consolidated_xbrl_instance():
+    base = f"https://www.sec.gov/Archives/edgar/data/1/{FILING.replace('-', '')}/"
+    index = (b"<tr><td>EXTRACTED XBRL INSTANCE DOCUMENT</td><td>annual.xml</td>"
+             b"<td>XML</td><td>1234</td></tr>")
+    amount = f'<g:{ctx.TAX_INCLUSIVE} contextRef="year" unitRef="usd">20000</g:{ctx.TAX_INCLUSIVE}>'
+    xml = f"""<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:g="http://fasb.org/us-gaap/2025"
+        xmlns:d="http://xbrl.sec.gov/dei/2025" xmlns:iso4217="http://www.xbrl.org/2003/iso4217">
+      <context id="year"><entity><identifier scheme="http://www.sec.gov/CIK">{CIK}</identifier></entity>
+      <period><startDate>2025-01-01</startDate><endDate>2025-12-31</endDate></period></context>
+      <unit id="usd"><measure>iso4217:USD</measure></unit>
+      <d:EntityCentralIndexKey contextRef="year">{CIK}</d:EntityCentralIndexKey>
+      <d:DocumentType contextRef="year">10-K</d:DocumentType>
+      <d:DocumentPeriodEndDate contextRef="year">2025-12-31</d:DocumentPeriodEndDate>
+      <d:DocumentFiscalPeriodFocus contextRef="year">FY</d:DocumentFiscalPeriodFocus>
+      {amount}{amount}</xbrl>"""
+    def run(document, listing=index):
+        def sec(url, *, limit):
+            return {f"https://data.sec.gov/submissions/CIK{CIK}.json": json.dumps(submissions()),
+                    f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK}.json": json.dumps(
+                        {"cik": 1, "facts": {"us-gaap": {"Revenues": {"units": {"USD": []}}}}}),
+                    base + FILING + "-index.htm": listing, base + "annual.xml": document.encode()}[url]
+        return worker.annual(CIK, PERIODS[1], None, sec, TODAY)
+
+    r = run(xml)
+    assert (r["source"], r["tag"], r["usd"], r["accession"]) == ("sec-xbrl", ctx.TAX_INCLUSIVE, "20000", FILING)
+    panel = {"periods": PERIODS, "input_sha256": "0" * 64}
+    ctx.validate(evidence.seal({**panel, "as_of": TODAY, "issuers": {CIK: {"plans": {}, "revenue": r}}}), panel, TODAY)
+    assert run(xml, index.replace(b"annual.xml", b"../annual.xml")) is None
+    assert run(xml, index + index.replace(b"annual.xml", b"other.xml")) is None
+    for before, after in (("USD", "EUR"), ("iso4217=", "fake="), (CIK, "0000000002"),
+                          ("10-K", "10-Q"), ("</entity>", "<segment/></entity>"),
+                          ("2025-01-01", "2025-07-01"), ("2025-12-31", "2026-01-31"),
+                          ("20000", "20001"), ("20000", "1.25"), ("us-gaap/2025", "other/2025")):
+        assert run(xml.replace(before, after, 1)) is None
+    with pytest.raises(ValueError):
+        run("<!DOCTYPE xbrl>" + xml)
+
+
 def install(tmp_path, db):
     today = datetime.now(timezone.utc).date().isoformat()
     raw = _snapshot(db, today)
@@ -184,6 +278,48 @@ def install(tmp_path, db):
     work.mkdir(exist_ok=True)
     archive(work, "false")
     return raw
+
+
+def test_sec_only_no_massive_even_with_key_and_no_filing_downloads(tmp_path, monkeypatch):
+    monkeypatch.setattr("smartmoney.api._now_iso", lambda: TODAY + "T12:00:00+00:00")
+    db = prepared(tmp_path)
+    install(tmp_path, db)
+    api = client(tmp_path, monkeypatch)
+    monkeypatch.setenv("MASSIVE_API_KEY", "offline")
+    monkeypatch.setattr(worker, "_get", lambda *a: pytest.fail("No Massive"))
+    monkeypatch.setattr(requests.Session, "request", lambda *a, **k: pytest.fail("No network"))
+    calls = []
+
+    def sec(session, rate, url, *, limit):
+        calls.append(url)
+        return json.dumps({f"https://data.sec.gov/submissions/CIK{CIK}.json": submissions(),
+                           f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK}.json": providers()[1]}[url]).encode()
+
+    monkeypatch.setattr(job, "_raw", sec)
+    def consumers():
+        return (db.read_bytes(), (tmp_path / "watch-v1.db").read_bytes(), (tmp_path / evidence.FILE).read_bytes(),
+                api.get("/api/watch/v2/panel").json, page(api), api.get("/api/events/filings").json,
+                api.get("/api/trump").json, api.get(TARGET).json, api.get(TARGET + "&sort=anomaly").json)
+
+    before = consumers()
+    for _ in range(2):
+        report = job.collect(tmp_path, db, "User test@offline.test", 1, ("context-sec",))
+        assert report["verified_revenue"] == report["verified_flags"] == 1
+        assert not report["revenue_unavailable"] and len(calls) == 2
+        assert consumers() == before
+    detail = api.get(TARGET + "&sort=cross&q=X00").json["rows"][0]["cross"]
+    assert detail["weight"] == 5 and detail["revenue_bp"] == "50.0000"
+    assert detail["revenue"]["source"] == "sec" and "massive_filed" not in detail["revenue"]
+    for prefix in ("", "/fr"):
+        html = api.get(prefix + "/trump?level=divergences&sort=cross&q=X00").text
+        assert "SEC 10-K" in html and FILING + "-index.htm" in html and "Massive · " not in html
+    path = tmp_path / ctx.FILE
+    snapshot = json.loads(path.read_bytes())["data"]
+    for invalid in ({"source": "other"}, {"form": "10-Q"}, {"massive_filed": "2026-02-20"}):
+        copy = deepcopy(snapshot)
+        copy["issuers"][CIK]["revenue"].update(invalid)
+        path.write_text(json.dumps(evidence.seal(copy)))
+        assert api.get(TARGET + "&sort=cross").json["cross_coverage"]["revenue"] == 0
 
 
 def test_isolated_refresh_public_sort_provenance_and_unchanged_consumers(tmp_path, monkeypatch):
@@ -255,6 +391,21 @@ def test_isolated_refresh_public_sort_provenance_and_unchanged_consumers(tmp_pat
     (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(raw)))
     assert api.get(url).json["cross_coverage"]["available"] == 0
     assert 'class="nearby-case"' not in api.get("/fr/trump?level=divergences&nearby=1").text
+
+
+def test_massive_refusal_stays_explicit_without_an_automatic_sec_retry(tmp_path, monkeypatch):
+    db = prepared(tmp_path)
+    install(tmp_path, db)
+    monkeypatch.setenv("MASSIVE_API_KEY", "offline")
+    monkeypatch.setattr(job, "_raw", lambda *a, **kw: pytest.fail("No implicit SEC fallback"))
+
+    def denied(*args):
+        raise ValueError("Massive HTTP 403")
+
+    monkeypatch.setattr(worker, "_get", denied)
+    report = job.collect(tmp_path, db, "User test@offline.test", 1, ("context",))
+    assert report["reference_error"] == 1 and report["massive_http"] == 403
+    assert report["verified_revenue"] == 0 and report["revenue_unavailable"] == 1
 
 
 def test_provider_refusal_and_evidence_changed_during_collection(tmp_path, monkeypatch):

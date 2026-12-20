@@ -496,9 +496,10 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
         return json.loads(raw, parse_float=Decimal)
 
     clock = datetime.now(timezone.utc)
-    if sources == ("context",):
+    if sources in (("context",), ("context-sec",)):
         from .trump_context_refresh import refresh as refresh_context
-        return refresh_context(directory, db_path, checkpoint, sec, clock.date().isoformat())
+        return refresh_context(directory, db_path, checkpoint, sec, clock.date().isoformat(),
+                               sec_only=sources == ("context-sec",))
     return refresh(directory, db_path, checkpoint, sec, federal, sources=sources, clock=clock)
 
 
@@ -506,7 +507,7 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("all", "contracts", "purchases", "context"), default="all")
+    parser.add_argument("--source", choices=("all", "contracts", "purchases", "context", "context-sec"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     args = parser.parse_args()

@@ -398,6 +398,7 @@ esac
     def run(status=0, revision=sha, mode=None):
         extra = [mode] if mode else []
         slices, source, runtime = {"--contracts-only": (12, "contracts", "210min"),
+                                   "--score-sec": (1, "context-sec", "20min"),
                                    "--score-only": (1, "context", "20min"), None: (3, "all", "55min")}.get(
                                        mode, (0, "invalid", "0min"))
         return subprocess.run(["bash", "-c", stubs + script, "refresh", revision, *extra], text=True, capture_output=True,
@@ -432,9 +433,12 @@ esac
         (tmp_path / "cross").write_bytes(api.get(url + "&sort=cross").data)
         result = run(mode="--score-only")
         assert result.returncode == 0 and "Score croisé" in result.stdout and "alignés" in result.stdout, result.stderr
+        result = run(mode="--score-sec")
+        assert result.returncode == 0 and "sans appel à Massive" in result.stdout and "alignés" in result.stdout
         log["filingEvents"]["cursor"] -= 1
         (tmp_path / "log").write_text(json.dumps(log))
         assert "non alignés" in run(mode="--score-only").stderr
+        assert "non alignés" in run(mode="--score-sec").stderr
         (tmp_path / "cross").write_text("{}")
         assert "différent du calcul local" in run(mode="--score-only").stderr
         return

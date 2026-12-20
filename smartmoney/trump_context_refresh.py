@@ -86,8 +86,32 @@ def plans(directory, issuers):
     return result
 
 
-def annual(number, cutoff, massive, sec, today):
-    """Require the latest fiscal-year USD fact known before the quarter to agree exactly."""
+def _annual_filing(number, cutoff, sec):
+    """Anchor SEC-only amounts to an actual annual filing, not a comparative column."""
+    data = json.loads(sec(f"https://data.sec.gov/submissions/CIK{number}.json", limit=4_000_000))
+    if str(data["cik"]).zfill(10) != number:
+        return None
+    recent = data["filings"]["recent"]
+    fields = [recent[k] for k in ("form", "reportDate", "filingDate", "accessionNumber")]
+    if not all(isinstance(col, list) and len(col) == len(fields[0]) for col in fields):
+        return None
+    reports = []
+    for form, end, filed, acc in zip(*fields):
+        if form not in ("10-K", "10-K/A") or evidence.day(filed) > cutoff:
+            continue
+        if not end or evidence.day(end) > filed or not evidence.ACCESSION.fullmatch(acc):
+            return None
+        reports.append((end, filed, acc, form))
+    if not reports:
+        return None
+    end, filed = max(r[:2] for r in reports)
+    latest = {r for r in reports if r[:2] == (end, filed)}
+    if len(latest) != 1 or (date.fromisoformat(cutoff) - date.fromisoformat(end)).days > 550:
+        return None
+    return latest.pop()
+
+
+def _massive_annual(number, cutoff, massive):
     page = massive("/stocks/financials/v1/income-statements", {
         "cik": number, "timeframe": "annual", "filing_date.lte": cutoff, "sort": "period_end.desc", "limit": 1})
     if not page or not page.get("results"):
@@ -99,6 +123,25 @@ def annual(number, cutoff, massive, sec, today):
             or type(value) not in (int, float) or not 0 < value <= 2**53 - 1 or int(value) != value
             or (date.fromisoformat(cutoff) - date.fromisoformat(row["period_end"])).days > 550):
         return None
+    return row
+
+
+def annual(number, cutoff, massive, sec, today):
+    """Use the selected source explicitly. A Massive failure never switches modes."""
+    evidence.cik(number)
+    filing = None
+    if massive is None:
+        filing = _annual_filing(number, cutoff, sec)
+        if not filing:
+            return None
+        end, filed, accession, form = filing
+        provenance = {"source": "sec", "form": form}
+    else:
+        row = _massive_annual(number, cutoff, massive)
+        if not row:
+            return None
+        end = row["period_end"]
+        provenance = {"massive_filed": row["filing_date"]}
     raw = sec(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{number}.json", limit=24_000_000)
     facts = json.loads(raw, parse_float=Decimal)
     if str(facts["cik"]).zfill(10) != number:
@@ -112,22 +155,41 @@ def annual(number, cutoff, massive, sec, today):
                     or not 350 <= (date.fromisoformat(fact["end"]) - date.fromisoformat(fact["start"])).days + 1 <= 380):
                 continue
             candidates.append((tag, fact))
-    if not candidates or max(f["end"] for _, f in candidates) != row["period_end"]:
+    if (filing and form == "10-K" and gaap and not any(f["end"] >= end for _, f in candidates)
+            and not any(f.get("accn") == accession for item in gaap.values()
+                        for unit in item["units"].values() for f in unit)):
+        # A missing filing is different from a filing with conflicting or unusable facts.
+        from .trump_revenue_xml import annual_facts
+        candidates = annual_facts(number, end, filed, accession, sec)
+        provenance["source"] = "sec-xbrl"
+    if not candidates or max(f["end"] for _, f in candidates) != end:
         return None
-    latest = max(f["filed"] for _, f in candidates if f["end"] == row["period_end"])
-    matches = [(tag, f) for tag, f in candidates if f["end"] == row["period_end"] and f["filed"] == latest]
-    if (len({(f["accn"], f["start"]) for _, f in matches}) != 1
-            or any(type(f["val"]) not in (int, Decimal) or f["val"] != int(value) for _, f in matches)):
+    latest = max(f["filed"] for _, f in candidates if f["end"] == end)
+    matches = [(tag, f) for tag, f in candidates if f["end"] == end and f["filed"] == latest]
+    if len({(f["accn"], f["start"], f["form"]) for _, f in matches}) != 1:
         return None
+    # FASB Revenue Guide, example 10. Customer contracts may be a component
+    # of total Revenues. Never add those figures or pick the largest number.
+    if filing and any(tag == "Revenues" for tag, _ in matches):
+        matches = [(tag, f) for tag, f in matches if tag in ("Revenues", "SalesRevenueNet")]
     tag, fact = matches[0]
+    value = fact["val"]
+    if (any(type(f["val"]) not in (int, Decimal) or f["val"] != value for _, f in matches)
+            or not 0 < value <= 2**53 - 1 or value != int(value)):
+        return None
+    if filing:
+        if (latest, fact["accn"], fact["form"]) != (filed, accession, form):
+            return None
+    elif value != int(row["revenue"]):
+        return None
     if not evidence.ACCESSION.fullmatch(fact["accn"]):
         return None
     return {"start": evidence.day(fact["start"]), "end": fact["end"], "filed": latest,
             "tag": tag, "accession": fact["accn"], "usd": str(int(value)),
-            "massive_filed": row["filing_date"], "verified": today}
+            **provenance, "verified": today}
 
 
-def refresh(directory, db_path, checkpoint, sec, today):
+def refresh(directory, db_path, checkpoint, sec, today, *, sec_only=False):
     def uncached(name, build, **kw):
         return build()
 
@@ -151,21 +213,27 @@ def refresh(directory, db_path, checkpoint, sec, today):
         if amounts and amounts[0] > 0 and revenue is None:
             pending.add(number)
 
-    key = os.environ.get("MASSIVE_API_KEY")
+    key = None if sec_only else os.environ.get("MASSIVE_API_KEY")
     rate = RateLimiter(1 / 13)
+    notes = {}
 
     def massive(path, params):
         rate.wait()
         checkpoint.check_budget()
-        return _get(path, params, key)
+        try:
+            return _get(path, params, key)
+        except ValueError as exc:
+            status = re.fullmatch(r"Massive HTTP ([1-5][0-9]{2})", str(exc))
+            if status:
+                notes["massive_http"] = int(status[1])
+            raise
 
-    notes = {}
-    if key:
+    if sec_only or key:
         for i, number in enumerate(sorted(pending), 1):
             if i == 1 or i % 5 == 0:
                 print(f"Revenus annuels · {i}/{len(pending)} émetteurs", flush=True)
             try:
-                records[number]["revenue"] = annual(number, panel["periods"][1], massive, sec, today)
+                records[number]["revenue"] = annual(number, panel["periods"][1], None if sec_only else massive, sec, today)
             except ConfluencePending:
                 notes["context_paused"] = 1
                 break
