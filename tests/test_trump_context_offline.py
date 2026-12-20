@@ -187,6 +187,8 @@ def install(tmp_path, db):
 
 
 def test_isolated_refresh_public_sort_provenance_and_unchanged_consumers(tmp_path, monkeypatch):
+    # The filing journal stamps each response even when its contents have not changed.
+    monkeypatch.setattr("smartmoney.api._now_iso", lambda: TODAY + "T12:00:00+00:00")
     db = prepared(tmp_path, selected_quarters=2)
     raw = install(tmp_path, db)
     api = client(tmp_path, monkeypatch)
@@ -247,10 +249,12 @@ def test_isolated_refresh_public_sort_provenance_and_unchanged_consumers(tmp_pat
         path.write_text(json.dumps(evidence.seal(copy)) if problem != "corrupt" else "{")
         assert api.get(url).json["cross_coverage"]["as_of"] is None
         assert api.get(url).json["rows"][0]["cross"]["min"] == 75
+    assert 'class="nearby-case"' in api.get("/fr/trump?level=divergences&nearby=1").text
     assert consumers() == before
     raw["issuers"]["X00"]["cik"] = "0000000123"
     (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(raw)))
     assert api.get(url).json["cross_coverage"]["available"] == 0
+    assert 'class="nearby-case"' not in api.get("/fr/trump?level=divergences&nearby=1").text
 
 
 def test_provider_refusal_and_evidence_changed_during_collection(tmp_path, monkeypatch):

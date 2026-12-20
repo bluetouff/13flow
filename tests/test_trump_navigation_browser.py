@@ -85,11 +85,27 @@ def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, mo
         page.wait_for_selector('tbody th a[href*="q=AAPL"]')
         visible("tbody tr")
         click('#evidence-results a[href*="nearby=1"]')
-        click("tbody th a")
+        visible("#evidence-results")
+        visible(".nearby-case h3")
+        assert page.locator(".nearby-case").count() == 1
+        assert page.locator(".nearby-days > div").count() == 15
+        assert page.locator(".nearby-list, .nearby-list *, .nearby-intro *").evaluate_all(
+            "els => els.every(e => e.matches('.sr') || !e.clientWidth || e.scrollWidth <= e.clientWidth + 1)")
+        click("#divergences > .evidence-pager a")
+        visible("#evidence-results")
+        assert "page=2" in page.url
+        click(".nearby-detail")
         visible("#timeline")
+        assert "from_page=2" in page.url
         assert page.locator(".evidence-timeline img").count() == 0
-        click(".evidence-back")
+        click("#timeline a")
+        visible("#evidence-results")
+        assert "page=2" in page.url
+        click(".nearby-table")
         visible("tbody tr")
+        click('.evidence-sort[href*="sort=purchases"]')
+        visible("thead")
+        assert "nearby=1" in page.url
         click('.watch-levels a[href*="level=holdings"]')
         click('.compare-tabs a[href*="view=higher"]')
         visible(".compare-tabs")

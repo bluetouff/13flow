@@ -697,6 +697,36 @@ exist. This is a selected window, sensitive to seasonality and multiple
 comparisons. Missing coverage, stale sources or unresolved purchase reviews
 suppress the comparison. Neither event source changes the 13F score.
 
+### Officer purchases within seven days of a federal award
+
+The HTML view `/fr/trump?level=divergences&nearby=1#evidence-results` uses the
+100 largest absolute 13F gaps to select securities. It then groups officer
+purchases by security and trade date across the entire evidence period.
+The links use `purchase_day=YYYY-MM-DD` to show that day's trades and awards
+signed within seven calendar days on either side. An award can appear on
+multiple cards. The sortable company totals still cover the whole period.
+
+For a purchase on D, the baseline tests Monday through Friday dates in
+[D−196, D−15]. Count how many of these 130 dates also fall within seven days
+of an award. For the amount comparison, divide [D−189, D−8] into 26 consecutive
+weeks and retain the weeks with positive net obligations. Both baselines
+exclude the displayed window. Daily amounts come from actual awards only.
+Monthly ledger totals cannot supply a weekly amount.
+
+Priority requires fewer than 65 hits, at least four positive weeks and a
+strict increase in obligations from [D−7, D−1] to [D+1, D+7]. The latter
+amount must exceed at least 75% of positive weeks. Same-day signatures are
+shown separately because their order is unknown. Unverified amounts, missing
+plan flags, stale or incomplete coverage and unresolved filings block priority.
+Only ordinary shares from filings with the trading plan box unchecked
+contribute to the buyer count and purchase amount used for ranking.
+
+Within each review tier, sort by fewer baseline hits, then greater share of
+positive weeks beaten, more distinct qualifying buyers and higher qualifying
+purchase amount. Break ties by recency and ticker. The cutoffs are editorial
+heuristics. The windows overlap, award obligations can be revised, and the
+comparison cannot establish advance knowledge or estimate a fraud probability.
+
 ### Combined review score
 
 The cockpit also offers `/api/trump?level=divergences&sort=cross`.

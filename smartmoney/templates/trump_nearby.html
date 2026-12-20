@@ -1,0 +1,142 @@
+{% set reasons = {
+  'review': ('À examiner en priorité', 'Review first',
+    'Les contrats sont rares ici. Après l’achat, leur montant dépasse celui d’au moins trois semaines actives sur quatre.',
+    'Awards are rare here. After the purchase, obligations exceeded at least three out of four active weeks.'),
+  'verify': ('À confirmer', 'Check the filings',
+    'Le montant sort de l’ordinaire. Il reste à vérifier les déclarations avant de donner la priorité à cet achat.',
+    'The amount stands out. Filing details still need checking before giving this purchase priority.'),
+  'frequent': ('Contrats fréquents', 'Frequent awards'),
+  'ordinary': ('Montant courant', 'Typical amount',
+    'Le montant signé après l’achat reste courant pour cette entreprise.',
+    'The amount following the purchase is typical for this company.'),
+  'previous': ('Pas de hausse', 'No increase',
+    'Le montant des contrats était au moins aussi élevé la semaine avant l’achat.',
+    'Awards were worth at least as much in the week before the purchase.'),
+  'nonpositive': ('Aucun montant net positif', 'No positive net amount',
+    'Les engagements nets après l’achat sont nuls ou négatifs.',
+    'Net obligations following the purchase are zero or negative.'),
+  'after': ('Achat après signature', 'Purchase after signing',
+    'Toutes les signatures précèdent l’achat. Aucune ne suit dans les sept jours.',
+    'All awards came before the purchase. None followed within seven days.'),
+  'same': ('Même jour', 'Same day',
+    'Aucune signature dans les sept jours suivants. Le jour même, on ignore quel événement a eu lieu en premier.',
+    'No award followed within seven days. We cannot tell which event came first on the same day.'),
+  'plan': ('Plan déclaré', 'Plan reported',
+    'Les déclarations indiquent un plan de transaction. Ces achats sont écartés du classement prioritaire.',
+    'Filings report a trading plan. These purchases are excluded from priority review.'),
+  'security': ('Autre titre', 'Other security',
+    'Seules les actions ordinaires entrent dans le classement prioritaire.',
+    'Only ordinary shares qualify for priority review.'),
+  'history': ('Historique trop court', 'Short history',
+    'Les relevés ne remontent pas assez loin avant cet achat pour savoir si la signature est inhabituelle.',
+    'Records do not go far enough back before the purchase to judge whether the award is unusual.'),
+  'limited': ('Peu de références', 'Few comparisons',
+    'Moins de quatre semaines avec des montants positifs. La comparaison serait fragile.',
+    'Fewer than four weeks with positive obligations. The comparison would be unreliable.'),
+  'missing': ('Montant à vérifier', 'Amount unavailable',
+    'Les dates sont connues, mais les montants par semaine manquent pour comparer.',
+    'Dates are available but the weekly amounts needed for comparison are missing.'),
+  'incomplete': ('Relevé incomplet', 'Incomplete records',
+    'Certaines dates ou entreprises bénéficiaires restent à vérifier. Seuls les événements connus figurent ici.',
+    'Some dates or recipients need verification. Only known events appear here.')
+} %}
+<div id="evidence-intro" tabindex="-1">
+  <div class="nearby-intro" id="evidence-results" tabindex="-1">
+    <div class="evidence-controls">
+      <nav class="compare-switch" aria-label="{{ 'Filtrer les titres' if fr else 'Filter securities' }}">
+        <a href="{{ evidence_link(close=false) }}">{{ 'Tous les titres' if fr else 'All securities' }}</a>
+        <a href="{{ evidence_link() }}" aria-current="true">{{ 'Achats à ±7 j' if fr else 'Purchases ±7 days' }}</a>
+      </nav>
+      {% if data.matched %}<a class="nearby-table" href="{{ evidence_link(sort_by='ticker', order='asc') }}">{{ icon('bars') }} {{ 'Totaux' if fr else 'Totals' }}<span class="sr">{{ ' par société' if fr else ' by company' }}</span></a>{% endif %}
+      {{ pager('Pages des achats' if fr else 'Purchase pages') }}
+    </div>
+    <div class="nearby-summary">
+      <div>
+        <h2 id="evidence-title">{{ 'Qui a acheté avant un contrat fédéral ?' if fr else 'Who bought before a federal contract?' }}</h2>
+        <p>{{ 'Un dirigeant achète des titres de sa société. L’État américain a-t-il signé un contrat avec elle ou une filiale dans les 7 jours avant ou après ?' if fr else 'An officer buys securities in their company. Within seven days before or after, the company or a subsidiary signs a US federal contract.' }}</p>
+        <p>{{ 'Si une grosse commande inhabituelle suit l’achat, que savait déjà le public ? La date seule ne prouve rien.' if fr else 'If an unusually large order follows, what was already public at the time of the purchase? Timing alone proves nothing.' }}</p>
+      </div>
+      {% if data.covered %}
+      <div class="nearby-counts">
+        <div><b>{{ data.matched }}</b>{{ 'société' if fr and data.matched == 1 else 'sociétés' if fr else 'company' if data.matched == 1 else 'companies' }}</div>
+        <div><b>{{ data.count }}</b>{{ 'jour d’achat' if fr and data.count == 1 else 'jours d’achat' if fr else 'purchase day' if data.count == 1 else 'purchase days' }}</div>
+        <div><b>{{ data.priority }}</b>{{ 'à examiner en priorité' if fr else 'for priority review' }}</div>
+      </div>
+      {% endif %}
+    </div>
+    <div class="nearby-scope">
+      <span>{{ 'Données croisées pour' if fr else 'Both sources cover' }} <b>{{ data.covered }} / {{ data.total }}</b> {{ 'titres' if fr else 'securities' }}</span>
+      <details>
+        <summary>{{ 'Comment lire ce classement ?' if fr else 'How does the ranking work?' }}</summary>
+        {% if fr %}
+        <p>Entre {{ quarter(data.periods[1]) }} et {{ quarter(data.periods[0]) }}, on compare {{ data.selected }} gestionnaires de la sélection Trump à {{ data.others }} autres. Pour chaque titre, on mesure dans chaque groupe la part de ceux qui augmentent leur position moins la part de ceux qui la réduisent. On garde les {{ data.total }} plus grands écarts dans les deux sens. Les déclarations trimestrielles 13F ne datent pas les ordres des fonds.</p>
+        <p>On rapproche les achats déclarés depuis le {{ date_label(data.since) }} par les dirigeants des sociétés cotées (Form 4) et les signatures recensées par USAspending, même hors de ce trimestre. Chaque fiche regroupe les achats des dirigeants d’une même société à une même date. Deux fiches peuvent montrer le même contrat. Les montants des contrats indiquent les sommes nettes que l’État s’engage à verser. Ils peuvent changer. Les fiches arrondissent les montants. La chronologie donne les chiffres détaillés.</p>
+        <p><b>Fréquence.</b> On teste 130 autres dates, du lundi au vendredi, sur 26 semaines. Pour chacune, on cherche un contrat dans les sept jours avant ou après. La dernière date testée précède l’achat d’au moins 15 jours. Plus la barre est remplie, plus la coïncidence est banale.</p>
+        <p><b>Priorité.</b> On retient les cas où moins de 65 dates sur 130 donnent une signature. Les sept jours après l’achat doivent aussi dépasser en montant les sept jours avant. Le jour même, on ignore quel événement a eu lieu en premier.</p>
+        <p>On compare ensuite le montant signé après l’achat à 26 semaines antérieures, en laissant de côté les 15 jours de la fiche. On garde les semaines où l’État a engagé une somme nette positive. Il en faut au moins quatre. Le montant doit dépasser celui d’au moins 75 % de ces semaines.</p>
+        <p>Seuls les achats d’actions ordinaires chiffrés, avec la case de plan de transaction non cochée, contribuent à la priorité. Si un dépôt reste à vérifier ou si une information manque, le dossier ne passe pas en priorité. Viennent ensuite les cas à confirmer, courants, insuffisamment documentés, exclus, puis les achats sans signature ultérieure.</p>
+        <p>Dans chaque groupe, les rapprochements les plus rares passent en premier, puis ceux qui dépassent le plus de semaines positives en proportion. À égalité, on privilégie le nombre de dirigeants distincts puis le montant de leurs achats retenus. Ces seuils sont des choix de méthode. Ils ne mesurent pas la probabilité d’un délit.</p>
+        {% else %}
+        <p>From {{ quarter(data.periods[1]) }} to {{ quarter(data.periods[0]) }}, we compare {{ data.selected }} managers in the Trump selection with {{ data.others }} others. For each security we subtract the share of managers reducing their position from the share increasing it. We keep the {{ data.total }} largest differences in either direction. Quarterly 13F reports cannot date trades.</p>
+        <p>Starting on {{ date_label(data.since) }}, we compare issuer officers’ Form 4 purchases with USAspending awards, even outside that quarter. Each entry groups purchases for one company on one date. The same award can appear in more than one entry. Federal obligations can change. Cards show rounded amounts. The timeline gives the full figures.</p>
+        <p><b>Frequency.</b> Over 26 weeks, how many Monday to Friday dates also had an award within seven days? The 130 dates end at least 15 days before the purchase. A longer bar means the timing is more common.</p>
+        <p><b>Priority.</b> Frequency must be below half. Net obligations in the seven days following the purchase must exceed the preceding seven days and beat at least 75% of positive weeks in the 26 weeks before the 15-day window. At least four positive weeks are required. The order of same-day events is unknown.</p>
+        <p>Only priced ordinary share purchases with an unchecked trading plan box contribute to priority. Pending filings, missing prices or unknown plan flags prevent top priority. Cases needing confirmation come next, followed by routine, incomplete and excluded cases, then purchases with no later award.</p>
+        <p>Within each group we sort by rarity, then by the proportion of positive weeks beaten. Ties favour more distinct officers, then larger qualifying purchases. This is a review order, not a probability of wrongdoing.</p>
+        {% endif %}
+      </details>
+    </div>
+  </div>
+</div>
+{% if not data.cases %}
+  <p class="comparison-caption">{{ ('Aucun rapprochement dans les relevés disponibles.' if fr else 'No matches in the available records.') if data.covered else ('Données insuffisantes pour comparer les deux sources.' if fr else 'Insufficient data to compare both sources.') }}</p>
+{% endif %}
+<div class="nearby-list">
+{% for c in data.cases %}
+  {% set reason = reasons[c.reason] %}
+  {% set detail = evidence_link(page=c.timeline_page, symbol=c.ticker, return_to=data.page, target='timeline', purchase_day=c.date) %}
+  <article class="nearby-case" data-priority="{{ c.tier }}" aria-labelledby="case-{{ loop.index }}">
+    <div class="nearby-purchase">
+      <h3 id="case-{{ loop.index }}"><a href="{{ detail }}">{{ c.ticker }} {{ icon('arrow') }}</a> <span>{{ c.issuer }}</span></h3>
+      <div class="nearby-amount">{{ evidence_amount(c.paid, fr, rounded=true) if c.paid is not none else ('Montant incomplet' if fr else 'Incomplete amount') }}</div>
+      <p>{{ 'Achat du' if fr else 'Purchased on' }} <b>{{ date_label(c.date) }}</b></p>
+      <p>{{ c.owner if c.owner else c.officers ~ (' dirigeants' if fr else ' officers') }}</p>
+    </div>
+    <div class="nearby-chart">
+      <div class="nearby-key"><span>{{ 'Contrats signés' if fr else 'Contracts signed' }}</span><span>{{ 'Jour de l’achat' if fr else 'Purchase date' }}</span></div>
+      <div class="nearby-days">
+        {% for signed, n in c.calendar %}
+        <div{% if loop.index0 == nearby_days %} class="nearby-today"{% endif %} title="{{ signed }} · {{ n }}">
+          {% if n %}<span class="sr">{{ date_label(signed) }} · {{ 'Contrats' if fr else 'Awards' }}</span><b{% if n > 99 %} class="sr"{% endif %}>{{ n }}</b><i style="height:{{ (28 * n / c.peak)|round|int }}px"></i>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      <div class="nearby-windows">
+        {% for label, w in [('7 j avant' if fr else '7 days before', c.before), ('Jour même' if fr else 'Same day', c.same), ('7 j après' if fr else '7 days after', c.after)] %}
+        <div>
+          <span>{{ label }}</span>
+          <strong>{{ count(w.count) }} {{ ('contrats' if w.count > 1 else 'contrat') if fr else ('award' if w.count == 1 else 'awards') }}</strong>
+          {% if w.count %}<small>{{ amount(w.amount, w.amount is not none and w.amount|abs >= 100000) }}</small>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="nearby-read">
+      <strong>{{ reason[0 if fr else 1] }}</strong>
+      {% if c.reason == 'frequent' %}
+      <p>{% if fr %}Un contrat est signé {{ 'dès le lendemain' if c.next_day == 1 else c.next_day ~ ' jours après l’achat' }}. Ce fournisseur reçoit régulièrement des commandes.{% else %}Next award {{ 'the next day' if c.next_day == 1 else c.next_day ~ ' days later' }}. This supplier regularly wins orders.{% endif %}</p>
+      {% else %}
+      <p>{{ reason[2 if fr else 3] }}</p>
+      {% endif %}
+      {% if c.history %}
+      <div class="nearby-meter" aria-hidden="true"><i style="width:{{ c.history.percent }}%"></i></div>
+      <small>{% if fr %}Contrat à ±7 jours sur <b>{{ c.history.hits }} des {{ c.history.days }}</b> dates testées.{% else %}<b>{{ c.history.hits }} of {{ c.history.days }}</b> past dates also had an award within 7 days.{% endif %}</small>
+      {% endif %}
+      {% if c.history and c.history.positive and c.after.count and c.after.amount > 0 %}
+      <small>{% if fr %}Sur les {{ c.history.positive }} semaines où l’État a engagé des fonds, <b>{{ c.history.positive - c.history.lower }}</b> atteignaient au moins ce montant.{% else %}Obligations were at least as high in <b>{{ c.history.positive - c.history.lower }} of {{ c.history.positive }}</b> weeks with positive commitments.{% endif %}</small>
+      {% endif %}
+      <a class="nearby-detail" href="{{ detail }}">{{ 'Voir les dates et les sources' if fr else 'See dates and sources' }} {{ icon('arrow') }}</a>
+    </div>
+  </article>
+{% endfor %}
+</div>

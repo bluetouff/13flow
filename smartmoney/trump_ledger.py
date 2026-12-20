@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import trump_contracts as federal
 from .confluence_cache import snapshot_stamp
-from .trump_evidence import SINCE, _validate_contract, cik, day, decimal
+from .trump_evidence import SINCE, TIMELINE_SIZE, _validate_contract, cik, day, decimal
 from .trump_recipients import GROUPS, Group
 
 LIMIT = 2_000_000
@@ -213,9 +213,9 @@ def timeline(directory, issuer, timeline, nearby, page, distance):
         dates = [d for d in dates if close(d, days) and close(d, purchases)]
     counts = {d: (0 if timeline == "purchases" else days.get(d, 0)) +
                  (0 if timeline == "contracts" else len(purchases.get(d, ()))) for d in dates}
-    pages = max(1, (sum(counts.values()) + 23) // 24)
+    pages = max(1, (sum(counts.values()) + TIMELINE_SIZE - 1) // TIMELINE_SIZE)
     page = min(page, pages)
-    offset = (page - 1) * 24
+    offset = (page - 1) * TIMELINE_SIZE
     result = []
     with closing(open_read(directory, ledger)) as db:
         for d in dates:
@@ -225,11 +225,11 @@ def timeline(directory, issuer, timeline, nearby, page, distance):
             # Purchases sort before contracts on equal dates in the existing API.
             if timeline != "contracts":
                 rows = sorted(purchases.get(d, ()), key=lambda r: (r["accession"], r["line"]), reverse=True)
-                for r in rows[offset:offset + 24 - len(result)]:
+                for r in rows[offset:offset + TIMELINE_SIZE - len(result)]:
                     result.append((d, "purchases", r["accession"], r["line"], r))
                 offset = max(0, offset - len(rows))
-            if timeline != "purchases" and len(result) < 24 and d in days:
-                n = min(24 - len(result), days[d] - offset)
+            if timeline != "purchases" and len(result) < TIMELINE_SIZE and d in days:
+                n = min(TIMELINE_SIZE - len(result), days[d] - offset)
                 rows = db.execute("SELECT payload FROM awards WHERE signed=? ORDER BY id DESC LIMIT ? OFFSET ?",
                                   (d, n, offset)).fetchall()
                 if len(rows) != n:
@@ -237,7 +237,7 @@ def timeline(directory, issuer, timeline, nearby, page, distance):
                 for payload, in rows:
                     event = json.loads(payload)
                     result.append((d, "contracts", _validate_contract(event, issuer["contracts"]["roots"]), 0, event))
-            if len(result) == 24:
+            if len(result) == TIMELINE_SIZE:
                 break
             offset = 0
     return pages, page, result

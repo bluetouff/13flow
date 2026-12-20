@@ -7638,6 +7638,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         sort = request.args.get("sort", "rank")
         direction = request.args.get("direction", "asc" if sort == "ticker" else "desc")
         nearby = request.args.get("nearby", "0")
+        purchase_day = request.args.get("purchase_day")
         from_page = request.args.get("from_page", "1")
         allowed = {"holdings": {"base", "view", "sector"}, "issuers": {"fund", "kind"},
                    "people": {"fund", "person", "kind"}, "divergences": {"timeline"}}
@@ -7646,6 +7647,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             allowed["divergences"].update(("sort", "direction", "nearby"))
             if query:
                 allowed["divergences"].add("from_page")
+                if nearby == "1" and purchase_day is not None:
+                    try:
+                        if len(purchase_day) != 10 or date.fromisoformat(purchase_day).isoformat() != purchase_day:
+                            abort(400)
+                    except ValueError:
+                        abort(400)
+                    allowed["divergences"].add("purchase_day")
         elif sort in ("anomaly", "cross"):
             allowed["divergences"].update(("sort", "direction"))
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
@@ -7687,14 +7695,16 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     version, prepared = _trump_ranking(panel, base, lookup)
                     if level == "divergences":
                         scoring = None
-                        if request.path != "/api/trump" or sort in ("anomaly", "cross"):
+                        review_days = nearby == "1" and not query and sort == "rank"
+                        if not review_days and (request.path != "/api/trump" or sort in ("anomaly", "cross")):
                             from .trump_anomaly import read as anomaly_scores
                             from .trump_evidence import LIMIT
                             scoring = anomaly_scores(_cache_dir, _cached_public_payload, panel, prepared, LIMIT, version)
                         data = divergence_evidence(_cache_dir, _cached_public_payload, panel, prepared, query,
                                                    int(page), datetime.now(timezone.utc).date().isoformat(),
                                                    timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1",
-                                                   scoring=scoring, contextual=request.path != "/api/trump")
+                                                   scoring=scoring, contextual=request.path != "/api/trump",
+                                                   purchase_day=purchase_day)
                     else:
                         data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":

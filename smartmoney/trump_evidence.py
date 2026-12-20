@@ -25,6 +25,7 @@ SOURCES = ("contracts", "purchases")
 TIMELINES = ("all", *SOURCES)
 SORTS = ("rank", "ticker", "gap", "anomaly", "cross", *SOURCES)
 NEARBY_DAYS = 7
+TIMELINE_SIZE = 24
 MAX_EVENTS = 100_000
 FRESHNESS_DAYS = 7
 
@@ -162,11 +163,13 @@ def _purchase_amount(row):
     return decimal(row["shares"]) * decimal(price) if price is not None else None
 
 
-def format_amount(value, fr, compact=False):
+def format_amount(value, fr, compact=False, *, rounded=False):
     number = Decimal(value)
     suffix = ""
     with localcontext() as context:
         context.prec = 100
+        if rounded and abs(number) >= 1:
+            number = number.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
         if compact:
             for exponent, label in ((9, "Md" if fr else "B"), (6, "M"), (3, "k" if fr else "K")):
                 if abs(number) >= 10 ** exponent:
@@ -268,10 +271,28 @@ def _source_events(issuer, kind, nearby):
 
 
 def view(directory, cached, panel, prepared, query, page, today, *, timeline="all",
-         sort="rank", direction="desc", nearby=False, scoring=None, contextual=False):
+         sort="rank", direction="desc", nearby=False, scoring=None, contextual=False, purchase_day=None):
     header, ranked, _ = prepared
     method, scores = scoring if scoring is not None else (None, None)
     issuers, summaries, stamp = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+    if nearby and not query and sort == "rank":
+        from . import trump_context, trump_nearby
+        refs, ref_stamp = trump_context.references(directory, cached, panel, today)
+        # A stale/mismatched identifier cannot transfer an officer's trades to another issuer.
+        eligible = {t: issuers[t] for _, t, _, item in ranked[:LIMIT]
+                    if t in issuers and item.get("issuer_cik") in (None, issuers[t]["cik"])
+                    and all(issuers[t][key] for key in SOURCES)}
+        cases = cached("trump_nearby", lambda: trump_nearby.ranking(eligible, refs["issuers"], today),
+                       version=(stamp, ref_stamp, panel["input_sha256"], tuple(panel["periods"]), today,
+                                tuple((t, v["cik"]) for t, v in eligible.items())), immutable_snapshot=True)
+        pages = max(1, (len(cases) + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(page, pages)
+        return {"cases": cases[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], "page": page, "pages": pages,
+                "observed": header["observed"], "periods": panel["periods"], "since": SINCE,
+                "selection_ciks": header["selection_ciks"],
+                "total": min(LIMIT, len(ranked)), "covered": len(eligible), "count": len(cases),
+                "matched": len({c["ticker"] for c in cases}), "priority": sum(c["tier"] == 0 for c in cases),
+                "selected": header["selection_size"], "others": header["benchmark_size"]}
     contextual = scores is not None and (contextual or sort == "cross")
     if contextual:
         from . import trump_context
@@ -328,6 +349,12 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         if not match:
             return {**result, "rows": [], "events": [], "page": 1, "pages": 1}
         issuer = issuers.get(query, {})
+        if nearby and purchase_day:
+            # Narrow the join on both sides without editing the shared source or the issuer totals.
+            purchases = issuer.get("purchases") or {}
+            selected = [e for e in purchases.get("events", ()) if e["date"] == purchase_day]
+            issuer = {**issuer, "purchases": {**purchases, "events": selected}}
+            result["purchase_day"] = purchase_day
         if (issuer.get("contracts") or {}).get("ledger"):
             from . import trump_ledger
             try:
@@ -340,12 +367,14 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                 for row in _source_events(issuer, key, nearby):
                     events.append((row["date"], key, row.get("id") or row["accession"], row.get("line", 0), row))
             events.sort(key=lambda event: event[:4], reverse=True)
-            pages = max(1, (len(events) + 23) // 24)
+            pages = max(1, (len(events) + TIMELINE_SIZE - 1) // TIMELINE_SIZE)
             page = min(page, pages)
-            events = events[(page - 1) * 24:page * 24]
+            events = events[(page - 1) * TIMELINE_SIZE:page * TIMELINE_SIZE]
         shown = []
         for _, key, identifier, _, row in events:
             event = {**row, "kind": key}
+            if nearby and purchase_day:
+                event["offset"] = (date.fromisoformat(row["date"]) - date.fromisoformat(purchase_day)).days
             if key == "purchases":
                 if contextual:
                     ref = refs["issuers"].get(match["issuer_cik"], {}) if query in matched else {}

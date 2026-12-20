@@ -58,12 +58,13 @@
   {{ score_label(value) ~ ' / 10' if value is not none else ('Indisponible' if fr else 'Unavailable') }}
 {%- endmacro %}
 {% set nearby_label = 'Contrats et achats à ±' ~ nearby_days ~ ' j' if fr else 'Contracts and purchases within ' ~ nearby_days ~ ' days' %}
-{% macro evidence_link(page=1, symbol='', kind='all', sort_by=sort, order=direction, close=nearby, return_to=1, target='evidence-results') -%}
+{% macro evidence_link(page=1, symbol='', kind='all', sort_by=sort, order=direction, close=nearby, return_to=1, target='evidence-results', purchase_day=none) -%}
   {{ listing }}
   {%- if symbol %}&amp;q={{ symbol|urlencode }}{% endif %}
   {%- if kind != 'all' %}&amp;timeline={{ kind }}{% endif %}
   {%- if sort_by != 'rank' %}&amp;sort={{ sort_by }}&amp;direction={{ order }}{% endif %}
   {%- if close %}&amp;nearby=1{% endif %}
+  {%- if purchase_day %}&amp;purchase_day={{ purchase_day }}{% endif %}
   {%- if page > 1 %}&amp;page={{ page }}{% endif %}
   {%- if symbol and return_to > 1 %}&amp;from_page={{ return_to }}{% endif -%}
   #{{ target }}
@@ -73,9 +74,9 @@
   {% set target = 'timeline' if query else 'evidence-results' %}
   {% set kind = data.timeline if query else 'all' %}
   <nav class="compare-pager evidence-pager" aria-label="{{ label }}">
-    {% if data.page > 1 %}<a class="pill" href="{{ evidence_link(data.page-1, symbol=query, kind=kind, return_to=from_page, target=target) }}">← {{ 'Précédent' if fr else 'Previous' }}</a>{% endif %}
+    {% if data.page > 1 %}<a class="pill" href="{{ evidence_link(data.page-1, symbol=query, kind=kind, return_to=from_page, target=target, purchase_day=data.purchase_day) }}">← {{ 'Précédent' if fr else 'Previous' }}</a>{% endif %}
     <span>Page {{ data.page }} / {{ data.pages }}</span>
-    {% if data.page < data.pages %}<a class="pill" href="{{ evidence_link(data.page+1, symbol=query, kind=kind, return_to=from_page, target=target) }}">{{ 'Suivant' if fr else 'Next' }} →</a>{% endif %}
+    {% if data.page < data.pages %}<a class="pill" href="{{ evidence_link(data.page+1, symbol=query, kind=kind, return_to=from_page, target=target, purchase_day=data.purchase_day) }}">{{ 'Suivant' if fr else 'Next' }} →</a>{% endif %}
   </nav>
   {% endif %}
 {%- endmacro %}
@@ -104,10 +105,15 @@
   </th>
 {%- endmacro %}
 <section class="sheet comparison divergence-evidence" id="divergences" data-panel="{{ 'ready' if data else 'unavailable' }}" aria-labelledby="evidence-title">
+  {% if data and data.cases is defined %}
+    {% include 'trump_nearby.html' %}
+  {% else %}
   <div class="evidence-head" id="evidence-intro" tabindex="-1">
     <a class="evidence-back" href="{{ evidence_link(page=from_page) if query else path ~ '#gaps' }}">← {{ ('Retour au classement' if fr else 'Back to the ranking') if query else ('Portefeuilles 13F' if fr else '13F holdings') }}</a>
     <h2 id="evidence-title">{% if query and data and data.rows %}{{ data.rows[0].ticker }}{% if data.rows[0].issuer %} · {{ data.rows[0].issuer }}{% endif %}{% else %}{{ 'Les 100 plus grands écarts' if fr else 'The 100 largest gaps' }}{% endif %}</h2>
-    {% if data %}
+    {% if data and data.purchase_day %}
+    <p>{{ 'Achats déclarés ce jour-là et contrats fédéraux signés dans les sept jours avant ou après, du plus récent au plus ancien.' if fr else 'Purchases made that day and federal awards signed within seven days either side, newest first.' }}</p>
+    {% elif data %}
     <p>{{ quarter(data.periods[1]) }} → {{ quarter(data.periods[0]) }} · {{ 'Écart absolu de solde 13F, sélection contre les autres fonds' if fr else 'Absolute gap in net 13F activity, selection vs. other filers' }}.</p>
     <p>{{ 'Contrats signés et achats effectués depuis le' if fr else 'Awards signed and purchases made since' }} {{ date_label(data.since) }}.</p>
     {% endif %}
@@ -176,9 +182,10 @@
     <div class="evidence-controls" id="evidence-results" tabindex="-1">
       <nav class="compare-switch" aria-label="{{ 'Filtrer les titres' if fr else 'Filter securities' }}">
         <a href="{{ evidence_link(close=false) }}"{% if not nearby %} aria-current="true"{% endif %}>{{ 'Tous les titres' if fr else 'All securities' }}</a>
-        <a href="{{ evidence_link(close=true) }}"{% if nearby %} aria-current="true"{% endif %}>{{ nearby_label }}</a>
+        <a href="{{ evidence_link(close=true, sort_by='rank') }}">{{ nearby_label }}</a>
       </nav>
-      {% if sort != 'rank' %}<a class="pill" href="{{ evidence_link(sort_by='rank') }}" aria-label="{{ 'Rétablir le rang 13F' if fr else 'Reset to 13F rank' }}">{{ 'Rang 13F' if fr else '13F rank' }}</a>{% endif %}
+      {% if nearby %}<a class="pill" href="{{ evidence_link(sort_by='rank') }}">{{ 'Voir les achats par priorité' if fr else 'Review purchase days' }}</a>
+      {% elif sort != 'rank' %}<a class="pill" href="{{ evidence_link(sort_by='rank') }}" aria-label="{{ 'Rétablir le rang 13F' if fr else 'Reset to 13F rank' }}">{{ 'Rang 13F' if fr else '13F rank' }}</a>{% endif %}
       {{ pager('Pages du classement' if fr else 'Ranking pages') }}
     </div>
     {% if nearby %}
@@ -216,6 +223,7 @@
   {% elif data.rows %}
     {% set row = data.rows[0] %}
     {% set current = data.timeline %}
+    {% if not data.purchase_day %}
     <div class="evidence-metrics evidence-metrics-detail">
       <div><span>{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong><small>{{ 'Rang' if fr else 'Rank' }} {{ row.rank }} / {{ data.total }}</small></div>
       <div><span>{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', false) }}</div>
@@ -269,6 +277,7 @@
       {% endif %}
       {% include 'trump_score_method.html' %}
     </section>
+    {% endif %}
     {% set exhibit = row.contracts.get('exhibit') %}
     {% if recipient_group or exhibit %}
     <details class="evidence-review">
@@ -293,12 +302,12 @@
     {% endif %}
     <div class="evidence-timeline-head" id="timeline" tabindex="-1">
       <div>
-        <h3>{{ row.ticker }} · {{ 'Chronologie' if fr else 'Timeline' }}</h3>
-        {% if nearby %}<p>{{ nearby_label }}</p>{% endif %}
+        <h3>{{ row.ticker }} · {% if data.purchase_day and data.events %}{{ 'Achat du' if fr else 'Purchase on' }} {{ date_label(data.purchase_day) }}{% else %}{{ 'Chronologie' if fr else 'Timeline' }}{% endif %}</h3>
+        {% if nearby %}<p><a href="{{ evidence_link(page=from_page) }}">← {{ 'Retour au classement' if fr else 'Back to ranking' }}</a> · {{ nearby_label }}</p>{% endif %}
       </div>
       <nav class="compare-switch" aria-label="{{ 'Filtrer la chronologie' if fr else 'Filter timeline' }}">
         {% for key, label in [('all', 'Tout' if fr else 'All'), ('contracts', 'Contrats' if fr else 'Contracts'), ('purchases', 'Achats' if fr else 'Purchases')] %}
-        <a href="{{ evidence_link(symbol=query, kind=key, return_to=from_page, target='timeline') }}"{% if key == current %} aria-current="true"{% endif %}>{{ label }}</a>
+        <a href="{{ evidence_link(symbol=query, kind=key, return_to=from_page, target='timeline', purchase_day=data.purchase_day) }}"{% if key == current %} aria-current="true"{% endif %}>{{ label }}</a>
         {% endfor %}
       </nav>
       {{ pager('Pages de la chronologie' if fr else 'Timeline pages') }}
@@ -307,7 +316,11 @@
     <ol class="evidence-timeline">
       {% for event in data.events %}
       <li data-kind="{{ event.kind }}">
-        <div>{{ date_label(event.date) }}<small>{{ ('Signature' if fr else 'Award signed') if event.kind == 'contracts' else ('Achat' if fr else 'Purchase') }}</small></div>
+        <div>{{ date_label(event.date) }}<small>{{ ('Signature' if fr else 'Award signed') if event.kind == 'contracts' else ('Achat' if fr else 'Purchase') }}</small>
+          {% if data.purchase_day and event.kind == 'contracts' %}
+          <small>{% if event.offset %}{{ event.offset|abs }} {{ ('j avant l’achat' if fr else 'd before purchase') if event.offset < 0 else ('j après l’achat' if fr else 'd after purchase') }}{% else %}{{ 'Même jour, ordre inconnu' if fr else 'Same day, order unknown' }}{% endif %}</small>
+          {% endif %}
+        </div>
         {% if event.kind == 'contracts' %}
           <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }} · UEI {{ event.uei }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a></div>
         {% else %}
@@ -330,6 +343,7 @@
     {% endif %}
   {% else %}
     <p class="comparison-caption">{{ 'Symbole absent des 100 plus grands écarts.' if fr else 'This symbol is outside the 100 largest gaps.' }}</p>
+  {% endif %}
   {% endif %}
   {{ pager('Pagination en bas des résultats' if fr else 'Pagination below results') }}
   <details class="evidence-method">
