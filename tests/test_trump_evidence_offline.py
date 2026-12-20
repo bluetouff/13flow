@@ -34,6 +34,9 @@ def test_awards_date_signed_verified_recipients_exact_amount_and_pagination(monk
     def fake_get(path, payload=None):
         if path.startswith("recipient/children/"):
             return [{"uei": child}]
+        if path == "search/spending_by_award_count/":
+            assert payload["filters"] == seen[0]["filters"]
+            return {"spending_level": "awards", "results": {"contracts": 2}}
         seen.append(payload)
         idx = payload["page"]
         assert payload["filters"] == {"recipient_search_text": [root], "award_type_codes": ["A", "B", "C", "D"],
@@ -52,7 +55,7 @@ def test_awards_date_signed_verified_recipients_exact_amount_and_pagination(monk
 
     def wrong_recipient(path, payload=None):
         response = fake_get(path, payload)
-        if payload and payload["page"] == 2:
+        if payload and payload.get("page") == 2:
             response["results"][0]["Recipient UEI"] = "UNRELATED001"
         return response
 
@@ -364,7 +367,7 @@ def test_zen_refresh_uses_verified_public_results_and_keeps_journals_separate(tm
     script = script.replace(".venv/bin/python", sys.executable).replace("13flow.db", "market.db")
     stubs = """
 systemd-run() {
-  [[ "$*" == *" -m smartmoney.trump_evidence_refresh --expected-sha $EXPECTED --slices 3" ]] || return 23
+  [[ "$*" == *" -m smartmoney.trump_evidence_refresh --expected-sha $EXPECTED --slices 3$EXTRA" ]] || return 23
   return "$JOB_STATUS"
 }
 runuser() {
@@ -389,9 +392,11 @@ esac
 """)
     fake_curl.chmod(0o700)
 
-    def run(status=0, revision=sha):
-        return subprocess.run(["bash", "-c", stubs + script, "refresh", revision], text=True, capture_output=True,
+    def run(status=0, revision=sha, mode=None):
+        extra = [mode] if mode else []
+        return subprocess.run(["bash", "-c", stubs + script, "refresh", revision, *extra], text=True, capture_output=True,
                               env={"FIXTURE": str(tmp_path), "JOB_STATUS": str(status), "EXPECTED": sha,
+                                   "EXTRA": " --source contracts" if mode == "--contracts-only" else " --source all",
                                    "PATH": str(tmp_path) + os.pathsep + "/usr/bin:/bin"})
 
     db = seed(tmp_path)
@@ -413,13 +418,18 @@ esac
     result = run()
     assert result.returncode == 0 and "alignés" in result.stdout, result.stderr
     assert "agrégat Confluence l0g dégradé" in result.stderr
+    contracts_only = run(mode="--contracts-only")
+    assert contracts_only.returncode == 0 and "sans nouvelle collecte" in contracts_only.stdout
+    assert run(mode="--unsupported").returncode == 2
     assert run(status=7).returncode == 7
     assert run(revision="short").returncode == 2
     log["filingEvents"]["cursor"] -= 1
     (tmp_path / "log").write_text(json.dumps(log))
     assert "non alignés" in run().stderr
+    assert "non alignés" in run(mode="--contracts-only").stderr
     (tmp_path / "purchases").write_text("{}")
     assert "différentes du relevé" in run().stderr
+    assert "différentes du relevé" in run(mode="--contracts-only").stderr
 
 
 def test_resume_only_when_budget_expires_and_never_on_provider_refusal(tmp_path, monkeypatch):

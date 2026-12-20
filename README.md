@@ -606,6 +606,21 @@ never supply the price used in monetary totals. The detailed view links to the a
 unresolved amendments and purchases without a price have explicit coverage
 indicators.
 
+For documented groups, `smartmoney/trump_recipients.py` links the SEC issuer
+identifier (CIK) to the legal entities in its filings and their USAspending
+profiles. The collector checks each profile's name and unique entity identifier
+(UEI) before querying awards. It accepts a related recipient only when the
+federal hierarchy, award recipient and documented legal name agree. A historical
+parent link alone is insufficient for these groups. The detail page shows
+the sources and search perimeter. Affiliation reflects the cited disclosures,
+which may differ from ownership on the signature date.
+
+The collector counts a shared award only once. Unresolved cross-issuer matches
+are excluded. A complete search with no awards in scope does not establish
+that a group has no other federal contracts. Multipage results must reconcile
+with the federal award count. Oversized searches leave the previous verified
+record and its date in place, or remain unavailable.
+
 Run `python -m smartmoney.trump_evidence_refresh` from the application root with
 the existing ingest environment and SEC contact. `--source contracts` and
 `--source purchases` refresh each source independently. The collector reads the
@@ -617,6 +632,8 @@ cockpit reads this snapshot locally and shows source coverage per issuer.
 
 On Zen, after the normal code deployment, run
 `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha>`.
+Append `--contracts-only` to refresh federal awards and retain existing
+Form 4 records and dates without downloading ownership filings.
 The job reads the existing 13F and Watch databases read-only, with up to three
 15-minute collection slices. A provider refusal stops the job without a retry.
 Run the same refresh command to resume. The final check compares the public

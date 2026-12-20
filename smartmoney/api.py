@@ -7566,6 +7566,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         sort="rank", direction="desc", nearby=False, from_page=1):
         from .trump import sector_chart
         from .trump_evidence import NEARBY_DAYS, format_amount
+        from .trump_recipients import GROUPS as RECIPIENT_GROUPS
         from .trump_sectors import DIVISIONS
         from .trump_people import OWNERS, PEOPLE
         from .trump_profiles import GROUPS, PROFILES
@@ -7573,6 +7574,12 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
         fr = lang == "fr"
         path = "/fr/trump" if fr else "/trump"
+        recipient_group = None
+        if level == "divergences" and query and data and data.get("rows"):
+            row = data["rows"][0]
+            group = RECIPIENT_GROUPS.get(row["issuer_cik"])
+            if group and row["contracts"].get("recipient_ueis") == group.roots:
+                recipient_group = group
         funds = {} if demo_mode else {f["cik"]: f for f in _fund_directory() if f["latest_quarter"]}
         return render_template(
             "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
@@ -7583,6 +7590,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             covered_funds={c for owner in OWNERS.values() for c in owner.funds},
             sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang), evidence_amount=format_amount,
             sort=sort, direction=direction, nearby=nearby, nearby_days=NEARBY_DAYS, from_page=from_page,
+            recipient_group=recipient_group,
         )
 
     def _trump_default(panel, lookup, lang):

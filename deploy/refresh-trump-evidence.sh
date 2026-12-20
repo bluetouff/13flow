@@ -1,9 +1,18 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
-[[ $# == 1 && $1 =~ ^[a-f0-9]{40}$ ]] || { echo "SHA complet de 13FLOW requis." >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --contracts-only ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--contracts-only]" >&2
+  exit 2
+}
 cd /opt/13flow
-echo "Contrats fédéraux et Form 4 du top 100. Reprise depuis les relevés validés."
+source=all
+if [[ ${2:-} == --contracts-only ]]; then
+  source=contracts
+  echo "Contrats fédéraux du top 100. Reprise depuis les relevés validés, sans collecte Form 4."
+else
+  echo "Contrats fédéraux et Form 4 du top 100. Reprise depuis les relevés validés."
+fi
 echo "Suivi dans un autre terminal avec sudo journalctl -fu 13flow-trump-evidence.service"
 systemd-run --wait --collect --unit=13flow-trump-evidence \
   --uid=flowingest --gid=flowapp --working-directory=/opt/13flow \
@@ -12,10 +21,10 @@ systemd-run --wait --collect --unit=13flow-trump-evidence \
   -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes \
   -p Nice=10 -p RuntimeMaxSec=55min -p ReadWritePaths=/var/lib/13flow \
   -p 'ReadOnlyPaths=/var/lib/13flow/13flow.db /var/lib/13flow/watch-v1.db' \
-  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices 3
+  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices 3 --source "$source"
 
 # Test the public route with the web reader's permissions, outside the ingestion lock.
-runuser -u flowapp -- .venv/bin/python -B - "$1" <<'PY'
+runuser -u flowapp -- .venv/bin/python -B - "$@" <<'PY'
 import json
 import subprocess
 import sys
@@ -70,6 +79,13 @@ rows = list(report["rows"])
 for page in range(2, report["pages"] + 1):
     rows.extend(view(root, cached, panel, ranking, "", page, today)["rows"])
 for key, label in zip(SOURCES, ("Contrats", "Form 4")):
+    if key == "purchases" and sys.argv[2:] == ["--contracts-only"]:
+        retained = [row for row in rows if row[key]["status"] == "checked"]
+        if not retained:
+            sys.exit("Aucun relevé Form 4 conservé. Contrôler le cache.")
+        check(next((row for row in retained if row[key]["count"]), retained[0])["ticker"], key)
+        print(f'Form 4 · {len(retained)}/{len(rows)} titres couverts, sans nouvelle collecte.')
+        continue
     verified = [row for row in rows if row[key].get("through") == today]
     if not verified:
         sys.exit(label + " sans relevé vérifié du jour. Contrôler le journal de collecte.")

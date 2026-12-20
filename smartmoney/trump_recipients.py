@@ -1,0 +1,99 @@
+"""Public issuer-to-recipient evidence for the divergence collector.
+
+Keys are SEC CIKs, never stock symbols. Keep the legal name and UEI together
+with the USAspending profile that must still confirm them at collection time.
+Only named subsidiaries may extend a reviewed scope via the federal hierarchy.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Recipient:
+    name: str
+    uei: str
+    profile: str
+
+
+@dataclass(frozen=True)
+class Group:
+    issuer: str
+    filing: str  # EDGAR path below /Archives/edgar/data/
+    recipients: tuple[Recipient, ...]
+    subsidiaries: tuple[str, ...] = ()
+    additional_source: str = ""
+
+    @property
+    def roots(self):
+        return sorted(entity.uei for entity in self.recipients)
+
+
+# Reviewed 2026-12-20. A profile identifies an entity, not a particular award.
+# Ownership evidence is a dated perimeter, not a history of changes of control.
+GROUPS = {
+    "0000004281": Group("Howmet Aerospace Inc", "4281/000000428126000012/ex21_4q25.htm", (
+        Recipient("Howmet Global Fastening Systems Inc", "DNKWWW1EHS28", "adfe926c-6c38-ea9c-648c-030def07f609-P"),
+        Recipient("Howmet Global Fastening Systems Inc", "LB1RA7SPKMV4", "90b1fe82-71d0-deab-76bd-615356a8a796-P"),
+    )),
+    "0000010456": Group("Baxter International Inc", "10456/000162828026007733/bax-20251231xexx21.htm", (
+        Recipient("Baxter Healthcare Corporation", "RSKLEFCZ6127", "d210a162-3405-47ee-3252-a38b8c00f8a6-P"),
+    )),
+    "0000040545": Group("General Electric Company", "40545/000004054526000008/ex21subsidiariesofregistra.htm", (
+        Recipient("General Electric Company", "J1T1FEN3PWX6", "61dfb4da-ba2f-398f-13e9-5792607bf051-P"),
+    ), ("GE Aviation Systems LLC", "GE Aviation Systems Limited", "GE Engine Services Distribution, L.L.C.",
+        "Unison Industries LLC")),
+    "0000056047": Group("Kirby Corporation", "56047/000119312526054016/kex-20251231.htm", (
+        Recipient("Kirby Corp", "CDG4SCAMNLB5", "62c1e57f-9ebe-b2ad-d6ab-2c41e9ed17ce-P"),
+    ), ("Engine Systems Inc", "Marine Systems Inc", "Kirby Inland Marine LP")),
+    "0000088948": Group("Seneca Foods Corp", "88948/000143774926020290/senea20260331_10k.htm", (
+        Recipient("Seneca Foods Corp", "ZR2YR7PNLTT6", "2bcf633a-8a8b-e695-92a1-bcbb86471080-C"),
+    )),
+    "0000316709": Group("Schwab Charles Corp", "316709/000031670926000009/schw-123125xex21110k.htm", (
+        Recipient("Charles Schwab & Co., Inc", "GY14NCSKDET9", "c6327f1e-f894-a047-0645-9f3437001d9b-P"),
+    )),
+    "0000353278": Group("Novo Nordisk A S", "353278/000035327826000012/nvo-20251231_d2.htm", (
+        Recipient("Novo Nordisk Inc", "W72BJMJYBMN3", "61ac0ec2-ac16-31df-0c83-c5999e5712cc-P"),
+    )),
+    "0000723254": Group("Cintas Corporation", "723254/000072325426000028/exhibit22-subsidiaryguaran.htm", (
+        Recipient("Cintas Corporation", "UMB7VH738LM1", "23e9e4e5-69e4-bf74-8239-89472729f508-P"),
+        Recipient("Cintas Corporation No. 2", "PLHPF7CCVPN3", "2d78ad7d-7cce-4e35-7166-6d329e666e98-P"),
+        Recipient("Cintas Corporation No. 2", "UMCTNNH2SVN1", "9b34eea6-8c57-3e9a-5651-ed6eb5394f22-P"),
+        Recipient("Cintas Corporation No. 2", "JMPMZREZ6C65", "f424bc0d-e53d-7652-412d-bff14a5838a2-P"),
+    )),
+    "0000811156": Group("CMS Energy Corp", "201533/000081115626000004/cms10k20251231_ex21-1.htm", (
+        Recipient("Consumers Energy Company", "MJLAKT69Z3J5", "9c21cd70-cf38-871a-18a8-dc2166810690-P"),
+    )),
+    "0000874716": Group("IDEXX Laboratories Inc", "874716/000087471625000037/exhibit21-202410xk.htm", (
+        Recipient("IDEXX Laboratories Inc", "UJTGU4PX3DN8", "2e435fcf-9d6f-c9b6-8735-16962a7c0ece-P"),
+        Recipient("IDEXX Distribution Inc", "G1CRJN5P5YD8", "2ae727ba-251b-b569-5f20-44dac9bef293-C"),
+    )),
+    "0001024478": Group("Rockwell Automation Inc", "1024478/000130817925000664/0001308179-25-000664-index.htm", (
+        Recipient("Rockwell Automation Inc", "J8LKX6JUDNM3", "2daab7a7-91da-74a6-ba82-682ef9da1fc7-P"),
+    )),
+    "0001053706": Group("CRA International Inc", "1053706/000105370626000021/R1.htm", (
+        Recipient("CRA International Inc", "M8EJHX6AA3F1", "35479a2b-5052-8704-5f27-a8e3496e0fb5-P"),
+    )),
+    "0001121788": Group("Garmin Ltd", "1121788/000119312526056028/grmn-ex21_1.htm", (
+        Recipient("Garmin International Inc", "Q1RFVFX4QFN5", "5baf64de-b62f-046c-04f1-21681dbafbd3-C"),
+        Recipient("Garmin Services Inc", "GYZ1AF2YPLT4", "822bef2f-ce0d-29de-00c4-c74662cc836d-P"),
+    )),
+    "0001383312": Group("Broadridge Financial Solutions Inc", "1383312/000162828026052243/exhibit_21x-xsubsidiariesx.htm", (
+        Recipient("Broadridge Financial Solutions Inc", "H4NADYPXHKR8", "9a3d274c-8c0f-eab5-84b1-f2597c2bad02-P"),
+        Recipient("Broadridge Output Solutions LLC", "WDRHD8RLMNJ9", "adb4857d-2ef0-530a-05bc-bf783b6129cf-P"),
+    )),
+    "0001551182": Group("Eaton Corp plc", "1551182/000155118226000007/etn12312025ex21.htm", (
+        Recipient("Eaton Corporation Public Limited Company", "MBJ8ANU347W7", "abad8377-c3ca-1cb4-75d8-8b7ad9822532-P"),
+    ), ("Eaton Corporation", "Eaton Aeroquip LLC", "Eaton Aerospace LLC", "Wright Line LLC",
+        "Mission Systems Wimborne Limited", "Eaton Limited", "Eaton Industries (Italy) S.r.l.")),
+    "0001652044": Group("Alphabet Inc", "1652044/000165204426000018/googexhibit2101q42025.htm", (
+        Recipient("Google LLC", "NQV3T7DDKNT6", "eddf926f-f4fe-e72c-14f1-ab22d5925171-C"),
+        Recipient("Google Public Sector LLC", "N424F1LU4FK3", "fa80ed82-5b68-ffce-2167-5a87592ebb7f-P"),
+    ), additional_source="https://cloud.google.com/blog/topics/public-sector/announcing-google-public-sector"),
+    "0001792044": Group("Viatris Inc", "1792044/000179204426000013/ex_21xvtrsx20251231.htm", (
+        Recipient("Viatris Inc", "TZY5BKQHCF21", "8f05e976-c49d-4f99-45cd-ff8ff2210882-P"),
+    ), ("Greenstone LLC", "Mylan Institutional LLC", "Mylan Institutional Inc", "Mylan Pharmaceuticals Inc")),
+    "0001900304": Group("Haleon plc", "1900304/000110465926027443/R36.htm", (
+        Recipient("Haleon US LP", "X16KA2L89F91", "becf14aa-79c3-7543-ac91-b6b86b377e44-P"),
+    )),
+}

@@ -151,6 +151,20 @@
       <div><span>{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', false) }}</div>
       <div><span>{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases', false) }}</div>
     </div>
+    {% if recipient_group %}
+    <details class="evidence-review">
+      <summary>{{ 'Bénéficiaires fédéraux et liens avec le groupe' if fr else 'Federal recipients and group affiliations' }}</summary>
+      <p>{{ '13FLOW recherche les marchés à partir des identifiants fédéraux (UEI) ci-dessous. Certaines filiales peuvent manquer. Les liens avec le groupe sont ceux des documents cités et ont pu changer depuis la signature du contrat.' if fr else '13FLOW searches for awards using the federal identifiers (UEIs) below. Some subsidiaries may be missing. The sources describe group affiliations, which may have changed since an award was signed.' }}</p>
+      {% for entity in recipient_group.recipients %}
+      <div>{{ entity.name }} · <a href="https://www.usaspending.gov/recipient/{{ entity.profile }}/latest" rel="noreferrer">UEI {{ entity.uei }} ↗</a></div>
+      {% endfor %}
+      {% if recipient_group.subsidiaries %}
+      <div>{{ 'Filiales recherchées dans USAspending' if fr else 'Subsidiaries checked in USAspending' }} · {{ recipient_group.subsidiaries|join(', ') }}</div>
+      {% endif %}
+      <div><a href="https://www.sec.gov/Archives/edgar/data/{{ recipient_group.filing }}" rel="noreferrer">{{ 'Dépôt SEC du groupe' if fr else 'Group SEC filing' }}&nbsp;↗</a></div>
+      {% if recipient_group.additional_source %}<div><a href="{{ recipient_group.additional_source }}" rel="noreferrer">{{ 'Publication de la société' if fr else 'Company announcement' }}&nbsp;↗</a></div>{% endif %}
+    </details>
+    {% endif %}
     <div class="evidence-timeline-head" id="timeline" tabindex="-1">
       <div>
         <h3>{{ row.ticker }} · {{ 'Chronologie' if fr else 'Timeline' }}</h3>
@@ -169,7 +183,7 @@
       <li data-kind="{{ event.kind }}">
         <div>{{ date_label(event.date) }}<small>{{ ('Signature' if fr else 'Award signed') if event.kind == 'contracts' else ('Achat' if fr else 'Purchase') }}</small></div>
         {% if event.kind == 'contracts' %}
-          <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a></div>
+          <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }} · UEI {{ event.uei }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a></div>
         {% else %}
           <div><strong>{{ event.owner }}</strong>{% if event.title %}<small>{{ event.title }}</small>{% endif %}<small>{{ event.security }} · {{ event.shares }} {{ 'titres' if fr else 'shares' }}{% if event.unit_price_usd %} × {{ amount(event.unit_price_usd) }}{% endif %} · {{ ('détention directe' if fr else 'direct ownership') if event.ownership == 'D' else ('détention indirecte' if fr else 'indirect ownership') }}</small><a href="{{ event.source_url }}" rel="noreferrer">Form 4 ↗</a> <small>{{ 'déposé le' if fr else 'filed on' }} {{ date_label(event.filed) }}</small></div>
         {% endif %}

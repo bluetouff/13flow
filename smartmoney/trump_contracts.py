@@ -5,11 +5,17 @@ import re
 from decimal import Decimal
 
 from .trump_evidence import MAX_EVENTS, SINCE, UEI, day, decimal
+from .trump_recipients import GROUPS
 
 API = "https://api.usaspending.gov/api/v2/"
 PROFILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[PCR]")
 FIELDS = ["Award ID", "Award Amount", "Base Obligation Date", "Recipient UEI", "Recipient Name", "Awarding Agency"]
 PAGE_SIZE = 100
+
+
+class AwardLimit(ValueError):
+    """The provider reports more awards than a complete snapshot can hold."""
+
 
 # Crosswalk for recipients whose legal names or registered locations differ from the 13F issuer.
 # Each entry pairs a corporate filing with a federal recipient or award record.
@@ -52,6 +58,7 @@ def _words(value):
 
 def _legal_name(value):
     value = re.sub(r"\s*/[A-Z]{2,5}/?\s*$", "", value.upper())
+    value = re.sub(r"\bL\.L\.C\.?$", "LLC", value)
     aliases = {"CORPORATION": "CORP", "COMPANY": "CO", "INCORPORATED": "INC", "LIMITED": "LTD"}
     words = _words(value)
     if words and words[0] == "THE":
@@ -61,12 +68,16 @@ def _legal_name(value):
 
 def _address(street, city, state, zip_code):
     aliases = {"STREET": "ST", "BOULEVARD": "BLVD", "AVENUE": "AVE", "ROAD": "RD",
-               "DRIVE": "DR", "PARKWAY": "PKWY", "COURT": "CT", "LANE": "LN"}
+               "DRIVE": "DR", "PARKWAY": "PKWY", "COURT": "CT", "LANE": "LN",
+               "NORTH": "N", "SOUTH": "S", "EAST": "E", "WEST": "W", "PLAZA": "PLZ"}
     words = _words(street)
+    if words and words[0] == "ONE":
+        words[0] = "1"
     for stop in ("SUITE", "STE", "FLOOR", "FL"):
         if stop in words[1:]:
             words = words[:words.index(stop)]
-    if not (words and words[0].isdigit() and city and state and re.fullmatch(r"[0-9]{5}(?:-[0-9]{4})?", zip_code or "")):
+    if not (len(words) > 1 and words[0].isdigit() and _words(city) and state
+            and re.fullmatch(r"[0-9]{5}(?:-[0-9]{4})?", zip_code or "")):
         return None
     return tuple(aliases.get(word, word) for word in words), tuple(_words(city)), state.upper(), zip_code[:5]
 
@@ -77,6 +88,18 @@ def roots(sec, get):
     if cik in REVIEWED_ROOTS:
         return list(REVIEWED_ROOTS[cik])
     name = _legal_name(sec["name"])
+    group = GROUPS.get(cik)
+    if group:
+        if name != _legal_name(group.issuer):
+            raise ValueError("SEC issuer no longer matches the reviewed group")
+        for entity in group.recipients:
+            if not PROFILE.fullmatch(entity.profile) or not UEI.fullmatch(entity.uei):
+                raise ValueError("Invalid reviewed recipient")
+            profile = get(f"recipient/{entity.profile}/")
+            if (profile["recipient_id"] != entity.profile or profile["uei"] != entity.uei
+                    or _legal_name(profile["name"]) != _legal_name(entity.name)):
+                raise ValueError("Federal recipient identity changed")
+        return group.roots
     address = sec["addresses"]["business"]
     office = _address(address.get("street1"), address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
     search = " ".join(name[:-1] if len(name) > 1 and name[-1] in {"CORP", "INC", "CO", "LTD", "PLC", "LLC"} else name)
@@ -102,22 +125,39 @@ def roots(sec, get):
     raise ValueError("Federal recipient discovery was incomplete")
 
 
-def awards(roots, through, get, *, load_page=None):
+def awards(roots, through, get, *, load_page=None, group=None):
     """Sum unique new prime awards; verify each returned recipient against the federal hierarchy."""
     events = {}
     excluded = set()
     if not 1 <= len(roots) <= 12 or not all(UEI.fullmatch(uei) for uei in roots):
         raise ValueError("Unverified federal recipient")
+    if group:
+        reviewed = {entity.uei: _legal_name(entity.name) for entity in group.recipients}
+        if set(roots) != reviewed.keys():
+            raise ValueError("Incomplete reviewed recipient list")
+        allowed = set(reviewed.values()) | {_legal_name(name) for name in group.subsidiaries}
     for root in roots:
         children = get(f"recipient/children/{root}/?year=all")
         if not isinstance(children, list):
             raise ValueError("Invalid federal recipient hierarchy")
-        scope = {root, *(child["uei"] for child in children if child["uei"] and UEI.fullmatch(child["uei"]))}
+        scope = {root: reviewed[root] if group else None}
+        for child in children:
+            uei = child["uei"]
+            if not uei or not UEI.fullmatch(uei) or uei == root:
+                continue
+            # The all-years hierarchy contains former subsidiaries as well.
+            # For reviewed groups require the same legal entity on the award.
+            name = _legal_name(child["name"]) if group else None
+            if group and (name not in allowed or (uei in reviewed and name != reviewed[uei])):
+                continue
+            if scope.setdefault(uei, name) != name:
+                raise ValueError("Ambiguous federal recipient")
         filters = {"recipient_search_text": [root], "award_type_codes": ["A", "B", "C", "D"],
                    "time_period": [{"start_date": SINCE, "end_date": through, "date_type": "date_signed"}]}
         payload = {"filters": filters, "fields": FIELDS, "limit": PAGE_SIZE, "sort": "Award Amount", "order": "desc",
                    "spending_level": "awards", "subawards": False}
         seen = set()
+        expected = None
         for page in range(1, MAX_EVENTS // PAGE_SIZE + 1):
             request = {**payload, "page": page}
             if load_page is None:
@@ -128,6 +168,15 @@ def awards(roots, through, get, *, load_page=None):
             if (reply["spending_level"] != "awards" or meta["page"] != page or type(meta["hasNext"]) is not bool
                     or not isinstance(rows, list) or len(rows) > PAGE_SIZE or (meta["hasNext"] and len(rows) != PAGE_SIZE)):
                 raise ValueError("Invalid federal awards page")
+            if page == 1 and meta["hasNext"]:
+                # Avoid downloading hundreds of thousands of records only to
+                # discard the whole issuer at the publication limit.
+                count = get("search/spending_by_award_count/", {"filters": filters, "spending_level": "awards"})
+                expected = count["results"]["contracts"]
+                if count["spending_level"] != "awards" or type(expected) is not int or expected <= len(rows):
+                    raise ValueError("Invalid federal award count")
+                if expected > MAX_EVENTS:
+                    raise AwardLimit("Federal awards exceed refresh capacity")
             for row in rows:
                 uei = row["Recipient UEI"]
                 signed = day(row["Base Obligation Date"])
@@ -135,7 +184,7 @@ def awards(roots, through, get, *, load_page=None):
                 if not SINCE <= signed <= through or identifier in seen:
                     raise ValueError("Award outside verified federal scope")
                 seen.add(identifier)
-                if uei not in scope:
+                if uei not in scope or (group and _legal_name(row["Recipient Name"]) != scope[uei]):
                     # The search index also matches historic parent fields. A returned
                     # recipient must be in the independently verified UEI scope.
                     excluded.add(identifier)
@@ -155,6 +204,8 @@ def awards(roots, through, get, *, load_page=None):
                 if len(events) > MAX_EVENTS:
                     raise ValueError("Federal awards exceed refresh capacity")
             if not meta["hasNext"]:
+                if expected is not None and len(seen) != expected:
+                    raise ValueError("Incomplete federal award search")
                 break
             last_id = meta["last_record_unique_id"]
             last_sort = meta["last_record_sort_value"]
