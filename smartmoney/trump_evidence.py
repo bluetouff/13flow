@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
@@ -20,6 +21,8 @@ UEI = re.compile(r"[A-Z0-9]{12}")
 AWARD = re.compile(r"CONT_AWD_[A-Z0-9_-]{1,180}")
 SOURCES = ("contracts", "purchases")
 TIMELINES = ("all", *SOURCES)
+SORTS = ("rank", "ticker", "gap", *SOURCES)
+NEARBY_DAYS = 7
 MAX_EVENTS = 100_000
 FRESHNESS_DAYS = 7
 
@@ -210,7 +213,26 @@ def _read_view(directory, cached, input_digest, periods, today):
         return {}, {}
 
 
-def view(directory, cached, panel, prepared, query, page, today, *, timeline="all"):
+def _source_events(issuer, kind, nearby):
+    events = (issuer.get(kind) or {}).get("events", ())
+    if not nearby:
+        return events
+    other = "purchases" if kind == "contracts" else "contracts"
+    counterparts = (issuer.get(other) or {}).get("events", ())
+    if not events or not counterparts:
+        return ()
+    dates = sorted({date.fromisoformat(event["date"]).toordinal() for event in counterparts})
+
+    def close(event):
+        day = date.fromisoformat(event["date"]).toordinal()
+        index = bisect_left(dates, day - NEARBY_DAYS)
+        return index < len(dates) and dates[index] <= day + NEARBY_DAYS
+
+    return filter(close, events)
+
+
+def view(directory, cached, panel, prepared, query, page, today, *, timeline="all",
+         sort="rank", direction="desc", nearby=False):
     header, ranked, _ = prepared
     issuers, summaries = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
     rows = []
@@ -236,7 +258,7 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         issuer = issuers.get(query, {})
         events = []
         for key in (SOURCES if timeline == "all" else (timeline,)):
-            for row in (issuer.get(key) or {}).get("events", []):
+            for row in _source_events(issuer, key, nearby):
                 events.append((row["date"], key, row.get("id") or row["accession"], row.get("line", 0), row))
         events.sort(key=lambda event: event[:4], reverse=True)
         pages = max(1, (len(events) + 23) // 24)
@@ -258,6 +280,20 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         review = (issuer.get("purchases") or {}).get("review", [])
         return {**result, "rows": [match], "page": page, "pages": pages, "events": shown, "timeline": timeline,
                 "purchase_review": review[:24], "purchase_review_count": len(review)}
+    if nearby:
+        rows = [row for row in rows if any(_source_events(issuers.get(row["ticker"], {}), "contracts", True))]
+        result["matched"] = len(rows)
+    # Apply the requested order to the original top 100 before taking a page.
+    reverse = direction == "desc"
+    if sort == "ticker":
+        rows.sort(key=lambda row: row["ticker"], reverse=reverse)
+    elif sort == "gap":
+        gaps = {ticker: diff for _, ticker, diff, _ in ranked[:LIMIT]}
+        rows.sort(key=lambda row: gaps[row["ticker"]], reverse=reverse)
+    elif sort in SOURCES:
+        known = [row for row in rows if row[sort]["amount_usd"] is not None]
+        known.sort(key=lambda row: Decimal(row[sort]["amount_usd"]), reverse=reverse)
+        rows = known + [row for row in rows if row[sort]["amount_usd"] is None]
     pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages)
     return {**result, "rows": rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], "page": page, "pages": pages}

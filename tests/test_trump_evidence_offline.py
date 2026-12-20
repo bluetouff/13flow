@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from html import unescape
 from zipfile import ZipFile
 
 import pytest
@@ -204,6 +205,27 @@ def test_cockpit_renders_dates_links_and_amounts_without_touching_watch(tmp_path
         body = api.get(locale + "/trump?level=divergences&q=AAPL").text
         assert '&lt;img src=x&gt;' in body and "<img src=x>" not in body and "Executive &lt;Person&gt;" in body
         assert '<time datetime="2025-01-21">' in body and 'href="https://www.sec.gov/Archives/edgar/data/320193/' in body
+        route = f"{locale}/trump?level=divergences"
+        listing = unescape(api.get(route + "&sort=purchases&direction=asc&nearby=1").text)
+        assert listing.count('aria-sort="ascending"') == 1
+        assert 'id="evidence-results" tabindex="-1"' in listing
+        assert f'href="{route}&sort=purchases&direction=desc&nearby=1#evidence-results"' in listing
+        assert f'href="{route}&q=AAPL&sort=purchases&direction=asc&nearby=1#timeline"' in listing
+        assert f'href="{route}&q=AAPL&timeline=purchases&sort=purchases&direction=asc&nearby=1#timeline"' in listing
+        assert "&q=MSFT" not in listing
+        nearby = unescape(api.get(route + "&q=AAPL&sort=contracts&direction=asc&nearby=1&from_page=2").text)
+        assert f'href="{route}&sort=contracts&direction=asc&nearby=1&page=2#evidence-results"' in nearby
+        assert f'href="{route}&q=AAPL&timeline=contracts&sort=contracts&direction=asc&nearby=1&from_page=2#timeline"' in nearby
+        assert 'id="timeline" tabindex="-1"' in nearby and 'P001 ↗' in nearby and 'P002 ↗' not in nearby
+        assert 'datetime="2025-01-24"' in nearby  # An unpriced, dated purchase still qualifies.
+        assert f'href="{route}#evidence-intro"' in api.get(locale + "/trump").text
+    for filters in ("sort=<script>", "sort=gap&direction=newest", "nearby=2", "sort=gap&sort=rank",
+                    "from_page=1", "direction=asc", "q=AAPL&from_page=0"):
+        assert api.get("/trump?level=divergences&" + filters).status_code == 400
+    assert api.get("/trump?level=holdings&sort=gap").status_code == 400
+    assert api.get("/api/trump?level=divergences&sort=gap").status_code == 400
+    assert api.get("/api/trump?level=divergences&nearby=1").status_code == 400
+    assert api.get("/api/trump?level=divergences").json == data
     assert api.get("/api/trump?level=divergences&base=global").status_code == 400
     assert api.get("/api/trump?level=divergences&timeline=purchases").status_code == 400
     assert api.get("/api/trump?level=divergences&q=%3Cimg%3E").status_code == 400
@@ -227,6 +249,56 @@ def test_ranking_caps_at_exactly_100_without_reordering_ties(tmp_path):
     assert ninth["total"] == 100 and ninth["pages"] == 9
     assert [r["ticker"] for r in ninth["rows"]] == ["A096", "A097", "A098", "A099"]
     assert get("A100", 1)["rows"] == []
+
+
+def test_sort_uses_all_100_rows_and_keeps_unknown_amounts_last(tmp_path, monkeypatch):
+    panel = {"periods": ["2026-09-30", "2026-06-30"], "observed": "2026-12-10", "input_sha256": "1" * 64,
+             "selected": ["a"], "others": ["b"],
+             "rows": {f"A{i:03}": ([("a", "adds" if i % 2 == 0 else "trims", "")], False) for i in range(109)}}
+    prepared = build_comparison(panel, "others", None)
+    amounts = {
+        "A012": "10000000000000000000.00",
+        "A013": "10000000000000000000.01",
+        "A014": "10000000000000000000.01",
+        "A015": "0.00",
+        "A016": "-1.00",
+        "A105": "90000000000000000000.00",
+    }
+    no_amount = {"status": "unavailable", "amount_usd": None}
+    summaries = {ticker: {"contracts": {"status": "checked", "count": 1, "amount_usd": amount},
+                          "purchases": no_amount} for ticker, amount in amounts.items()}
+    for ticker, amount in (("A012", "2.0000000000000001"), ("A013", "2.0000000000000000")):
+        summaries[ticker]["purchases"] = {"status": "checked", "count": 1, "amount_usd": amount}
+    monkeypatch.setattr(trump_evidence, "_read_view", lambda *_: ({}, summaries))
+
+    def order(sort, direction, page_number=1):
+        data = trump_evidence.view(tmp_path, None, panel, prepared, "", page_number, "2026-12-20",
+                                   sort=sort, direction=direction)
+        assert data["pages"] == 9 and data["total"] == 100
+        return [(row["ticker"], row["rank"]) for row in data["rows"]]
+
+    assert order("contracts", "desc")[:6] == [
+        ("A013", 14), ("A014", 15), ("A012", 13), ("A015", 16), ("A016", 17), ("A000", 1)]
+    assert order("contracts", "asc")[:6] == [
+        ("A016", 17), ("A015", 16), ("A012", 13), ("A013", 14), ("A014", 15), ("A000", 1)]
+    assert order("purchases", "desc")[:3] == [("A012", 13), ("A013", 14), ("A000", 1)]
+    assert order("purchases", "asc")[:3] == [("A013", 14), ("A012", 13), ("A000", 1)]
+    assert order("ticker", "desc")[0] == ("A099", 100)
+    assert order("ticker", "desc", 9)[-1] == ("A000", 1)
+    assert order("gap", "asc")[:2] == [("A001", 2), ("A003", 4)]
+    assert order("gap", "desc")[:2] == [("A000", 1), ("A002", 3)]
+
+
+def test_nearby_window_includes_both_seven_day_boundaries():
+    issuer = {
+        "contracts": {"events": [{"date": d} for d in (
+            "2026-05-10", "2026-05-11", "2026-05-18", "2026-05-25", "2026-05-26")]},
+        "purchases": {"events": [{"date": "2026-05-18"}, {"date": "2026-06-12"}]},
+    }
+    assert [r["date"] for r in trump_evidence._source_events(issuer, "contracts", True)] == [
+        "2026-05-11", "2026-05-18", "2026-05-25"]
+    assert [r["date"] for r in trump_evidence._source_events(issuer, "purchases", True)] == ["2026-05-18"]
+    assert not list(trump_evidence._source_events({"contracts": issuer["contracts"]}, "contracts", True))
 
 
 def test_collector_reads_existing_panel_and_only_replaces_its_own_snapshot(tmp_path, monkeypatch):

@@ -7562,9 +7562,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return version, ranking
 
     def _trump_fragment(data, lang, *, level="holdings", base="others", view="all", query="",
-                        person="", fund="", kind="", sector="", measure="absolute", display="table"):
+                        person="", fund="", kind="", sector="", measure="absolute", display="table",
+                        sort="rank", direction="desc", nearby=False, from_page=1):
         from .trump import sector_chart
-        from .trump_evidence import format_amount
+        from .trump_evidence import NEARBY_DAYS, format_amount
         from .trump_sectors import DIVISIONS
         from .trump_people import OWNERS, PEOPLE
         from .trump_profiles import GROUPS, PROFILES
@@ -7581,6 +7582,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
             covered_funds={c for owner in OWNERS.values() for c in owner.funds},
             sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang), evidence_amount=format_amount,
+            sort=sort, direction=direction, nearby=nearby, nearby_days=NEARBY_DAYS, from_page=from_page,
         )
 
     def _trump_default(panel, lookup, lang):
@@ -7603,7 +7605,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @app.get("/api/trump")
     def trump_watch():
         from .trump import compare, issuer_activity, read_panel
-        from .trump_evidence import TIMELINES, view as divergence_evidence
+        from .trump_evidence import SORTS, TIMELINES, view as divergence_evidence
         from .trump_sectors import DIVISIONS, reference
         from .trump_form4 import people_activity
         from .trump_people import OWNERS
@@ -7621,10 +7623,17 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         measure = request.args.get("measure", "absolute")
         display = request.args.get("display", "table")
         timeline = request.args.get("timeline", "all")
+        sort = request.args.get("sort", "rank")
+        direction = request.args.get("direction", "asc" if sort == "ticker" else "desc")
+        nearby = request.args.get("nearby", "0")
+        from_page = request.args.get("from_page", "1")
         allowed = {"holdings": {"base", "view", "sector"}, "issuers": {"fund", "kind"},
                    "people": {"fund", "person", "kind"}, "divergences": {"timeline"}}
         if request.path != "/api/trump":
             allowed["holdings"].update(("measure", "display"))
+            allowed["divergences"].update(("sort", "direction", "nearby"))
+            if query:
+                allowed["divergences"].add("from_page")
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
                 or any(len(values) != 1 for _, values in request.args.lists())
                 or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower", "weight", "divergent"}
@@ -7634,7 +7643,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or (person and fund and fund not in OWNERS[person].funds)
                 or (kind and kind not in ({"P", "S"} if level == "issuers" else set("PSAMFGCDJ")))
                 or timeline not in TIMELINES or ("timeline" in request.args and not query)
-                or not re.fullmatch(r"[A-Z0-9./-]{0,12}", query) or not re.fullmatch(r"[1-9][0-9]{0,5}", page)):
+                or sort not in SORTS or direction not in {"asc", "desc"} or nearby not in {"0", "1"}
+                or (sort == "rank" and "direction" in request.args)
+                or not re.fullmatch(r"[A-Z0-9./-]{0,12}", query)
+                or not all(re.fullmatch(r"[1-9][0-9]{0,5}", value) for value in (page, from_page))):
             abort(400)
         data = None
         lang = "fr" if request.path == "/fr/trump" else "en"
@@ -7661,7 +7673,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     _, prepared = _trump_ranking(panel, base, lookup)
                     if level == "divergences":
                         data = divergence_evidence(_cache_dir, _cached_public_payload, panel, prepared, query,
-                                                   int(page), datetime.now(timezone.utc).date().isoformat(), timeline=timeline)
+                                                   int(page), datetime.now(timezone.utc).date().isoformat(),
+                                                   timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1")
                     else:
                         data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":
@@ -7669,7 +7682,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return jsonify(data) if data else (jsonify(error=error), 503)
 
         body = _trump_fragment(data, lang, level=level, base=base, view=view, query=query,
-                               person=person, fund=fund, kind=kind, sector=sector, measure=measure, display=display)
+                               person=person, fund=fund, kind=kind, sector=sector, measure=measure, display=display,
+                               sort=sort, direction=direction, nearby=nearby == "1", from_page=int(from_page))
         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
 
     @app.get("/funds")
