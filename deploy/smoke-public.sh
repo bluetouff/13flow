@@ -1175,6 +1175,27 @@ for path in /api/data-quality /api/methodology/confluence-v1 /api/i18n /api/open
   fi
 done
 
+quality_summary="$tmpdir/quality-summary.json"
+if fetch "/api/data-quality?view=summary" "$quality_summary"; then
+  json_check "Quality cockpit compact summary" "$quality_summary" "
+summary = data['summary']
+gate = data['quality_gate']
+counts = gate['summary']
+ok = (
+    set(data) == {'summary', 'quality_gate', 'confluence_caches'}
+    and set(gate) == {'summary'}
+    and set(counts) == {'active_funds', 'signal_eligible_funds', 'comparable_funds'}
+    and all(type(value) is int for value in counts.values())
+    and 0 <= counts['comparable_funds'] <= counts['signal_eligible_funds'] <= counts['active_funds']
+    and type(summary['current_review_items']) is int
+    and type(summary['historical_review_items']) is int
+    and [row['window_days'] for row in data['confluence_caches']] == [30, 90, 180]
+)
+"
+else
+  bad "Quality cockpit compact summary" "curl failed"
+fi
+
 signals="$tmpdir/signals.html"
 if signals_time=$(curl -fsS --compressed --max-time 10 --max-filesize 16000000 \
     -o "$signals" -w '%{time_starttransfer}' "$SITE/signals"); then

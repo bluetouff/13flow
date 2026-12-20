@@ -532,7 +532,20 @@ def _report_inputs(review, include_gate):
     }
 
 
-def quality_view(inputs, threshold, limit):
+def compact_quality_summary(summary, gate):
+    """Public first paint: counts only, without any individual decision."""
+    return {
+        "summary": {key: summary[key] for key in (
+            "current_quarter", "current_review_items", "historical_review_items",
+            "current_status", "status",
+        )},
+        "quality_gate": {"summary": {key: gate[key] for key in (
+            "active_funds", "signal_eligible_funds", "comparable_funds",
+        )}},
+    }
+
+
+def quality_view(inputs, threshold, limit, *, summary_only=False):
     """Apply display filters to an independent view, never to the signal gate."""
     limit = max(1, min(int(limit), 500))
     warnings = [w for w in inputs["warnings"] if w["ratio"] >= threshold]
@@ -547,6 +560,8 @@ def quality_view(inputs, threshold, limit):
                    historical_aum_jump_warnings=historical,
                    status="review" if summary["review_items"] else "ok",
                    current_status="review" if summary["current_review_items"] else "ok")
+    if summary_only:
+        return compact_quality_summary(summary, inputs["quality_gate"]["summary"])
     report = {**inputs, "summary": summary, "warnings": warnings[:limit],
               "parameters": {"aum_jump_threshold": float(threshold), "limit": limit}}
     for field in ("freshness_warnings", "duplicate_label_warnings", "unit_scale_candidates",
