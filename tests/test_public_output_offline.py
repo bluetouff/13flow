@@ -4,10 +4,33 @@ from pathlib import Path
 
 import pytest
 
-from deploy.check_public_output import check_downloads, contains_private_details
+from deploy.check_public_output import check_downloads, contains_private_details, only_theme_local_storage
 from smartmoney.db import Store
 from tests.test_db_offline import AAPL, _save
 from tests.test_open_mode_offline import _admin_pbkdf2, create_app
+
+
+@pytest.mark.parametrize("reference", [
+    'localStorage.setItem("13flow-theme", "dark")',
+    'localStorage.getItem("form-draft")',
+    'window.localStorage',
+    'LOCALSTORAGE',
+])
+def test_storage_check_exempts_only_the_fixed_theme_read(reference):
+    head = '<script>const theme = localStorage.getItem("13flow-theme");'
+    assert only_theme_local_storage("<p>No storage</p>")
+    assert only_theme_local_storage(head + "</script>")
+    assert not only_theme_local_storage(head + reference + ";</script>")
+
+
+def test_pilot_and_pro_pages_only_read_theme_from_local_storage(tmp_path):
+    client = create_app(str(tmp_path / "market.db"), open_mode=True).test_client()
+    for path in ("/pilot/request", "/pro/onboarding", "/pro/workspace"):
+        response = client.get(path)
+        assert response.status_code == 200
+        body = response.get_data(as_text=True)
+        assert only_theme_local_storage(body), path
+        assert ("sessionstorage" in body.casefold()) == (path != "/pilot/request"), path
 
 
 @pytest.mark.parametrize("body", [

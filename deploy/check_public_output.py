@@ -30,6 +30,13 @@ def contains_private_details(body: str) -> bool:
     return bool(_PRIVATE.search(unquote(html.unescape(body)).replace("\\/", "/")))
 
 
+def only_theme_local_storage(body: str) -> bool:
+    # Allow exactly the shared head's read-only preference lookup. Still flag
+    # other storage references, even if they appear on the same line.
+    remainder = body.replace('localStorage.getItem("13flow-theme")', "")
+    return "localstorage" not in remainder.casefold()
+
+
 def check_downloads(directory: Path) -> bool:
     checked = 0
     for path in sorted(directory.iterdir()):
@@ -44,6 +51,12 @@ def check_downloads(directory: Path) -> bool:
 
 if __name__ == "__main__":
     try:
-        sys.exit(0 if check_downloads(Path(sys.argv[1])) else 1)
+        if len(sys.argv) == 3 and sys.argv[1] == "--check-local-storage":
+            passed = only_theme_local_storage(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        elif len(sys.argv) == 2:
+            passed = check_downloads(Path(sys.argv[1]))
+        else:
+            sys.exit("Expected a download directory or --check-local-storage <page>")
+        sys.exit(0 if passed else 1)
     except (OSError, UnicodeError):
         sys.exit("Cannot inspect downloaded responses")

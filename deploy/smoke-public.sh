@@ -17,6 +17,7 @@ EXPECTED_SHA=${EXPECTED_SHA:-}
 REQUIRE_MCP=${REQUIRE_MCP:-1}
 SMOKE_TIMING=${SMOKE_TIMING:-1}
 SMOKE_SLOW_SECONDS=${SMOKE_SLOW_SECONDS:-2}
+output_check="$(dirname -- "${BASH_SOURCE[0]}")/check_public_output.py"
 
 tmpdir=$(mktemp -d)
 cleanup() { rm -rf "$tmpdir"; }
@@ -61,6 +62,10 @@ print_timing_summary(){
 fetch() {
   local path=$1 out=$2
   curl -fsS --max-time 20 "$SITE$path" -o "$out"
+}
+
+only_theme_local_storage() {
+  python3 -I "$output_check" --check-local-storage "$1"
 }
 
 redirects_to() {
@@ -232,7 +237,7 @@ if fetch "/pilot/request" "$pilot_request_page"; then
     && grep -q "server_side_pii_storage:false" "$pilot_request_page" \
     && grep -q "public_submission_endpoint:none" "$pilot_request_page" \
     && grep -q "navigator.clipboard.writeText" "$pilot_request_page" \
-    && ! grep -qi "localStorage" "$pilot_request_page" \
+    && only_theme_local_storage "$pilot_request_page" \
     && ! grep -qi "sessionStorage" "$pilot_request_page" \
     && ok "/pilot/request assisted page" \
     || bad "/pilot/request assisted page" "missing assisted request contract"
@@ -421,7 +426,7 @@ if fetch "/pro/onboarding" "$pro_onboarding_page"; then
     && grep -q "Authorization" "$pro_onboarding_page" \
     && grep -q "token_echoed" "$pro_onboarding_page" \
     && grep -q "token_in_url_allowed" "$pro_onboarding_page" \
-    && ! grep -qi "localStorage" "$pro_onboarding_page" \
+    && only_theme_local_storage "$pro_onboarding_page" \
     && ! grep -qi "checkout" "$pro_onboarding_page" \
     && ok "/pro/onboarding diagnostic page" \
     || bad "/pro/onboarding diagnostic page" "missing onboarding diagnostic contract"
@@ -458,7 +463,7 @@ if fetch "/pro/workspace" "$pro_workspace_page"; then
     && grep -q "data-alert-detail" "$pro_workspace_page" \
     && grep -q 'method: "PATCH"' "$pro_workspace_page" \
     && grep -q 'method: "PUT"' "$pro_workspace_page" \
-    && ! grep -qi "localStorage" "$pro_workspace_page" \
+    && only_theme_local_storage "$pro_workspace_page" \
     && ! grep -qi "checkout" "$pro_workspace_page" \
     && ok "/pro/workspace cockpit page" \
     || bad "/pro/workspace cockpit page" "missing workspace cockpit contract"
@@ -1340,7 +1345,7 @@ msg = 'private tool unexpectedly returned a successful result'
   fi
 fi
 
-if python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/check_public_output.py" "$tmpdir"; then
+if python3 -I "$output_check" "$tmpdir"; then
   ok "Public responses exclude operator details"
 else
   bad "Public responses exclude operator details" "output check failed"
