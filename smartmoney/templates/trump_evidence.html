@@ -1,0 +1,135 @@
+{% macro date_label(value) -%}
+  <time datetime="{{ value }}">{{ value[8:10] ~ '/' ~ value[5:7] ~ '/' ~ value[:4] if fr else value[:10] }}</time>
+{%- endmacro %}
+{% macro amount(value, compact=false) -%}
+  {%- if value is not none -%}{{ evidence_amount(value, fr, compact) }}{%- else -%}{{ 'Montant indisponible' if fr else 'Amount unavailable' }}{%- endif -%}
+{%- endmacro %}
+{% macro source_cell(item, kind, compact=true) -%}
+  {% if item.status == 'checked' %}
+    {% if item.count %}
+      <strong>{{ amount(item.amount_usd, compact) }}</strong>
+      {% if kind == 'contracts' %}
+        <small>{{ item.count }} {{ 'contrat' if fr else 'contract' }}{% if item.count != 1 %}s{% endif %}</small>
+      {% else %}
+        <small>{{ item.officers }} {{ 'dirigeant' if fr else 'officer' }}{% if item.officers != 1 %}s{% endif %} · {{ item.count }} {{ 'achat' if fr else 'purchase' }}{% if item.count != 1 %}s{% endif %}</small>
+        {% if item.unverified_prices %}<small>{{ item.unverified_prices }} {{ 'prix à vérifier dans le Form 4' if fr else 'price(s) to verify in the original Form 4' }}</small>{% endif %}
+        {% if item.unpriced > item.unverified_prices %}<small>{{ item.unpriced - item.unverified_prices }} {{ 'sans montant USD vérifiable' if fr else 'without a verifiable USD amount' }}</small>{% endif %}
+      {% endif %}
+      <small>{{ 'Dernier' if fr else 'Latest' }} {{ date_label(item.latest) }}</small>
+    {% elif kind == 'purchases' and item.pending_review %}
+      <strong>{{ 'Dépôts à vérifier' if fr else 'Filings under review' }}</strong>
+    {% elif kind == 'contracts' and item.excluded_recipients %}
+      <strong>{{ 'Aucun contrat confirmé' if fr else 'No awards confirmed' }}</strong>
+    {% else %}
+      <strong>{{ ('Aucun contrat recensé' if fr else 'No awards found') if kind == 'contracts' else ('Aucun achat recensé' if fr else 'No purchases found') }}</strong>
+    {% endif %}
+    {% if kind == 'purchases' and item.count and item.pending_review %}<small>{{ item.pending_review }} {{ 'dépôt(s) à vérifier' if fr else 'filing(s) under review' }}</small>{% endif %}
+    {% if kind == 'contracts' and item.excluded_recipients %}<small>{{ count(item.excluded_recipients) }} {{ 'marché(s) hors périmètre vérifié' if fr else 'award(s) outside the verified scope' }}</small>{% endif %}
+    <small>{{ 'Vérifié jusqu’au' if fr else 'Checked through' }} {{ date_label(item.through) }}</small>
+    {% if item.stale %}<small>{{ 'Actualisation en attente' if fr else 'Refresh pending' }}</small>{% endif %}
+  {% elif item.status == 'not_applicable' %}
+    <small>{{ 'Part de fonds' if fr else 'Fund share' }}</small>
+  {% else %}
+    <small>{{ ('Bénéficiaire ou relevé à vérifier' if fr else 'Recipient or records unverified') if kind == 'contracts' else ('Relevé SEC indisponible' if fr else 'SEC records unavailable') }}</small>
+  {% endif %}
+{%- endmacro %}
+{% set listing = path ~ '?level=divergences' %}
+{% set contracts = 'Contrats fédéraux' if fr else 'Federal contracts' %}
+{% set purchases = 'Achats des dirigeants' if fr else 'Officer purchases' %}
+<section class="sheet comparison divergence-evidence" id="divergences" data-panel="{{ 'ready' if data else 'unavailable' }}" aria-labelledby="evidence-title">
+  <div class="evidence-head">
+    <a class="evidence-back" href="{{ listing ~ '#divergences' if query else path ~ '#gaps' }}">← {{ ('Retour au classement' if fr else 'Back to the ranking') if query else ('Portefeuilles 13F' if fr else '13F holdings') }}</a>
+    <h2 id="evidence-title">{% if query and data and data.rows %}{{ data.rows[0].ticker }}{% if data.rows[0].issuer %} · {{ data.rows[0].issuer }}{% endif %}{% else %}{{ 'Les 100 plus grands écarts' if fr else 'The 100 largest gaps' }}{% endif %}</h2>
+    {% if data %}
+    <p>{{ quarter(data.periods[1]) }} → {{ quarter(data.periods[0]) }} · {{ 'Écart absolu de solde 13F, sélection contre les autres fonds' if fr else 'Absolute gap in net 13F activity, selection vs. other filers' }}.</p>
+    <p>{{ 'Contrats signés et achats effectués depuis le' if fr else 'Awards signed and purchases made since' }} {{ date_label(data.since) }}.</p>
+    {% endif %}
+  </div>
+  {% if not data %}
+    <p class="comparison-caption">{{ 'Le classement 13F est indisponible.' if fr else 'The 13F ranking is unavailable.' }}</p>
+  {% elif not query %}
+    <div class="evidence-metrics">
+      {% for key, label in [('contracts', contracts), ('purchases', purchases)] %}
+      <div>
+        <span>{{ label }}</span>
+        <strong>{{ data.coverage[key].with_events }} <small>{{ ('titres avec contrat' if fr else 'securities with awards') if key == 'contracts' else ('titres avec achat déclaré' if fr else 'securities with reported purchases') }}</small></strong>
+        <small>{{ data.coverage[key].checked }} / {{ data.total }} {{ 'titres vérifiés' if fr else 'securities checked' }}</small>
+      </div>
+      {% endfor %}
+    </div>
+    <table class="evidence-table" role="table">
+      <caption class="sr">{{ 'Contrats et achats par titre, dans l’ordre du classement 13F' if fr else 'Contracts and purchases by security, in 13F rank order' }}</caption>
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">{{ 'Titre' if fr else 'Security' }}</th><th role="columnheader" scope="col">{{ 'Écart 13F' if fr else '13F gap' }}</th><th role="columnheader" scope="col">{{ contracts }}</th><th role="columnheader" scope="col">{{ purchases }}</th></tr></thead>
+      <tbody role="rowgroup">
+        {% for row in data.rows %}
+        <tr role="row">
+          <th role="rowheader" scope="row"><a href="{{ listing }}&amp;q={{ row.ticker|urlencode }}#divergences">{{ row.rank }}. {{ row.ticker }} <span aria-hidden="true">↗</span></a>{% if row.issuer %}<small>{{ row.issuer }}</small>{% endif %}</th>
+          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong></td>
+          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts') }}</td>
+          <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% elif data.rows %}
+    {% set row = data.rows[0] %}
+    {% set current = data.timeline %}
+    <div class="evidence-metrics evidence-metrics-detail">
+      <div><span>{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong><small>{{ 'Rang' if fr else 'Rank' }} {{ row.rank }} / {{ data.total }}</small></div>
+      <div><span>{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', false) }}</div>
+      <div><span>{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases', false) }}</div>
+    </div>
+    <div class="evidence-timeline-head">
+      <h3>{{ 'Chronologie par date de signature ou d’achat' if fr else 'Timeline by award signing or purchase date' }}</h3>
+      <nav class="compare-switch" aria-label="{{ 'Filtrer la chronologie' if fr else 'Filter timeline' }}">
+        {% for key, label in [('all', 'Tout' if fr else 'All'), ('contracts', 'Contrats' if fr else 'Contracts'), ('purchases', 'Achats' if fr else 'Purchases')] %}
+        <a href="{{ listing }}&amp;q={{ query|urlencode }}&amp;timeline={{ key }}#timeline"{% if key == current %} aria-current="true"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    </div>
+    {% if data.events %}
+    <ol class="evidence-timeline" id="timeline">
+      {% for event in data.events %}
+      <li data-kind="{{ event.kind }}">
+        <div>{{ date_label(event.date) }}<small>{{ ('Signature' if fr else 'Award signed') if event.kind == 'contracts' else ('Achat' if fr else 'Purchase') }}</small></div>
+        {% if event.kind == 'contracts' %}
+          <div><strong>{{ event.agency or ('Agence non renseignée' if fr else 'Agency unspecified') }}</strong><small>{{ event.recipient }}</small><a href="{{ event.source_url }}" rel="noreferrer">{{ event.number }} ↗</a></div>
+        {% else %}
+          <div><strong>{{ event.owner }}</strong>{% if event.title %}<small>{{ event.title }}</small>{% endif %}<small>{{ event.security }} · {{ event.shares }} {{ 'titres' if fr else 'shares' }}{% if event.unit_price_usd %} × {{ amount(event.unit_price_usd) }}{% endif %} · {{ ('détention directe' if fr else 'direct ownership') if event.ownership == 'D' else ('détention indirecte' if fr else 'indirect ownership') }}</small><a href="{{ event.source_url }}" rel="noreferrer">Form 4 ↗</a> <small>{{ 'déposé le' if fr else 'filed on' }} {{ date_label(event.filed) }}</small></div>
+        {% endif %}
+        <b>{{ amount(event.amount_usd) }}</b>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="comparison-caption" id="timeline">{{ 'Aucun événement affichable dans ce relevé.' if fr else 'No displayable events in this snapshot.' }}</p>
+    {% endif %}
+    {% if data.purchase_review %}
+    <details class="evidence-review">
+      <summary>{{ 'Dépôts à vérifier avant de les inclure dans les totaux' if fr else 'Filings to review before adding to totals' }} ({{ data.purchase_review_count }})</summary>
+      {% for doc in data.purchase_review %}<div>{{ 'Déposé le' if fr else 'Filed on' }} {{ date_label(doc.filed) }} <a href="{{ sec_url(row.issuer_cik, doc.accession) }}{{ doc.accession }}-index.htm" rel="noreferrer">{{ doc.accession }} ↗</a>{% if doc.dates %}<small>{{ 'Achat(s) déclaré(s) le' if fr else 'Reported purchase date(s)' }} {% for value in doc.dates %}{{ date_label(value) }}{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}</div>{% endfor %}
+      {% if data.purchase_review_count > data.purchase_review|length %}<small>{{ 'Les 24 dépôts les plus récents sont affichés.' if fr else 'Showing the 24 most recent filings.' }}</small>{% endif %}
+    </details>
+    {% endif %}
+  {% else %}
+    <p class="comparison-caption">{{ 'Symbole absent des 100 plus grands écarts.' if fr else 'This symbol is outside the 100 largest gaps.' }}</p>
+  {% endif %}
+  {% if data and data.pages > 1 %}
+    {% macro page_link(n) -%}{{ listing }}{% if query %}&amp;q={{ query|urlencode }}&amp;timeline={{ data.timeline }}{% endif %}&amp;page={{ n }}#{{ 'timeline' if query else 'divergences' }}{%- endmacro %}
+    <nav class="compare-pager" aria-label="{{ 'Pagination des divergences' if fr else 'Divergence pages' }}">
+      {% if data.page > 1 %}<a class="pill" href="{{ page_link(data.page-1) }}">← {{ 'Précédent' if fr else 'Previous' }}</a>{% endif %}
+      <span>{{ data.page }} / {{ data.pages }}</span>
+      {% if data.page < data.pages %}<a class="pill" href="{{ page_link(data.page+1) }}">{{ 'Suivant' if fr else 'Next' }} →</a>{% endif %}
+    </nav>
+  {% endif %}
+  <details class="evidence-method">
+    <summary>{{ 'Périmètre et sources' if fr else 'Scope and sources' }}</summary>
+    {% if fr %}
+    <p><b>Contrats.</b> Somme des engagements fédéraux nets en USD sur les marchés et commandes attribués à partir du 20 janvier 2025, pour les bénéficiaires identifiés et les entités rattachées par USAspending. Les concours financiers, les sous-traitances et les marchés des États et collectivités sont hors périmètre. Certaines agences publient avec retard. <a href="https://www.usaspending.gov/federal-spending-guide" rel="noreferrer">USAspending ↗</a></p>
+    <p><b>Achats.</b> Transactions d’achat de titres non dérivés (code P) par les dirigeants déclarés de l’émetteur. Les montants en USD utilisent le nombre de titres et le prix du Form 4 original. Les formulaires conjoints, amendements ou opérations potentiellement déclarées plusieurs fois peuvent nécessiter une vérification avant inclusion. Les obligations déclaratives varient selon les émetteurs. <a href="https://www.sec.gov/files/form4.pdf" rel="noreferrer">SEC Form 4 ↗</a></p>
+    {% else %}
+    <p><b>Contracts.</b> Net federal obligations in USD on prime contracts and orders awarded on or after January 20, 2025, to verified recipients and entities linked by USAspending. Grants, subcontracts, and state and local awards are outside this scope. Some agencies report with a delay. <a href="https://www.usaspending.gov/federal-spending-guide" rel="noreferrer">USAspending ↗</a></p>
+    <p><b>Purchases.</b> Reported issuer officers’ purchases of non-derivative securities (code P). Amounts in USD use the share count and reported price from the original Form 4. Joint forms, amendments and potentially repeated filings can require review before inclusion. Reporting requirements vary by issuer. <a href="https://www.sec.gov/files/form4.pdf" rel="noreferrer">SEC Form 4 ↗</a></p>
+    {% endif %}
+  </details>
+</section>

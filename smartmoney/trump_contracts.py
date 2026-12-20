@@ -1,0 +1,167 @@
+"""Federal prime contract awards from USAspending, collected offline."""
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+from .trump_evidence import MAX_EVENTS, SINCE, UEI, day, decimal
+
+API = "https://api.usaspending.gov/api/v2/"
+PROFILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[PCR]")
+FIELDS = ["Award ID", "Award Amount", "Base Obligation Date", "Recipient UEI", "Recipient Name", "Awarding Agency"]
+PAGE_SIZE = 100
+
+# Crosswalk for recipients whose legal names or registered locations differ from the 13F issuer.
+# Each entry pairs a corporate filing with a federal recipient or award record.
+REVIEWED_ROOTS = {
+    # Fisher Scientific. https://www.sec.gov/Archives/edgar/data/97745/000009774526000018/q4202510-kex21sublist.htm
+    # https://www.usaspending.gov/award/CONT_AWD_70B03C25F00001041_7014_GS07F161BA_4732/
+    "0000097745": ("HE7NJQGP4ED6",),
+    # Cardinal Health. These subsidiaries also appear as their own parent in award records.
+    # https://www.sec.gov/Archives/edgar/data/721371/000072137126000038/a26q4_10kx063026xexhibit211.htm
+    # https://www.usaspending.gov/award/CONT_AWD_SPE2DV26FTYNM_9700_SPE2DV17D0200_9700/
+    # https://www.usaspending.gov/award/CONT_AWD_36C26327N0126_3600_36C26326D0003_3600/
+    "0000721371": ("CWN9UGL3NCL9", "ZJEUBM5FYLQ2"),
+    # Axon Enterprise.
+    # https://www.sec.gov/Archives/edgar/data/1069183/000162828026038860/0001628280-26-038860-index.htm
+    # https://www.usaspending.gov/recipient/25ad37ff-89d4-1dd3-1291-f2d104af07aa-C/latest
+    "0001069183": ("TBW7MGPYURM7",),
+    # Kratos and Kratos Unmanned Aerial Systems.
+    # https://www.sec.gov/Archives/edgar/data/1069258/000106925826000013/ktos20251228ex-211.htm
+    # https://www.usaspending.gov/recipient/05b6a258-d26b-b8b7-dee5-169b3da4ab6e-P/latest
+    # https://www.usaspending.gov/award/CONT_AWD_N0001926F1079_9700_N0001922D0022_9700/
+    "0001069258": ("GURMFDFLENX4", "V1Q4EJF67641"),
+    # CDW Government.
+    # https://www.sec.gov/Archives/edgar/data/1402057/000140205725000018/cdw-20241231x10kxex221.htm
+    # https://www.usaspending.gov/award/CONT_AWD_697DCK26F00593_6920_692M1519D00007_6920/
+    "0001402057": ("PHZDZ8SJ5CM1",),
+    # IQVIA Government Solutions.
+    # https://www.sec.gov/Archives/edgar/data/1478242/000162828026008322/ex-2111231202510xk.htm
+    # https://www.usaspending.gov/recipient/9b599e22-1d05-6b14-ac94-a5eb0908579a-C/latest
+    "0001478242": ("T13YR5E14QY7",),
+    # Amentum parent and Amentum Services share the principal office in Chantilly.
+    # https://www.sec.gov/Archives/edgar/data/2011286/000110465926135612/tm2630305d2_ars.pdf#page=2
+    # https://www.usaspending.gov/recipient/be555dcf-9195-a54a-e0a9-3592392d69d7-P/latest
+    "0002011286": ("TU4KCXMM9AP6",),
+}
+
+
+def _words(value):
+    return re.findall(r"[A-Z0-9]+", (value or "").upper().replace("&", " AND "))
+
+
+def _legal_name(value):
+    value = re.sub(r"\s*/[A-Z]{2,5}/?\s*$", "", value.upper())
+    aliases = {"CORPORATION": "CORP", "COMPANY": "CO", "INCORPORATED": "INC", "LIMITED": "LTD"}
+    words = _words(value)
+    if words and words[0] == "THE":
+        words = words[1:]
+    return tuple(aliases.get(word, word) for word in words)
+
+
+def _address(street, city, state, zip_code):
+    aliases = {"STREET": "ST", "BOULEVARD": "BLVD", "AVENUE": "AVE", "ROAD": "RD",
+               "DRIVE": "DR", "PARKWAY": "PKWY", "COURT": "CT", "LANE": "LN"}
+    words = _words(street)
+    for stop in ("SUITE", "STE", "FLOOR", "FL"):
+        if stop in words[1:]:
+            words = words[:words.index(stop)]
+    if not (words and words[0].isdigit() and city and state and re.fullmatch(r"[0-9]{5}(?:-[0-9]{4})?", zip_code or "")):
+        return None
+    return tuple(aliases.get(word, word) for word in words), tuple(_words(city)), state.upper(), zip_code[:5]
+
+
+def roots(sec, get):
+    """Use a reviewed UEI or require the same legal name and U.S. street address."""
+    cik = str(sec["cik"]).zfill(10)
+    if cik in REVIEWED_ROOTS:
+        return list(REVIEWED_ROOTS[cik])
+    name = _legal_name(sec["name"])
+    address = sec["addresses"]["business"]
+    office = _address(address.get("street1"), address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
+    search = " ".join(name[:-1] if len(name) > 1 and name[-1] in {"CORP", "INC", "CO", "LTD", "PLC", "LLC"} else name)
+    if not office or not search or address.get("isForeignLocation") is True:
+        return []
+    found = set()
+    for page in range(1, 5):
+        reply = get("recipient/", {"keyword": search, "award_type": "contracts", "page": page, "limit": 100,
+                                    "sort": "name", "order": "asc"})
+        for candidate in reply["results"]:
+            uei, identifier = candidate["uei"], candidate["id"]
+            if (not uei or not UEI.fullmatch(uei) or not PROFILE.fullmatch(identifier)
+                    or uei in found or _legal_name(candidate["name"] or "") != name):
+                continue
+            profile = get(f"recipient/{identifier}/")
+            place = profile["location"]
+            if (profile["uei"] == uei and _legal_name(profile["name"]) == name and place["country_code"] == "USA"
+                    and office == _address(place["address_line1"], place["city_name"], place["state_code"], place["zip"])):
+                found.add(uei)
+        if reply["page_metadata"]["hasNext"] is False:
+            return sorted(found)
+    # There could be additional matches. Leave the issuer unavailable.
+    raise ValueError("Federal recipient discovery was incomplete")
+
+
+def awards(roots, through, get, *, load_page=None):
+    """Sum unique new prime awards; verify each returned recipient against the federal hierarchy."""
+    events = {}
+    excluded = set()
+    if not 1 <= len(roots) <= 12 or not all(UEI.fullmatch(uei) for uei in roots):
+        raise ValueError("Unverified federal recipient")
+    for root in roots:
+        children = get(f"recipient/children/{root}/?year=all")
+        if not isinstance(children, list):
+            raise ValueError("Invalid federal recipient hierarchy")
+        scope = {root, *(child["uei"] for child in children if child["uei"] and UEI.fullmatch(child["uei"]))}
+        filters = {"recipient_search_text": [root], "award_type_codes": ["A", "B", "C", "D"],
+                   "time_period": [{"start_date": SINCE, "end_date": through, "date_type": "date_signed"}]}
+        payload = {"filters": filters, "fields": FIELDS, "limit": PAGE_SIZE, "sort": "Award Amount", "order": "desc",
+                   "spending_level": "awards", "subawards": False}
+        seen = set()
+        for page in range(1, MAX_EVENTS // PAGE_SIZE + 1):
+            request = {**payload, "page": page}
+            if load_page is None:
+                reply = get("search/spending_by_award/", request)
+            else:
+                reply = load_page(root, request)
+            meta, rows = reply["page_metadata"], reply["results"]
+            if (reply["spending_level"] != "awards" or meta["page"] != page or type(meta["hasNext"]) is not bool
+                    or not isinstance(rows, list) or len(rows) > PAGE_SIZE or (meta["hasNext"] and len(rows) != PAGE_SIZE)):
+                raise ValueError("Invalid federal awards page")
+            for row in rows:
+                uei = row["Recipient UEI"]
+                signed = day(row["Base Obligation Date"])
+                identifier = row["generated_internal_id"]
+                if not SINCE <= signed <= through or identifier in seen:
+                    raise ValueError("Award outside verified federal scope")
+                seen.add(identifier)
+                if uei not in scope:
+                    # The search index also matches historic parent fields. A returned
+                    # recipient must be in the independently verified UEI scope.
+                    excluded.add(identifier)
+                    continue
+                amount = row["Award Amount"]
+                if type(amount) is int:
+                    amount = str(amount)
+                elif isinstance(amount, Decimal):
+                    amount = format(amount, "f")
+                elif not isinstance(amount, str):
+                    raise ValueError("Missing federal obligation")
+                amount = decimal(amount, signed=True)
+                event = {"id": identifier, "number": row["Award ID"], "date": signed, "amount_usd": format(amount, "f"),
+                         "agency": row["Awarding Agency"] or "", "recipient": row["Recipient Name"], "uei": uei}
+                if events.setdefault(identifier, event) != event:
+                    raise ValueError("Inconsistent copies of federal award")
+                if len(events) > MAX_EVENTS:
+                    raise ValueError("Federal awards exceed refresh capacity")
+            if not meta["hasNext"]:
+                break
+            last_id = meta["last_record_unique_id"]
+            last_sort = meta["last_record_sort_value"]
+            if (type(last_id) is not int or last_id <= 0 or not re.fullmatch(r"-?[0-9]+", last_sort)
+                    or (last_id, last_sort) == (payload.get("last_record_unique_id"), payload.get("last_record_sort_value"))):
+                raise ValueError("Invalid federal award cursor")
+            payload.update(last_record_unique_id=last_id, last_record_sort_value=last_sort)
+        else:
+            raise ValueError("Federal awards exceed refresh capacity")
+    return list(events.values()), len(excluded - events.keys())

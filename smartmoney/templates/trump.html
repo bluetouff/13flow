@@ -69,9 +69,16 @@
     {% endfor %}
   </nav>
   <div>
-  {% if level != 'holdings' %}
+  {% if level == 'divergences' %}
+    {% include 'trump_evidence.html' %}
+  {% elif level != 'holdings' %}
     {% include 'trump_activity.html' %}
   {% elif data %}
+  <a class="sheet evidence-entry" href="{{ path }}?level=divergences#divergences">
+    <span><strong>{{ 'Les 100 plus grands écarts' if fr else 'The 100 largest gaps' }}</strong>
+    <small>{{ 'Contrats fédéraux et achats des dirigeants depuis le 20 janvier 2025' if fr else 'Federal contracts and executive purchases since January 20, 2025' }}</small></span>
+    {{ icon('arrow') }}
+  </a>
   {% include 'trump_summary.html' %}
   <section class="sheet comparison" id="moves" data-panel="ready" aria-label="{{ 'Écarts par titre' if fr else 'Gaps by security' }}">
     <div class="sheet-h gap-detail-title">

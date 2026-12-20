@@ -918,9 +918,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                   "503": {"description": "No verified weight panel"}}}},
                 "/api/trump": {"get": {
                     "summary": "13F comparisons, held companies and reporting-owner Form 4 disclosures",
-                    "description": "Holdings compares net movements as a percentage of comparable filers. The summary and SIC groups cover all symbols for the chosen base, independent of detail filters. Absolute and signed means and medians are equally weighted by symbol in percentage points. Sectors are null if unavailable. Fund shares and unmatched symbols are separate from industries. Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents.",
+                    "description": "Holdings compares net movements as a percentage of comparable filers. The summary and SIC groups cover all symbols for the chosen base, independent of detail filters. Absolute and signed means and medians are equally weighted by symbol in percentage points. Sectors are null if unavailable. Fund shares and unmatched symbols are separate from industries. Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents. Divergences lists the top 100 absolute net filer gaps against the other funds, with dated prime federal awards and officer purchases since January 20, 2025. Use an exact symbol in q for the timeline. Monetary amounts are USD decimal strings when available.",
                     "parameters": [
-                        {"name": "level", "in": "query", "schema": {"type": "string", "enum": ["holdings", "issuers", "people"], "default": "holdings"}},
+                        {"name": "level", "in": "query", "schema": {"type": "string", "enum": ["holdings", "issuers", "people", "divergences"], "default": "holdings"}},
                         {"name": "fund", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
                         {"name": "person", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
                         {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["P", "S", "A", "M", "F", "G", "C", "D", "J"]}},
@@ -929,9 +929,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                          "schema": {"type": "string", "enum": ["all", "opposite", "higher", "lower", "weight", "divergent"]}},
                         {"name": "sector", "in": "query", "description": "Holdings only. SIC division or separate instrument group.",
                          "schema": {"type": "string", "enum": list(DIVISIONS)}},
+                        {"name": "timeline", "in": "query", "description": "Exact divergence symbol only. Filter timeline events by source.",
+                         "schema": {"type": "string", "enum": ["all", "contracts", "purchases"]}},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
                         {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}],
-                    "responses": {"200": {"description": "Up to 12 securities or filings"},
+                    "responses": {"200": {"description": "Up to 12 securities or filings, or up to 24 events for a divergence timeline"},
                                   "400": {"description": "Invalid filter"},
                                   "503": {"description": "Requested data unavailable or expired"}}}},
                 "/api/watch/v1/confluence": {"get": {
@@ -7562,6 +7564,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     def _trump_fragment(data, lang, *, level="holdings", base="others", view="all", query="",
                         person="", fund="", kind="", sector="", measure="absolute", display="table"):
         from .trump import sector_chart
+        from .trump_evidence import format_amount
         from .trump_sectors import DIVISIONS
         from .trump_people import OWNERS, PEOPLE
         from .trump_profiles import GROUPS, PROFILES
@@ -7577,7 +7580,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             chart=sector_chart(data, measure) if data and data.get("sectors") else None,
             level=level, owners=OWNERS, people=PEOPLE, person=person, fund=fund, kind=kind, usd=_fmt_usd_html,
             covered_funds={c for owner in OWNERS.values() for c in owner.funds},
-            sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang),
+            sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang), evidence_amount=format_amount,
         )
 
     def _trump_default(panel, lookup, lang):
@@ -7600,6 +7603,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     @app.get("/api/trump")
     def trump_watch():
         from .trump import compare, issuer_activity, read_panel
+        from .trump_evidence import TIMELINES, view as divergence_evidence
         from .trump_sectors import DIVISIONS, reference
         from .trump_form4 import people_activity
         from .trump_people import OWNERS
@@ -7616,8 +7620,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         sector = request.args.get("sector", "")
         measure = request.args.get("measure", "absolute")
         display = request.args.get("display", "table")
+        timeline = request.args.get("timeline", "all")
         allowed = {"holdings": {"base", "view", "sector"}, "issuers": {"fund", "kind"},
-                   "people": {"fund", "person", "kind"}}
+                   "people": {"fund", "person", "kind"}, "divergences": {"timeline"}}
         if request.path != "/api/trump":
             allowed["holdings"].update(("measure", "display"))
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
@@ -7628,6 +7633,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or (fund and fund not in PROFILES) or (person and person not in OWNERS)
                 or (person and fund and fund not in OWNERS[person].funds)
                 or (kind and kind not in ({"P", "S"} if level == "issuers" else set("PSAMFGCDJ")))
+                or timeline not in TIMELINES or ("timeline" in request.args and not query)
                 or not re.fullmatch(r"[A-Z0-9./-]{0,12}", query) or not re.fullmatch(r"[1-9][0-9]{0,5}", page)):
             abort(400)
         data = None
@@ -7646,14 +7652,18 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         return jsonify(error="sector_unavailable"), 503
                     if view in {"weight", "divergent"} and not panel["weights"] and request.path == "/api/trump":
                         return jsonify(error="exposure_unavailable"), 503
-                    if (base == "others" and view == "all" and not query and page == "1"
+                    if (level == "holdings" and base == "others" and view == "all" and not query and page == "1"
                             and not sector and measure == "absolute" and display == "table"):
                         if request.path == "/api/trump":
                             return Response(_trump_default(panel, lookup, None), mimetype="application/json")
                         body = _trump_default(panel, lookup, lang)
                         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
                     _, prepared = _trump_ranking(panel, base, lookup)
-                    data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
+                    if level == "divergences":
+                        data = divergence_evidence(_cache_dir, _cached_public_payload, panel, prepared, query,
+                                                   int(page), datetime.now(timezone.utc).date().isoformat(), timeline=timeline)
+                    else:
+                        data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
             return jsonify(data) if data else (jsonify(error=error), 503)

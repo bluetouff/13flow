@@ -1,0 +1,263 @@
+"""Read-only companion to the Trump cockpit's existing 13F ranking."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP, localcontext
+from pathlib import Path
+
+from .confluence_cache import read_cache, snapshot_stamp
+from .trump import PAGE_SIZE
+from .watch_metrics import ACCESSION, INDEX_SYMBOL
+
+FILE = "trump-evidence-v1.json"
+SINCE = "2025-01-20"
+LIMIT = 100
+CIK = re.compile(r"[0-9]{10}")
+UEI = re.compile(r"[A-Z0-9]{12}")
+AWARD = re.compile(r"CONT_AWD_[A-Z0-9_-]{1,180}")
+SOURCES = ("contracts", "purchases")
+TIMELINES = ("all", *SOURCES)
+MAX_EVENTS = 100_000
+FRESHNESS_DAYS = 7
+
+
+def day(value):
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ValueError("Invalid source date")
+    return value
+
+
+def decimal(value, *, signed=False):
+    pattern = r"-?[0-9]{1,20}(?:\.[0-9]{1,16})?" if signed else r"[0-9]{1,20}(?:\.[0-9]{1,16})?"
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise ValueError("Invalid source number")
+    return Decimal(value)
+
+
+def text(value, *, optional=False):
+    if not isinstance(value, str) or len(value) > 250 or (not value and not optional) or (value and not value.isprintable()):
+        raise ValueError("Invalid source label")
+    return value
+
+
+def cik(value):
+    if not CIK.fullmatch(value) or not int(value):
+        raise ValueError("Invalid SEC identifier")
+    return value
+
+
+def seal(body):
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    return {"data": body, "sha256": digest}
+
+
+def _validate_contract(event, roots):
+    if (set(event) != {"id", "number", "date", "amount_usd", "agency", "recipient", "uei"}
+            or not AWARD.fullmatch(event["id"]) or not UEI.fullmatch(event["uei"]) or not roots):
+        raise ValueError("Invalid federal award")
+    amount = decimal(event["amount_usd"], signed=True)
+    if amount != amount.quantize(Decimal("0.01")):
+        raise ValueError("Invalid obligation precision")
+    for key in ("number", "agency", "recipient"):
+        text(event[key], optional=key == "agency")
+    return event["id"]
+
+
+def _validate_purchase(event, through):
+    if (set(event) != {"accession", "line", "date", "filed", "owner", "owner_cik", "title", "security",
+                       "shares", "unit_price_usd", "ownership", "price_verified"}
+            or not ACCESSION.fullmatch(event["accession"]) or type(event["line"]) is not int
+            or event["line"] < 0 or not event["date"] <= day(event["filed"]) <= through
+            or event["ownership"] not in ("D", "I") or type(event["price_verified"]) is not bool):
+        raise ValueError("Invalid Form 4 purchase")
+    cik(event["owner_cik"])
+    for key in ("owner", "title", "security"):
+        text(event[key], optional=key == "title")
+    if decimal(event["shares"]) <= 0:
+        raise ValueError("Invalid purchase quantity")
+    if event["unit_price_usd"] is not None and (not event["price_verified"] or decimal(event["unit_price_usd"]) <= 0):
+        raise ValueError("Invalid purchase price")
+    return event["accession"], event["line"]
+
+
+def _validate_review(doc, through):
+    if (set(doc) != {"accession", "filed", "dates"} or not ACCESSION.fullmatch(doc["accession"])
+            or not SINCE <= day(doc["filed"]) <= through or not isinstance(doc["dates"], list)
+            or not all(SINCE <= day(d) <= doc["filed"] for d in doc["dates"])):
+        raise ValueError("Invalid Form 4 review item")
+    return doc["accession"]
+
+
+def validate(snapshot, input_digest, periods, today):
+    body = snapshot["data"]
+    if (set(body) != {"input_sha256", "periods", "issuers"} or snapshot != seal(body)
+            or body["input_sha256"] != input_digest or not re.fullmatch(r"[0-9a-f]{64}", input_digest)
+            or body["periods"] != periods or not isinstance(body["issuers"], dict)
+            or len(body["issuers"]) > LIMIT):
+        raise ValueError("Invalid divergence snapshot")
+    award_issuers = {}
+    for ticker, issuer in body["issuers"].items():
+        if (not INDEX_SYMBOL.fullmatch(ticker) or not isinstance(issuer, dict)
+                or set(issuer) != {"cik", "name", *SOURCES}):
+            raise ValueError("Invalid divergence issuer")
+        cik(issuer["cik"])
+        text(issuer["name"])
+        for key in SOURCES:
+            source = issuer[key]
+            if source is None:
+                continue
+            fields = {"roots", "excluded_recipients"} if key == "contracts" else {"review"}
+            if (not isinstance(source, dict) or set(source) != {"as_of", "through", "events", *fields}
+                    or not SINCE <= day(source["through"]) <= day(source["as_of"]) <= today
+                    or not isinstance(source["events"], list) or len(source["events"]) > MAX_EVENTS):
+                raise ValueError("Invalid source coverage")
+            roots = source.get("roots", [])
+            if key == "contracts":
+                if (type(source["excluded_recipients"]) is not int or source["excluded_recipients"] < 0
+                        or not isinstance(roots, list) or not 1 <= len(roots) <= 12
+                        or roots != sorted(set(roots)) or not all(UEI.fullmatch(r) for r in roots)):
+                    raise ValueError("Invalid award recipients")
+            else:
+                review = source["review"]
+                if (not isinstance(review, list) or len(review) > 3_000 or
+                        len({_validate_review(doc, source["through"]) for doc in review}) != len(review)):
+                    raise ValueError("Invalid Form 4 review list")
+            seen = set()
+            for event in source["events"]:
+                if not SINCE <= day(event["date"]) <= source["through"]:
+                    raise ValueError("Event outside coverage")
+                identifier = (_validate_contract(event, roots) if key == "contracts"
+                              else _validate_purchase(event, source["through"]))
+                if key == "contracts" and award_issuers.setdefault(identifier, issuer["cik"]) != issuer["cik"]:
+                    raise ValueError("Award attributed to multiple issuers")
+                if identifier in seen:
+                    raise ValueError("Duplicate source event")
+                seen.add(identifier)
+    return body["issuers"]
+
+
+def read_snapshot(directory, cached, input_digest, periods, today):
+    return _read_view(directory, cached, input_digest, periods, today)[0]
+
+
+def _purchase_amount(row):
+    price = row["unit_price_usd"]
+    return decimal(row["shares"]) * decimal(price) if price is not None else None
+
+
+def format_amount(value, fr, compact=False):
+    number = Decimal(value)
+    suffix = ""
+    with localcontext() as context:
+        context.prec = 100
+        if compact:
+            for exponent, label in ((9, "Md" if fr else "B"), (6, "M"), (3, "k" if fr else "K")):
+                if abs(number) >= 10 ** exponent:
+                    number = number.scaleb(-exponent).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                    suffix = label
+                    break
+    grouped = format(abs(number), ",f")
+    whole, dot, fraction = grouped.partition(".")
+    fraction = fraction.rstrip("0")
+    if fr:
+        whole = whole.replace(",", "\u202f")
+    number_text = whole + (("," if fr else ".") + fraction if dot and fraction else "")
+    sign = "−" if number < 0 else ""
+    french_suffix = f"{suffix}\u202f" if suffix else ""
+    return f"{sign}{number_text}\u202f{french_suffix}$ US" if fr else f"{sign}${number_text}{suffix}"
+
+
+def _summary(source, key, today):
+    if source is None:
+        return {"status": "unavailable", "amount_usd": None}
+    rows = source["events"]
+    with localcontext() as context:
+        context.prec = 100
+        amounts = (decimal(r["amount_usd"], signed=True) if key == "contracts" else _purchase_amount(r) for r in rows)
+        total, priced = Decimal(0), 0
+        for value in amounts:
+            if value is not None:
+                total += value
+                priced += 1
+        amount = format(total, "f") if priced else None
+    stale = (date.fromisoformat(today) - date.fromisoformat(source["through"])).days > FRESHNESS_DAYS
+    result = {"status": "checked", "stale": stale, "as_of": source["as_of"], "through": source["through"],
+              "count": len(rows), "amount_usd": amount, "latest": max((r["date"] for r in rows), default=None)}
+    if key == "purchases":
+        return {**result, "officers": len({r["owner_cik"] for r in rows}), "unpriced": len(rows) - priced,
+                "unverified_prices": sum(not r["price_verified"] for r in rows), "pending_review": len(source["review"])}
+    return {**result, "recipient_ueis": source["roots"], "excluded_recipients": source["excluded_recipients"]}
+
+
+def _read_view(directory, cached, input_digest, periods, today):
+    # Keep a versioned pair so the web workers never re-sum every issuer on pagination.
+    path = Path(directory) / FILE
+
+    def build(stamp):
+        issuers = validate(read_cache(path, stamp=stamp), input_digest, periods, today)
+        summaries = {ticker: {key: _summary(record[key], key, today) for key in SOURCES}
+                     for ticker, record in issuers.items()}
+        return issuers, summaries
+
+    try:
+        stamp = snapshot_stamp(path)
+        return cached("trump_evidence_view", lambda: build(stamp),
+                      version=(stamp, input_digest, tuple(periods), today), immutable_snapshot=True)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
+        return {}, {}
+
+
+def view(directory, cached, panel, prepared, query, page, today, *, timeline="all"):
+    header, ranked, _ = prepared
+    issuers, summaries = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+    rows = []
+    for rank, (_, ticker, _, item) in enumerate(ranked[:LIMIT], 1):
+        source = issuers.get(ticker, {})
+        status = "not_applicable" if item.get("sector") == "funds" else "unavailable"
+        evidence = summaries.get(ticker) or {key: {"status": status, "amount_usd": None} for key in SOURCES}
+        rows.append({"rank": rank, "ticker": ticker, "gap_pp": item["gap_pp"],
+                     "sector": item.get("sector"), "issuer": source.get("name"), "issuer_cik": source.get("cik"),
+                     **evidence})
+    coverage = {key: {"checked": sum(r[key]["status"] == "checked" for r in rows),
+                      "with_events": sum(r[key].get("count", 0) > 0 for r in rows)} for key in SOURCES}
+    result = {"schema": "13flow/trump/divergences/v1", "since": SINCE, "periods": panel["periods"],
+              "observed": header["observed"], "ranking": "absolute_net_filer_gap_pp_vs_others",
+              "total": len(rows), "coverage": coverage, "sources": {
+                  "contracts": "https://www.usaspending.gov/federal-spending-guide",
+                  "purchases": "https://www.sec.gov/files/form4.pdf",
+              }}
+    if query:
+        match = next((r for r in rows if r["ticker"] == query), None)
+        if not match:
+            return {**result, "rows": [], "events": [], "page": 1, "pages": 1}
+        issuer = issuers.get(query, {})
+        events = []
+        for key in (SOURCES if timeline == "all" else (timeline,)):
+            for row in (issuer.get(key) or {}).get("events", []):
+                events.append((row["date"], key, row.get("id") or row["accession"], row.get("line", 0), row))
+        events.sort(key=lambda event: event[:4], reverse=True)
+        pages = max(1, (len(events) + 23) // 24)
+        page = min(page, pages)
+        shown = []
+        for _, key, identifier, _, row in events[(page - 1) * 24:page * 24]:
+            event = {**row, "kind": key}
+            if key == "purchases":
+                with localcontext() as context:
+                    context.prec = 100
+                    amount = _purchase_amount(event)
+                event["amount_usd"] = format(amount, "f") if amount is not None else None
+                cik_number = int(match["issuer_cik"])
+                event["source_url"] = (f"https://www.sec.gov/Archives/edgar/data/{cik_number}/"
+                                       f"{identifier.replace('-', '')}/{identifier}-index.htm")
+            else:
+                event["source_url"] = f"https://www.usaspending.gov/award/{identifier}/"
+            shown.append(event)
+        review = (issuer.get("purchases") or {}).get("review", [])
+        return {**result, "rows": [match], "page": page, "pages": pages, "events": shown, "timeline": timeline,
+                "purchase_review": review[:24], "purchase_review_count": len(review)}
+    pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, pages)
+    return {**result, "rows": rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], "page": page, "pages": pages}

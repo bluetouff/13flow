@@ -593,6 +593,36 @@ from the Watch panel. After the code deployment, run `sudo /opt/13flow/deploy/re
 to load the named filings and check the public page and API against the snapshot.
 If the separate load fails, retry just that command when ingestion is idle.
 
+`level=divergences` follows the first 100 absolute net filer gaps against the
+other funds. An exact `q` returns the selected issuer’s signed awards and
+reported purchases, newest first. `timeline` can filter the detail by source.
+The list preserves the sign of the gap.
+Both sources start on January 20, 2025 and show their respective review dates.
+USD totals are decimal strings, with `null` for unavailable amounts. Federal
+amounts are net obligations on new prime awards. Reported officer purchases use
+non-derivative Form 4 code P and multiply the reported shares by the reported
+unit price from the original SEC XML. Quarterly files locate purchases and
+never supply the price used in monetary totals. The detailed view links to the award or filing. Joint reports,
+unresolved amendments and purchases without a price have explicit coverage
+indicators.
+
+Run `python -m smartmoney.trump_evidence_refresh` from the application root with
+the existing ingest environment and SEC contact. `--source contracts` and
+`--source purchases` refresh each source independently. The collector reads the
+verified Watch comparison and the existing 13F filings in read-only mode. It
+reuses quarterly SEC archives, cached XML and same-day contract pages, then checks newer Form 4 filings
+for the selected issuers. It shares the SEC ingestion lock, writes a separate
+atomic snapshot and can be rerun after a work slice or source failure. The
+cockpit reads this snapshot locally and shows source coverage per issuer.
+
+On Zen, after the normal code deployment, run
+`sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha>`.
+The job reads the existing 13F and Watch databases read-only, with up to three
+15-minute collection slices. A provider refusal stops the job without a retry.
+Run the same refresh command to resume. The final check compares the public
+ranking and sample timelines to the local snapshot, checks the filing journal
+against Watch and l0g, and reports l0g Confluence health separately.
+
 ## Watch feeds
 
 `GET /api/watch/v1/confluence` reads the existing 90-day cache. It returns the original totals,

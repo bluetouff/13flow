@@ -1,0 +1,482 @@
+"""Build the cockpit evidence cache without writing to 13F or Watch data."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import tempfile
+import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from functools import lru_cache
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlsplit
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
+
+import requests
+
+from . import trump_contracts, trump_purchases
+from .confluence_cache import database_stamp, read_cache, snapshot_stamp
+from .confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, atomic_json
+from .db import Store
+from .edgar import RateLimiter
+from .forms4 import Form4Client
+from .resolver import normalize_name
+from .trump import build_comparison, read_panel
+from .trump_evidence import FILE, LIMIT, cik, read_snapshot, seal, text, validate
+from .watch_metrics import ACCESSION, INDEX_SYMBOL
+
+SEC_SUBMISSIONS = "https://data.sec.gov/submissions/"
+SEC_WWW = "https://www.sec.gov"
+SOURCE_ERRORS = (requests.RequestException, OSError, KeyError, TypeError, ValueError, AttributeError,
+                 ArithmeticError, RecursionError, ParseError, BadZipFile)
+
+
+class ProviderPause(ConfluencePending):
+    """A provider refused a request. Never treat this as an expired work slice."""
+
+
+class _QuarterLinks(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        url = urlsplit(dict(attrs).get("href") or "")
+        matched = trump_purchases.ARCHIVE.fullmatch(url.path)
+        if matched and (url.scheme, url.netloc) in (("", ""), ("https", "www.sec.gov")) and not url.query and not url.fragment:
+            quarter = int(matched[1]), int(matched[2])
+            if self.links.setdefault(quarter, url.path) != url.path:
+                raise ValueError("Conflicting archive links from the SEC")
+
+
+def archive_catalog(html, today):
+    links = _QuarterLinks()
+    links.feed(html)
+    current = today.year, (today.month - 1) // 3 + 1
+    available = {quarter: path for quarter, path in links.links.items() if (2025, 1) <= quarter < current}
+    if not available:
+        raise ValueError("SEC quarterly archive index is unavailable")
+    last = max(available)
+    expected = [(year, q) for year in range(2025, last[0] + 1) for q in range(1, 5) if (year, q) <= last]
+    if set(expected) != available.keys():
+        raise ValueError("Missing SEC quarterly archive")
+    next_quarter = date(last[0] + 1, 1, 1) if last[1] == 4 else date(last[0], last[1] * 3 + 1, 1)
+    return [available[q] for q in expected], next_quarter - timedelta(days=1)
+
+
+def _raw(session, limiter, url, *, limit, payload=None):
+    limiter.wait()
+    options = {"stream": True, "allow_redirects": False, "timeout": (10, 30)}
+    response = session.get(url, **options) if payload is None else session.post(url, json=payload, **options)
+    with response:
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected source HTTP status")
+        length = response.headers.get("Content-Length", "")
+        if length.isdigit() and int(length) > limit:
+            raise ValueError("Source exceeds refresh byte budget")
+        output = bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            output.extend(chunk)
+            if len(output) > limit:
+                raise ValueError("Source exceeds refresh byte budget")
+    return bytes(output)
+
+
+def _quarter_file(work, url, fetch):
+    path = work / url.rsplit("/", 1)[-1]
+    try:
+        if 0 < snapshot_stamp(path)[2] <= 40_000_000:
+            return path
+    except FileNotFoundError:
+        pass
+    raw = fetch(SEC_WWW + url, limit=40_000_000)
+    with tempfile.NamedTemporaryFile(dir=work, prefix=".sec-", delete=False) as pending:
+        tmp = Path(pending.name)
+        try:
+            pending.write(raw)
+            pending.close()
+            with ZipFile(tmp) as archive:
+                if not {"SUBMISSION.tsv", "REPORTINGOWNER.tsv", "NONDERIV_TRANS.tsv"} <= set(archive.namelist()):
+                    raise ValueError("Invalid SEC ownership archive")
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return path
+
+
+def _issuer_names(db_path, tickers, periods):
+    """Use the raw SEC names alongside the resolved symbol to disambiguate shares."""
+    result = defaultdict(set)
+    if not tickers:
+        return result
+    params = ",".join("?" for _ in tickers)
+    with Store(str(db_path), read_only=True) as db:
+        for ticker, name in db.conn.execute(f"""
+            SELECT DISTINCT h.ticker, h.issuer FROM holdings h JOIN filings f USING(accession)
+            WHERE h.ticker IN ({params}) AND h.put_call='' AND f.report_date IN (?, ?)
+        """, (*tickers, *periods)):
+            if name:
+                result[ticker].add(_issuer_key(name))
+    return result
+
+
+def _read_existing_xml(directory):
+    # Share validated Confluence documents on reads. Keep this collector's writes
+    # separate so a failed refresh cannot change the active scoring inputs.
+    if not directory.is_dir() or directory.is_symlink():
+        return None
+    return Form4Client(user_agent=os.environ["SEC_UA"], cache_dir=directory)
+
+
+def _issuer_key(name):
+    # EDGAR appends some state qualifiers and splits legal suffixes with punctuation.
+    value = re.sub(r"\s*/[A-Z]{2,5}/?\s*$", "", name.upper())
+    value = re.sub(r"\bS\s*\.\s*A\.?$", "SA", value)
+    value = re.sub(r"\bCOS\b", "COMPANIES", value)
+    return normalize_name(value.replace("&", " "))
+
+
+def candidates(rows, names, sec_index):
+    symbol_ids = defaultdict(set)
+    for row in sec_index.values():
+        token, number, name = row["ticker"], str(row["cik_str"]).zfill(10), row["title"]
+        if INDEX_SYMBOL.fullmatch(token):
+            symbol_ids[token.replace("/", "-").replace(".", "-")].add((cik(number), text(name)))
+    result = {}
+    for row in rows:
+        ticker = row["ticker"]
+        if row.get("sector") == "funds":
+            continue
+        symbol = ticker.replace("/", "-").replace(".", "-")
+        eligible = {entry for entry in symbol_ids.get(symbol, ()) if _issuer_key(entry[1]) in names.get(ticker, ())}
+        if len(eligible) == 1:
+            result[ticker], = eligible
+    return result
+
+
+def _cache_data(path, default):
+    try:
+        value = read_cache(path, stamp=snapshot_stamp(path))
+        return value if isinstance(value, dict) else default
+    except (OSError, ValueError, TypeError, RecursionError):
+        return default
+
+
+def _contracts_for(sec, get, today, *, load_page=None):
+    roots = trump_contracts.roots(sec, get)
+    if not roots:
+        return None
+    events, excluded = trump_contracts.awards(roots, today, get, load_page=load_page)
+    return {"as_of": today, "through": today, "roots": roots, "events": events, "excluded_recipients": excluded}
+
+
+def _checked_candidate(body, ticker, issuer, key, value, today):
+    scoped = {**body, "issuers": {ticker: {**issuer, key: value}}}
+    validate(seal(scoped), body["input_sha256"], body["periods"], today)
+    issuer[key] = value
+
+
+def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
+    from .trump_sectors import reference
+
+    def cached(name, build, **kw):
+        return build()
+
+    original_db = database_stamp(db_path)
+    panel = read_panel(directory, str(db_path), cached)
+    if not panel:
+        raise ValueError("The current verified 13F comparison is unavailable")
+    lookup = reference(directory, panel["periods"][0], cached)
+    # Exposure data is for another ranking. It cannot change the raw net gap.
+    _, ranked, _ = build_comparison({**panel, "weights": {}}, "others", lookup)
+    # Avoid an additional universe-wide calculation or write to the panel.
+    rows = [r[3] for r in ranked[:LIMIT]]
+    names = _issuer_names(db_path, [r["ticker"] for r in rows], panel["periods"])
+    today = clock.date().isoformat()
+    body = {"periods": panel["periods"], "input_sha256": panel["input_sha256"], "issuers": {}}
+    prior = read_snapshot(directory, cached, body["input_sha256"], body["periods"], today)
+    sec_index = json.loads(sec(SEC_WWW + "/files/company_tickers.json", limit=4_000_000))
+    ids = candidates(rows, names, sec_index)
+    if not ids:
+        raise ValueError("No issuers matched both the SEC index and the disclosed 13F names")
+    history = {}
+    cutoff = None
+    if "purchases" in sources:
+        try:
+            html = sec(trump_purchases.INDEX, limit=2_000_000).decode("utf-8")
+            links, cutoff = archive_catalog(html, clock.date())
+            paths = [_quarter_file(checkpoint.directory, link, sec) for link in links]
+            history = trump_purchases.bulk(paths, {c for c, _ in ids.values()}, cutoff.isoformat())
+        except SOURCE_ERRORS:
+            if sources == ("purchases",):
+                raise
+            cutoff = None
+    records = body["issuers"]
+    notes = defaultdict(int)
+    if "purchases" in sources and cutoff is None:
+        notes["quarterly_archives_unavailable"] = 1
+    work = checkpoint.directory
+    existing_xml = _read_existing_xml(db_path.parent / "form4-filings") if cutoff else None
+    pages = work / "federal"
+    if "contracts" in sources:
+        if pages.is_symlink():
+            raise ValueError("Invalid federal checkpoint directory")
+        pages.mkdir(mode=0o750, exist_ok=True)
+        # A cursor belongs to one day. Keep only the current day's checkpoints.
+        for path in pages.iterdir():
+            if (re.fullmatch(r"[0-9-]{10}-[A-Z0-9]{12}-[a-f0-9]{64}\.json", path.name) and
+                    not path.name.startswith(today + "-") and path.is_file() and not path.is_symlink()):
+                path.unlink()
+
+    def federal_page(root, payload):
+        request = hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        path = pages / f"{today}-{root}-{request}.json"
+        stored = _cache_data(path, None)
+        if isinstance(stored, dict):
+            return stored
+        result = federal("search/spending_by_award/", payload)
+        fields = (*trump_contracts.FIELDS, "generated_internal_id")
+        meta = {key: result["page_metadata"][key] for key in ("page", "hasNext", "last_record_unique_id", "last_record_sort_value")
+                if key in result["page_metadata"]}
+        cleaned = {"spending_level": result["spending_level"], "page_metadata": meta,
+                   "results": [{k: row[k] for k in fields} for row in result["results"]]}
+        for row in cleaned["results"]:
+            if isinstance(row["Award Amount"], Decimal):
+                row["Award Amount"] = format(row["Award Amount"], "f")
+        if (cleaned["spending_level"] == "awards" and meta.get("page") == payload["page"]
+                and type(meta.get("hasNext")) is bool and len(cleaned["results"]) <= trump_contracts.PAGE_SIZE):
+            atomic_json(path, cleaned)
+        return cleaned
+    company_status = work / "recipients.json"
+    discovery = _cache_data(company_status, {})
+    if discovery.get("date") != today or not isinstance(discovery.get("matches"), dict):
+        discovery = {"date": today, "matches": {}}
+    by_uei = defaultdict(set)
+    for ticker, (number, name) in ids.items():
+        issuer = prior.get(ticker)
+        records[ticker] = dict(issuer) if issuer and issuer["cik"] == number else {
+            "cik": number, "name": name, "purchases": None, "contracts": None,
+        }
+        if cutoff and (not records[ticker]["purchases"] or records[ticker]["purchases"]["through"] < cutoff.isoformat()):
+            try:
+                archived = trump_purchases.summarize(list(history.get(number, {}).values()), today, cutoff.isoformat())
+                _checked_candidate(body, ticker, records[ticker], "purchases", archived, today)
+            except SOURCE_ERRORS:
+                notes["quarterly_purchases_unavailable"] += 1
+        confirmed = records[ticker]["contracts"]
+        if confirmed:
+            for uei in confirmed["roots"]:
+                by_uei[uei].add(number)
+
+    @lru_cache(maxsize=LIMIT)
+    def submissions(number):
+        data = _submissions(f"CIK{number}.json")
+        if str(data["cik"]).zfill(10) != number:
+            raise ValueError("SEC issuer mismatch")
+        return data
+
+    def _submissions(filename):
+        return json.loads(sec(SEC_SUBMISSIONS + filename, limit=4_000_000))
+
+    def xml(number, accession, filed, form, document):
+        if not ACCESSION.fullmatch(accession):
+            raise ValueError("Invalid SEC accession")
+        name = Form4Client._ownership_filename(document)
+        path = work / f"{number}-{accession}.json"
+        entry = _cache_data(path, {})
+        cached_xml = entry.get("xml")
+        if cached_xml is None and existing_xml:
+            try:
+                cached_xml = existing_xml._read_filing_cache(existing_xml._filing_cache_path(number, accession))
+                if cached_xml:
+                    return trump_purchases.xml_document(cached_xml, number, accession, filed, form)
+            except SOURCE_ERRORS:
+                cached_xml = None
+        if cached_xml is None:
+            url = f"{SEC_WWW}/Archives/edgar/data/{int(number)}/{accession.replace('-', '')}/{name}"
+            cached_xml = sec(url, limit=2_000_000).decode("utf-8-sig")
+            value = trump_purchases.xml_document(cached_xml, number, accession, filed, form)
+            atomic_json(path, {"xml": cached_xml})
+            return value
+        return trump_purchases.xml_document(cached_xml, number, accession, filed, form)
+
+    try:
+        for i, (ticker, issuer) in enumerate(records.items(), 1):
+            checkpoint.check_budget()
+            number = issuer["cik"]
+            doc = None
+            contracts_due = ("contracts" in sources and discovery["matches"].get(number) is not False
+                             and (not issuer["contracts"] or issuer["contracts"]["as_of"] != today))
+            purchases = issuer["purchases"]
+            purchases_due = cutoff is not None and (
+                not purchases or purchases["through"] < today or any(not item["price_verified"] for item in purchases["events"])
+            )
+            if not (contracts_due or purchases_due):
+                continue
+            try:
+                doc = submissions(number)
+            except SOURCE_ERRORS:
+                notes["submissions_unavailable"] += 1
+            if doc and contracts_due:
+                try:
+                    contracts = _contracts_for(doc, federal, today, load_page=federal_page)
+                    if contracts is not None:
+                        _checked_candidate(body, ticker, issuer, "contracts", contracts, today)
+                        for uei in contracts["roots"]:
+                            by_uei[uei].add(number)
+                    else:
+                        discovery["matches"][number] = False
+                        atomic_json(company_status, discovery)
+                except SOURCE_ERRORS:
+                    notes["contracts_unavailable"] += 1
+            if purchases_due:
+                known = history.get(number, {})
+                if doc:
+                    try:
+                        # The SEC may include filings after its closing cutoff in the next
+                        # archive. Reconcile the entire cutoff day by accession.
+                        archive_purchases = {a for a, filing in known.items() if filing["events"]}
+                        newer = trump_purchases.recent(doc, cutoff.isoformat(), today, known, _submissions, xml,
+                                                      verify=archive_purchases)
+                        confirmed = {filing["accession"]: filing for filing in newer}
+                        value = trump_purchases.summarize(list({**known, **confirmed}.values()), today, today)
+                        _checked_candidate(body, ticker, issuer, "purchases", value, today)
+                    except SOURCE_ERRORS:
+                        notes["recent_purchases_unavailable"] += 1
+            if i % 10 == 0:
+                print(f"Divergences: {i}/{len(records)} issuer records checked", flush=True)
+    except ProviderPause:
+        notes["provider_paused"] += 1
+    except ConfluencePending:
+        notes["collection_paused"] += 1
+    conflicts = {uei for uei, companies in by_uei.items() if len(companies) > 1}
+    if conflicts:
+        for issuer in records.values():
+            if issuer["contracts"] and conflicts.intersection(issuer["contracts"]["roots"]):
+                issuer["contracts"] = None
+                notes["recipient_identity_conflicts"] += 1
+    company_by_award = {}
+    disputed_awards = set()
+    for issuer in records.values():
+        if issuer["contracts"]:
+            for event in issuer["contracts"]["events"]:
+                if company_by_award.setdefault(event["id"], issuer["cik"]) != issuer["cik"]:
+                    disputed_awards.add(event["id"])
+    if disputed_awards:
+        for issuer in records.values():
+            if issuer["contracts"]:
+                source = issuer["contracts"]
+                events = [event for event in source["events"] if event["id"] not in disputed_awards]
+                removed = len(source["events"]) - len(events)
+                issuer["contracts"] = {**source, "events": events,
+                                       "excluded_recipients": source["excluded_recipients"] + removed}
+        notes["disputed_awards"] = len(disputed_awards)
+    current_panel = read_panel(directory, str(db_path), cached)
+    if (original_db != database_stamp(db_path) or not current_panel
+            or any(current_panel[k] != panel[k] for k in ("input_sha256", "periods"))):
+        raise ValueError("13F inputs changed during collection; previous evidence retained")
+    if not any(record[key] for record in records.values() for key in sources):
+        raise ValueError("No verified records for the requested sources")
+    snapshot = seal(body)
+    validate(snapshot, body["input_sha256"], body["periods"], today)
+    if len(json.dumps(snapshot, allow_nan=False).encode()) > 32_000_000:
+        raise ValueError("Evidence cache exceeds publication budget")
+    atomic_json(Path(directory) / FILE, snapshot)
+    return {"ranked": len(rows), "identified": len(records), **{key: sum(bool(r[key]) for r in records.values()) for key in sources},
+            **notes}
+
+
+def collect(directory, db_path, ua, rate, sources, expected_sha=None):
+    checkpoint = ConfluenceCheckpoint(db_path.parent / "trump-evidence", budget_seconds=900)
+    with checkpoint.locked(skip_busy=True) as acquired, requests.Session() as edgar, requests.Session() as spending:
+        if not acquired:
+            raise SystemExit("Collecte SEC en cours. Relancer le rafraîchissement après sa fin.")
+        if expected_sha and os.environ.get("SMARTMONEY_GIT_SHA") != expected_sha:
+            raise SystemExit("Version du collecteur différente de la version demandée.")
+        return _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources)
+
+
+def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources):
+    edgar.headers["User-Agent"] = ua
+    spending.headers["User-Agent"] = "13FLOW (https://13flow.eu)"
+    sec_rate, federal_rate = RateLimiter(min(rate, 1.0)), RateLimiter(3.0)
+
+    def sec(url, *, limit):
+        checkpoint.check_budget()
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc not in ("data.sec.gov", "www.sec.gov"):
+            raise ValueError("Unapproved SEC origin")
+        try:
+            return _raw(edgar, sec_rate, url, limit=limit)
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code in {403, 429, 503}:
+                raise ProviderPause("SEC collection paused after provider rejected requests") from None
+            raise
+
+    def federal(path, payload=None):
+        checkpoint.check_budget()
+        for attempt in range(2):
+            try:
+                raw = _raw(spending, federal_rate, trump_contracts.API + path, limit=4_000_000, payload=payload)
+                break
+            except requests.HTTPError as error:
+                if error.response is not None and error.response.status_code in {403, 429, 503}:
+                    raise ProviderPause("Federal collection paused after provider rejected requests") from None
+                raise
+            except (requests.Timeout, requests.ConnectionError):
+                if attempt:
+                    raise
+                checkpoint.check_budget()
+        return json.loads(raw, parse_float=Decimal)
+
+    return refresh(directory, db_path, checkpoint, sec, federal, sources=sources, clock=datetime.now(timezone.utc))
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", choices=("all", "contracts", "purchases"), default="all")
+    parser.add_argument("--slices", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--expected-sha")
+    args = parser.parse_args()
+    if args.expected_sha is not None and not re.fullmatch("[0-9a-f]{40}", args.expected_sha):
+        parser.error("Expected a complete commit SHA")
+    directory = Path(os.environ["SMARTMONEY_CACHE_DIR"])
+    db_path = Path(os.environ["SMARTMONEY_DB"]).resolve()
+    ua = os.environ["SEC_UA"]
+    rate = float(os.getenv("SMARTMONEY_EDGAR_RATE_PER_SEC", "1"))
+    if (not ua.isprintable() or ua.count("@") != 1
+            or not re.search(r"(?:^|[ <(])[^@\s<>()]+@(?:[a-z0-9-]+\.)+[a-z]{2,}(?=$|[ >)])", ua, re.ASCII | re.I)
+            or re.search(r"[@.]example\.(com|org|net)\b", ua, re.I) or not math.isfinite(rate) or rate <= 0):
+        raise SystemExit("A configured SEC contact and positive request rate are required")
+    sources = ("contracts", "purchases") if args.source == "all" else (args.source,)
+    for attempt in range(args.slices):
+        try:
+            report = collect(directory, db_path, ua, rate, sources, args.expected_sha)
+        except ConfluencePending:
+            raise SystemExit("Collection paused; verified quarterly archives retained for retry") from None
+        except SOURCE_ERRORS as error:
+            raise SystemExit(f"Evidence refresh failed ({type(error).__name__}); previous snapshot retained") from None
+        print(json.dumps(report, sort_keys=True), flush=True)
+        if report.get("provider_paused"):
+            raise SystemExit("Pause demandée par la source. Relevés vérifiés conservés, sans relance automatique.")
+        if not report.get("collection_paused"):
+            return
+        if attempt + 1 == args.slices:
+            raise SystemExit("Collecte incomplète. Relancer le rafraîchissement pour reprendre sur le cache.")
+        # Release the shared SEC lock between work slices. Scheduled jobs take priority.
+        time.sleep(15)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,98 @@
+#!/bin/bash
+# Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^[a-f0-9]{40}$ ]] || { echo "SHA complet de 13FLOW requis." >&2; exit 2; }
+cd /opt/13flow
+echo "Contrats fédéraux et Form 4 du top 100. Reprise depuis les relevés validés."
+echo "Suivi dans un autre terminal avec sudo journalctl -fu 13flow-trump-evidence.service"
+systemd-run --wait --collect --unit=13flow-trump-evidence \
+  --uid=flowingest --gid=flowapp --working-directory=/opt/13flow \
+  -p EnvironmentFile=/etc/13flow/13flow.env \
+  -p EnvironmentFile=/etc/13flow/13flow-confluence-worker.env \
+  -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes \
+  -p Nice=10 -p RuntimeMaxSec=55min -p ReadWritePaths=/var/lib/13flow \
+  -p 'ReadOnlyPaths=/var/lib/13flow/13flow.db /var/lib/13flow/watch-v1.db' \
+  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices 3
+
+# Test the public route with the web reader's permissions, outside the ingestion lock.
+runuser -u flowapp -- .venv/bin/python -B - "$1" <<'PY'
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+
+from smartmoney.trump import build_comparison, read_panel
+from smartmoney.trump_evidence import SOURCES, view
+from smartmoney.trump_sectors import reference
+
+
+def fetch(path, *, origin="https://13flow.eu"):
+    url = origin + path
+    return subprocess.check_output(["curl", "-qfsS", "--proto", "=https", "--max-time", "25",
+                                    "--max-filesize", "5000000", url])
+
+
+def uncached(name, build, **kw):
+    return build()
+
+
+root = "/var/lib/13flow"
+panel = read_panel(root, root + "/13flow.db", uncached)
+if not panel:
+    sys.exit("Comparaison 13F indisponible.")
+lookup = reference(root, panel["periods"][0], uncached)
+ranking = build_comparison({**panel, "weights": {}}, "others", lookup)
+today = datetime.now(timezone.utc).date().isoformat()
+cache = {}
+
+
+def cached(name, build, **kw):
+    if name not in cache:
+        cache[name] = build()
+    return cache[name]
+
+
+def check(symbol="", timeline="all"):
+    path = "/api/trump?level=divergences"
+    if symbol:
+        path += "&" + urlencode({"q": symbol, "timeline": timeline})
+    expected = view(root, cached, panel, ranking, symbol, 1, today, timeline=timeline)
+    if json.loads(fetch(path)) != expected:
+        sys.exit("Divergences publiées différentes du relevé local.")
+    return expected
+
+
+report = check()
+if not report["total"] or b'id="divergences" data-panel="ready"' not in fetch("/fr/trump?level=divergences"):
+    sys.exit("Classement du cockpit indisponible.")
+rows = list(report["rows"])
+for page in range(2, report["pages"] + 1):
+    rows.extend(view(root, cached, panel, ranking, "", page, today)["rows"])
+for key, label in zip(SOURCES, ("Contrats", "Form 4")):
+    verified = [row for row in rows if row[key].get("through") == today]
+    if not verified:
+        sys.exit(label + " sans relevé vérifié du jour. Contrôler le journal de collecte.")
+    example = next((row for row in verified if row[key]["amount_usd"] is not None), None)
+    if example:
+        check(example["ticker"], key)
+    print(f"{label} · {len(verified)}/{len(rows)} titres vérifiés jusqu'au {today}, "
+          f'{report["coverage"][key]["with_events"]} titres avec événements au total.')
+
+journal = json.loads(fetch("/api/events/filings?limit=1"))
+watch = json.loads(fetch("/api/watch/v2/panel"))
+log = json.loads(fetch("/confluence.json", origin="https://l0g.fr"))
+feed = log["filingEvents"]
+if (journal["producer_revision"] != sys.argv[1] or journal["status"] != "ok" or feed["status"] != "ok"
+        or watch["schema"] != "13flow/watch-panel/v2" or type(journal["head"]) is not int or journal["head"] <= 0
+        or not journal["stream_id"] or type(feed["cursor"]) is not int or type(watch["head"]) is not int
+        or not journal["stream_id"] == watch["stream"] == feed["streamId"]
+        or not journal["head"] == watch["head"] == feed["cursor"]
+        or watch["observed"] != report["observed"]):
+    sys.exit("Version, panel Watch ou journaux 13FLOW et l0g non alignés. Contrôler les flux.")
+print("Divergences vérifiées en HTTPS. Journal 13FLOW, Watch et l0g alignés à", journal["head"])
+if feed.get("producerRevision") != sys.argv[1]:
+    print("l0g signale encore une autre révision du producteur.", file=sys.stderr)
+if log.get("sourceStatus") != "ok" or log.get("fallbackUsed") is not False or not log.get("items"):
+    print("Attention, agrégat Confluence l0g dégradé malgré les journaux alignés.", file=sys.stderr)
+PY
