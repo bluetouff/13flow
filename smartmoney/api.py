@@ -931,6 +931,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                          "schema": {"type": "string", "enum": list(DIVISIONS)}},
                         {"name": "timeline", "in": "query", "description": "Exact divergence symbol only. Filter timeline events by source.",
                          "schema": {"type": "string", "enum": ["all", "contracts", "purchases"]}},
+                        {"name": "sort", "in": "query", "description": "Divergences only. Rank the original top 100 by a descriptive 13F anomaly score using five quarter ends and industry peers. Missing scores sort last. Officer purchases and federal awards are compared separately.",
+                         "schema": {"type": "string", "enum": ["anomaly"]}},
+                        {"name": "direction", "in": "query", "description": "Only with sort=anomaly.",
+                         "schema": {"type": "string", "enum": ["desc", "asc"], "default": "desc"}},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
                         {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}],
                     "responses": {"200": {"description": "Up to 12 securities or filings, or up to 24 events for a divergence timeline"},
@@ -7642,6 +7646,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             allowed["divergences"].update(("sort", "direction", "nearby"))
             if query:
                 allowed["divergences"].add("from_page")
+        elif sort == "anomaly":
+            allowed["divergences"].update(("sort", "direction"))
         if (level not in allowed or set(request.args) - {"level", "q", "page"} - allowed[level]
                 or any(len(values) != 1 for _, values in request.args.lists())
                 or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower", "weight", "divergent"}
@@ -7678,11 +7684,17 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                             return Response(_trump_default(panel, lookup, None), mimetype="application/json")
                         body = _trump_default(panel, lookup, lang)
                         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
-                    _, prepared = _trump_ranking(panel, base, lookup)
+                    version, prepared = _trump_ranking(panel, base, lookup)
                     if level == "divergences":
+                        scores = None
+                        if request.path != "/api/trump" or sort == "anomaly":
+                            from .trump_anomaly import read as anomaly_scores
+                            from .trump_evidence import LIMIT
+                            scores = anomaly_scores(_cache_dir, _cached_public_payload, panel, prepared, LIMIT, version)
                         data = divergence_evidence(_cache_dir, _cached_public_payload, panel, prepared, query,
                                                    int(page), datetime.now(timezone.utc).date().isoformat(),
-                                                   timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1")
+                                                   timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1",
+                                                   scores=scores)
                     else:
                         data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
         if request.path == "/api/trump":

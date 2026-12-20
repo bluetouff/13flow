@@ -42,6 +42,13 @@
 {% set listing = path ~ '?level=divergences' %}
 {% set contracts = 'Contrats fédéraux' if fr else 'Federal contracts' %}
 {% set purchases = 'Achats des dirigeants' if fr else 'Officer purchases' %}
+{% set anomaly_title = 'Score d’anomalie 13F' if fr else '13F anomaly score' %}
+{% macro score_label(v) -%}
+  {{ ('%.1f'|format(v))|replace('.', ',' if fr else '.') }}
+{%- endmacro %}
+{% macro score_bar(a) -%}
+  <span class="anomaly-bar" aria-hidden="true">{% for value in a.parts %}<i style="width:{{ value }}%"></i>{% endfor %}</span>
+{%- endmacro %}
 {% set nearby_label = 'Contrats et achats à ±' ~ nearby_days ~ ' j' if fr else 'Contracts and purchases within ' ~ nearby_days ~ ' days' %}
 {% macro evidence_link(page=1, symbol='', kind='all', sort_by=sort, order=direction, close=nearby, return_to=1, target='evidence-results') -%}
   {{ listing }}
@@ -109,6 +116,35 @@
       </div>
       {% endfor %}
     </div>
+    <section class="anomaly" aria-labelledby="score-title" data-scored="{{ data.scored }}">
+      <div class="anomaly-heading">
+        <h3 id="score-title">{{ anomaly_title }}</h3>
+        <span>{{ data.scored }} / {{ data.total }} {{ 'titres évalués' if fr else 'securities scored' }}</span>
+      </div>
+      {% if data.leaders %}
+      <p>{{ 'Les écarts les plus inhabituels au regard des trois variations trimestrielles précédentes et des autres sociétés du secteur.' if fr else 'The most unusual gaps compared with the previous three quarterly changes and other companies in the same industry.' }}</p>
+      <div class="anomaly-leaders">
+        {% for r in data.leaders %}
+        <a href="{{ evidence_link(symbol=r.ticker, return_to=data.page, target='evidence-intro') }}">
+          <strong>{{ r.ticker }} ↗ <span>{{ score_label(r.anomaly.score) }}<small> / 100</small></span></strong>
+          {{ score_bar(r.anomaly) }}
+          <span>{{ divisions[r.sector][0 if fr else 1] }}</span>
+          <small>{{ 'Écart à panel constant' if fr else 'Fixed-panel gap' }} {{ number(r.anomaly.gaps[0]) }} pt</small>
+          <small>{{ 'Médiane des 3 précédents' if fr else 'Median of prior 3 gaps' }} {{ number(r.anomaly.median_gap_pp) }} pt</small>
+        </a>
+        {% endfor %}
+      </div>
+      {% elif not data.scored %}
+      <p>{{ 'Historique ou références sectorielles insuffisants pour calculer le score.' if fr else 'Insufficient history or industry data to calculate scores.' }}</p>
+      {% else %}
+      <p>{{ 'Aucun score supérieur à zéro dans cette sélection.' if fr else 'No scores above zero in this selection.' }}</p>
+      {% endif %}
+      <div class="anomaly-heading">
+        <small>{{ 'Priorité de vérification sur 100. Un score élevé ne démontre aucune infraction.' if fr else 'Review priority out of 100. A high score cannot establish wrongdoing.' }}</small>
+        {% if data.scored %}<a class="pill" href="{{ evidence_link(sort_by='anomaly', order='asc' if sort == 'anomaly' and direction == 'desc' else 'desc') }}"{% if sort == 'anomaly' %} aria-current="true"{% endif %}>{{ 'Trier par score' if fr else 'Sort by score' }} {{ '↑' if sort == 'anomaly' and direction == 'desc' else '↓' }}</a>{% endif %}
+      </div>
+      {% include 'trump_score_method.html' %}
+    </section>
     <div class="evidence-controls" id="evidence-results" tabindex="-1">
       <nav class="compare-switch" aria-label="{{ 'Filtrer les titres' if fr else 'Filter securities' }}">
         <a href="{{ evidence_link(close=false) }}"{% if not nearby %} aria-current="true"{% endif %}>{{ 'Tous les titres' if fr else 'All securities' }}</a>
@@ -134,6 +170,10 @@
         <tr role="row">
           <th role="rowheader" scope="row"><a href="{{ evidence_link(symbol=row.ticker, return_to=data.page, target='timeline' if nearby else 'evidence-intro') }}">{% if sort == 'rank' %}{{ row.rank }}. {% endif %}{{ row.ticker }} <span aria-hidden="true">↗</span></a>{% if row.issuer %}<small>{{ row.issuer }}</small>{% endif %}</th>
           <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ 'Écart 13F' if fr else '13F gap' }}</span><strong>{{ number(row.gap_pp) }} pt</strong>
+            {% if row.anomaly %}
+            <a class="anomaly-link" href="{{ evidence_link(symbol=row.ticker, return_to=data.page, target='evidence-intro') }}">Score {{ score_label(row.anomaly.score) }}{{ score_bar(row.anomaly) }}</a>
+            {% else %}<small>{{ 'Score indisponible' if fr else 'Score unavailable' }}</small>{% endif %}
+            {% if row.sequence %}<small>{{ count(row.sequence.count) }} {{ ('contrat' if fr else 'award') ~ ('s' if row.sequence.count != 1 else '') }} {{ 'dans les 7 jours après achat' if fr else 'within 7 days after purchase' }}</small>{% endif %}
             {% if sort != 'rank' %}<small>{{ 'Rang 13F' if fr else '13F rank' }} · {{ row.rank }}</small>{% endif %}
           </td>
           <td role="cell"><span class="evidence-mobile-label" aria-hidden="true">{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', href=evidence_link(symbol=row.ticker, kind='contracts', return_to=data.page, target='timeline')) }}</td>
@@ -151,6 +191,46 @@
       <div><span>{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', false) }}</div>
       <div><span>{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases', false) }}</div>
     </div>
+    <section class="anomaly" aria-labelledby="score-title">
+      {% set a = row.anomaly %}
+      <div class="anomaly-heading">
+        <h3 id="score-title">{{ anomaly_title }}</h3>
+        {% if a %}<strong>{{ score_label(a.score) }} / 100</strong>{% endif %}
+      </div>
+      {% if a %}
+      {{ score_bar(a) }}
+      <div class="anomaly-breakdown">
+        {% for label, max_points in [('Historique' if fr else 'History', 50), ('Écart actuel' if fr else 'Current gap', 30), ('Poids médian' if fr else 'Median weight', 20)] %}
+        <div><span>{{ label }}</span><strong>{{ score_label(a.parts[loop.index0]) }} / {{ max_points }}</strong></div>
+        {% endfor %}
+      </div>
+      <p>{{ divisions[row.sector][0 if fr else 1] }} · SIC {{ a.scope }} · {{ count(a.peers) }} {{ 'autres émetteurs' if fr else 'peer issuers' }}.</p>
+      <p>{{ 'Écart des variations médianes de poids' if fr else 'Gap in median weight changes' }} <b>{{ number(a.weight_bp) }} {{ bp }}</b> · {{ a.holders[0] }} {{ 'contre' if fr else 'vs.' }} {{ a.holders[1] }} {{ 'détenteurs, entrées et sorties comprises' if fr else 'holders, including entries and exits' }}.</p>
+      <p>{{ 'Panel constant pour le score' if fr else 'Fixed scoring panel' }} · {{ a.selected }} {{ 'déclarants de la sélection contre' if fr else 'selected filers vs.' }} {{ a.others }} {{ 'autres. L’écart peut donc différer du classement général.' if fr else 'others. The gap may differ from the full ranking.' }}</p>
+      <div class="anomaly-history">
+        {% for i in [3,2,1,0] %}
+        <div><small>{{ quarter(a.periods[i]) }}</small><strong>{{ number(a.gaps[i]) }} pt</strong></div>
+        {% endfor %}
+      </div>
+      <p>{{ 'Médiane des trois écarts précédents' if fr else 'Median of the previous three gaps' }} · <b>{{ number(a.median_gap_pp) }} pt</b></p>
+      {% if not a.checked %}<small>{{ 'Fractionnements non confirmés par une source externe.' if fr else 'Stock splits were not independently verified.' }}</small>{% endif %}
+      {% else %}
+      <p>{{ 'Score indisponible. Le calcul exige cinq trimestres comparables et au moins 20 autres émetteurs du secteur.' if fr else 'Score unavailable. Five comparable quarters and at least 20 peer issuers are required.' }}</p>
+      {% endif %}
+      {% if row.sequence %}
+      {% set s = row.sequence %}
+      <div class="anomaly-sequence">
+        <strong>{{ 'Après l’achat du' if fr else 'After the purchase on' }} {{ date_label(s.purchase) }}</strong>
+        <p>{{ count(s.count) }} {{ ('contrat signé' if s.count == 1 else 'contrats signés') if fr else ('award signed' if s.count == 1 else 'awards signed') }} {{ 'du lendemain au' if fr else 'from the following day through' }} {{ date_label(s.until) }}. {{ 'Médiane des 26 semaines précédentes' if fr else 'Median over the previous 26 weeks' }} · {{ score_label(s.prior_median) }}.</p>
+        {% if s.amount_usd is not none %}
+        <p>{{ 'Engagements nets' if fr else 'Net obligations' }} · <b>{{ amount(s.amount_usd) }}</b> · {{ 'médiane hebdomadaire' if fr else 'weekly median' }} {{ amount(s.prior_median_usd) }}</p>
+        {% endif %}
+        <small>{{ s.lower }} / {{ s.weeks }} {{ 'semaines avec moins de contrats. Dates d’achat comparées' if fr else 'weeks with fewer awards. Purchase dates compared' }} · {{ s.tested }}.</small>
+        <a href="{{ evidence_link(symbol=row.ticker, return_to=from_page, close=true, target='timeline') }}">{{ nearby_label }} ↗</a>
+      </div>
+      {% endif %}
+      {% include 'trump_score_method.html' %}
+    </section>
     {% set exhibit = row.contracts.get('exhibit') %}
     {% if recipient_group or exhibit %}
     <details class="evidence-review">

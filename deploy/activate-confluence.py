@@ -262,14 +262,15 @@ def _activate(args, *, quality, check_watch=None):
     candidate.chmod(0o750)
     watch_db = DATA / "watch-v1.db"
     watch_target = candidate / watch_db.name
+    cockpit = DATA / "trump-history-v1.json"
     reference = DATA / "watch-reference.json"
     projection = DATA / "market-projection.json"
-    inputs = [DB, watch_db, reference, *(DATA / name for name in CACHES)]
+    inputs = [DB, watch_db, cockpit, reference, *(DATA / name for name in CACHES)]
     if args.add_funds:
         inputs.append(projection)
     stamps = {path: snapshot_stamp(path) for path in inputs} if quality else {}
     existing = {}
-    for index, target in enumerate([*(DATA / name for name in CACHES), *TARGETS, *STAMPED_FILES,
+    for index, target in enumerate([*(DATA / name for name in CACHES), cockpit, *TARGETS, *STAMPED_FILES,
                                     *CONFLUENCE_UNITS, WORKER_ENV, *([reference, projection] if args.add_funds else [])]):
         if target.is_symlink():
             raise SystemExit("Unexpected target symlink; no changes made.")
@@ -430,6 +431,12 @@ def _activate(args, *, quality, check_watch=None):
         for name in CACHES:
             os.replace(candidate / name, DATA / name)
         if watch_target.is_file() and not watch_target.is_symlink():
+            staged_history = candidate / cockpit.name
+            if snapshot_stamp(staged_history):
+                if staged_history.stat().st_uid != uid:
+                    raise RuntimeError("Unexpected cockpit history owner")
+                staged_history.chmod(0o640)
+                os.replace(staged_history, cockpit)
             os.replace(watch_target, watch_db)
         if args.add_funds:
             if (candidate / reference.name).exists():

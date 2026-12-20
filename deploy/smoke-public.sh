@@ -1101,6 +1101,30 @@ else
   bad "13F exposure matches paired filings" "weight comparison unavailable"
 fi
 
+if fetch "/api/trump?level=divergences&sort=anomaly" "$tmpdir/anomaly.json" &&
+   fetch "/fr/trump?level=divergences&sort=anomaly" "$tmpdir/anomaly.html"; then
+  json_check "Cockpit anomaly scores and panel" "$tmpdir/anomaly.json" "
+import json, math, pathlib, sys
+root = pathlib.Path(sys.argv[1]).parent
+panel = json.loads((root / 'watch-panel.json').read_text())
+comparison = json.loads((root / 'trump.json').read_text())
+html = (root / 'anomaly.html').read_text()
+values = [r['anomaly'] for r in data['rows'] if r['anomaly'] is not None]
+scores = [x['score'] for x in values]
+ready = (comparison['sectors'] is not None and comparison['sectors']['classified'] > 20
+         and min(comparison['selection_size'], comparison['benchmark_size']) >= 5)
+ok = (data['anomaly_method'] == '13f-sector-v1' and data['observed'] == panel['observed']
+      and data['periods'] == panel['periods'][:2] and 0 <= data['scored'] <= data['total'] <= 100
+      and len(values) == min(data['scored'], len(data['rows'])) and bool(values) == ready
+      and scores == sorted(scores, reverse=True)
+      and all(0 <= x['score'] <= 100 and math.isclose(sum(x['parts']), x['score'])
+              and x['peers'] >= 20 and x['periods'] == panel['periods'] for x in values)
+      and ('data-scored=\"%s\"' % data['scored']) in html and ('class=\"anomaly-link\"' in html) == ready)
+"
+else
+  bad "Cockpit anomaly scores and panel" "missing comparison"
+fi
+
 for level in issuers people; do
   out="$tmpdir/trump-$level.html"
   feed="$tmpdir/trump-$level.json"

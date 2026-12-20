@@ -1,0 +1,25 @@
+<details class="anomaly-method">
+  <summary>{{ 'Comprendre le score et les rapprochements' if fr else 'How the score and event comparisons work' }}</summary>
+  {% if fr %}
+  <p>Le score mesure à quel point un mouvement se distingue de ceux du secteur, à la hausse comme à la baisse. Il aide à choisir les dossiers à examiner. Il ne donne ni la date d’un ordre ni une probabilité de délit.</p>
+  <ul>
+    <li><b>50 points</b> pour la distance entre l’écart 13F actuel et la médiane des trois écarts précédents.</li>
+    <li><b>30 points</b> pour l’ampleur de l’écart actuel entre les soldes nets des deux groupes, en points de pourcentage.</li>
+    <li><b>20 points</b> pour l’écart entre les variations médianes de poids de la ligne dans les deux groupes de détenteurs, entrées et sorties comprises. Les cours influencent aussi les poids.</li>
+  </ul>
+  <p>Pour chaque critère, la part des pairs ayant une valeur absolue plus faible détermine les points. Une égalité compte pour moitié et une valeur nulle vaut zéro. On compare au moins 20 autres émetteurs de la branche SIC à deux chiffres, sinon de la division entière, y compris hors du top 100. Une seule ligne par pair, celle au plus grand écart du classement.</p>
+  <p>Le panel conserve les mêmes déclarants sur cinq dates trimestrielles, au moins cinq par groupe. Les historiques incomplets, fractionnements détectés et titres sans secteur vérifié restent sans score.</p>
+  <p>Les Form 4 et les contrats restent hors du score. Pour chaque date d’achat du trimestre ou des 90 jours suivants, on compare les signatures de J+1 à J+7 aux 26 semaines précédant la fenêtre. On affiche la semaine avec contrat qui dépasse le plus de semaines passées en nombre de signatures. Il faut deux relevés à jour, une fenêtre complète et aucun achat en attente de vérification. Les engagements nets connus aujourd’hui peuvent avoir été révisés depuis la signature.</p>
+  {% else %}
+  <p>This review score measures how unusual a shift is among industry peers in either direction. It cannot date a manager’s trade or estimate the likelihood of wrongdoing.</p>
+  <ul>
+    <li><b>50 points</b> for the distance between the current 13F gap and the median of the previous three gaps.</li>
+    <li><b>30 points</b> for the magnitude of the current gap in net filer activity, in percentage points.</li>
+    <li><b>20 points</b> for the gap in median changes in portfolio weight among holders in each group, including entries and exits. Prices also affect weights.</li>
+  </ul>
+  <p>Each component earns the share of points corresponding to peers with smaller absolute values. Ties count half and zero earns no points. We use at least 20 other issuers in the same two-digit SIC group or the broader division, including peers outside the top 100. Each peer contributes its largest ranked gap.</p>
+  <p>At least five filers per group must report across five consecutive quarters. Incomplete history, detected splits or missing industry data prevent scoring.</p>
+  <p>Form 4 and contracts do not affect the score. For each purchase date during the quarter or the next 90 days we compare awards signed one to seven days later with the previous 26 weeks. We show the week with awards that exceeded the most previous weeks by count. Both sources must be current, with a complete window and no pending purchases. Net obligations may have changed since signing.</p>
+  {% endif %}
+  <a href="/api/trump?level=divergences&amp;sort=anomaly{% if query %}&amp;q={{ query|urlencode }}{% endif %}">API JSON ↗</a>
+</details>

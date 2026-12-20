@@ -43,6 +43,9 @@ SOURCE_ERRORS = (requests.RequestException, OSError, KeyError, TypeError, ValueE
 class ProviderPause(ConfluencePending):
     """A provider refused a request. Never treat this as an expired work slice."""
 
+    def __init__(self, source, status):
+        super().__init__(f"Pause {source} (HTTP {status}). Aucune relance automatique.")
+
 
 class _QuarterLinks(HTMLParser):
     def __init__(self):
@@ -384,7 +387,9 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
                         notes["recent_purchases_unavailable"] += 1
             if i % 10 == 0:
                 print(f"Divergences: {i}/{len(records)} issuer records checked", flush=True)
-    except ProviderPause:
+    except ProviderPause as pause:
+        # Operator journal only. Never include request URLs, headers or response bodies.
+        print(str(pause), flush=True)
         notes["provider_paused"] += 1
     except ConfluencePending:
         notes["collection_paused"] += 1
@@ -471,7 +476,7 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
             return _raw(edgar, sec_rate, url, limit=limit)
         except requests.HTTPError as error:
             if error.response is not None and error.response.status_code in {403, 429, 503}:
-                raise ProviderPause("SEC collection paused after provider rejected requests") from None
+                raise ProviderPause("SEC", error.response.status_code) from None
             raise
 
     def federal(path, payload=None):
@@ -482,7 +487,7 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
                 break
             except requests.HTTPError as error:
                 if error.response is not None and error.response.status_code in {403, 429, 503}:
-                    raise ProviderPause("Federal collection paused after provider rejected requests") from None
+                    raise ProviderPause("USAspending", error.response.status_code) from None
                 raise
             except (requests.Timeout, requests.ConnectionError):
                 if attempt:
@@ -517,6 +522,8 @@ def main():
     for attempt in range(args.slices):
         try:
             report = collect(directory, db_path, ua, rate, sources, args.expected_sha)
+        except ProviderPause as pause:
+            raise SystemExit(str(pause)) from None
         except ConfluencePending:
             raise SystemExit("Collection paused; verified quarterly archives retained for retry") from None
         except SOURCE_ERRORS as error:

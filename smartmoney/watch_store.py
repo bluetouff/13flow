@@ -347,6 +347,14 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
                 logging.getLogger(__name__).warning("Watch reference unavailable, using unverified share counts")
         pairs = {}
         rows, segments = calculate(panel, meta["periods"], facts, weights=pairs)
+        # Reuse the validated portfolios before releasing them. The optional
+        # cockpit history never enters Watch pages, observations or metadata.
+        history = None
+        try:
+            from . import trump_anomaly
+            history = trump_anomaly.history(panel, meta, rows, facts)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Cockpit history skipped (%s)", type(exc).__name__)
         del panel
         if not rows:
             raise ValueError("No comparable symbols")
@@ -401,6 +409,11 @@ def refresh(db_path, directory, *, provider=None, confluence=None, now=None):
         digest = hashlib.sha256((encode(meta) + payload).encode()).hexdigest()
         db.execute("INSERT OR REPLACE INTO weight_pairs VALUES (1,?,?)", (digest, payload))
         db.execute("INSERT OR REPLACE INTO meta VALUES (1,?)", (encode(meta),))
+    if history is not None:
+        try:
+            trump_anomaly.publish(directory, meta, history)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Cockpit history not published (%s)", type(exc).__name__)
     from .public_projection import publish_optional
     publish_optional(db_path, directory)
     return {"symbols": len(rows), "loaded": loaded, "head": meta["head"]}

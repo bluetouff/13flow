@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .confluence_cache import read_cache, snapshot_stamp
 from .trump import PAGE_SIZE
+from .trump_anomaly import sequence
 from .watch_metrics import ACCESSION, INDEX_SYMBOL
 
 FILE = "trump-evidence-v1.json"
@@ -22,7 +23,7 @@ UEI = re.compile(r"[A-Z0-9]{12}")
 AWARD = re.compile(r"CONT_AWD_[A-Z0-9_-]{1,180}")
 SOURCES = ("contracts", "purchases")
 TIMELINES = ("all", *SOURCES)
-SORTS = ("rank", "ticker", "gap", *SOURCES)
+SORTS = ("rank", "ticker", "gap", "anomaly", *SOURCES)
 NEARBY_DAYS = 7
 MAX_EVENTS = 100_000
 FRESHNESS_DAYS = 7
@@ -267,9 +268,19 @@ def _source_events(issuer, kind, nearby):
 
 
 def view(directory, cached, panel, prepared, query, page, today, *, timeline="all",
-         sort="rank", direction="desc", nearby=False):
+         sort="rank", direction="desc", nearby=False, scores=None):
     header, ranked, _ = prepared
     issuers, summaries = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+
+    # Compare dated events only for the visible page, never the entire ranking.
+    matched = {}
+
+    def with_sequence(row):
+        if scores is None:
+            return row
+        record = matched.get(row["ticker"], {})
+        return {**row, "sequence": sequence(record, panel["periods"], today, SINCE, FRESHNESS_DAYS)}
+
     rows = []
     for rank, (_, ticker, _, item) in enumerate(ranked[:LIMIT], 1):
         source = issuers.get(ticker, {})
@@ -278,6 +289,10 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         rows.append({"rank": rank, "ticker": ticker, "gap_pp": item["gap_pp"],
                      "sector": item.get("sector"), "issuer": source.get("name"), "issuer_cik": source.get("cik"),
                      **evidence})
+        if scores is not None:
+            if source and source["cik"] == item.get("issuer_cik"):
+                matched[ticker] = source
+            rows[-1]["anomaly"] = scores.get(ticker) if not source or ticker in matched else None
     coverage = {key: {"checked": sum(r[key]["status"] == "checked" for r in rows),
                       "with_events": sum(r[key].get("count", 0) > 0 for r in rows)} for key in SOURCES}
     result = {"schema": "13flow/trump/divergences/v1", "since": SINCE, "periods": panel["periods"],
@@ -286,6 +301,9 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                   "contracts": "https://www.usaspending.gov/federal-spending-guide",
                   "purchases": "https://www.sec.gov/files/form4.pdf",
               }}
+    if scores is not None:
+        result["anomaly_method"] = "13f-sector-v1"
+        result["scored"] = sum(r["anomaly"] is not None for r in rows)
     if query:
         match = next((r for r in rows if r["ticker"] == query), None)
         if not match:
@@ -321,11 +339,15 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                 event["source_url"] = f"https://www.usaspending.gov/award/{identifier}/"
             shown.append(event)
         review = (issuer.get("purchases") or {}).get("review", [])
-        return {**result, "rows": [match], "page": page, "pages": pages, "events": shown, "timeline": timeline,
+        return {**result, "rows": [with_sequence(match)], "page": page, "pages": pages, "events": shown, "timeline": timeline,
                 "purchase_review": review[:24], "purchase_review_count": len(review)}
     if nearby:
         rows = [row for row in rows if any(_source_events(issuers.get(row["ticker"], {}), "contracts", True))]
         result["matched"] = len(rows)
+    if scores is not None:
+        ordered = sorted((r for r in rows if r["anomaly"] and r["anomaly"]["score"] > 0),
+                         key=lambda r: -r["anomaly"]["score"])
+        result["leaders"] = [{k: r[k] for k in ("ticker", "sector", "gap_pp", "anomaly")} for r in ordered[:3]]
     # Apply the requested order to the original top 100 before taking a page.
     reverse = direction == "desc"
     if sort == "ticker":
@@ -333,10 +355,15 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     elif sort == "gap":
         gaps = {ticker: diff for _, ticker, diff, _ in ranked[:LIMIT]}
         rows.sort(key=lambda row: gaps[row["ticker"]], reverse=reverse)
+    elif sort == "anomaly":
+        known = [r for r in rows if r.get("anomaly")]
+        known.sort(key=lambda r: r["anomaly"]["score"], reverse=reverse)
+        rows = known + [r for r in rows if not r.get("anomaly")]
     elif sort in SOURCES:
         known = [row for row in rows if row[sort]["amount_usd"] is not None]
         known.sort(key=lambda row: Decimal(row[sort]["amount_usd"]), reverse=reverse)
         rows = known + [row for row in rows if row[sort]["amount_usd"] is None]
     pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages)
-    return {**result, "rows": rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], "page": page, "pages": pages}
+    visible = rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+    return {**result, "rows": [with_sequence(r) for r in visible], "page": page, "pages": pages}

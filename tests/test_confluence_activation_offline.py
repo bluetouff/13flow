@@ -169,7 +169,8 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
                         "WORKER_ENV": tmp_path / "worker.env",
                         "STAMPED_FILES": stamps}.items():
         monkeypatch.setattr(release, name, value)
-    previous_files = [*(data / name for name in release.CACHES), data / "watch-v1.db", *targets, *stamps,
+    cockpit = data / "trump-history-v1.json"
+    previous_files = [*(data / name for name in release.CACHES), data / "watch-v1.db", cockpit, *targets, *stamps,
                       *release.CONFLUENCE_UNITS, release.WORKER_ENV]
     for path in previous_files:
         path.write_text("previous content")
@@ -236,6 +237,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         if failure_phase == "precompute":
             raise subprocess.CalledProcessError(1, ["systemctl", "start"])
         candidate = next(data.glob("13flow-cache-*/candidate"))
+        (candidate / cockpit.name).write_text("candidate cockpit history")
         if quality:
             assert json.loads((candidate.parent / "baseline.json").read_text()) == {
                 "gate": baseline, "stream": journal["stream_id"], "head": 10,
@@ -294,6 +296,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         assert all(path.read_text() == "previous content" for path in previous_files)
     else:
         release.activate(args)
+        assert cockpit.read_text() == "candidate cockpit history"
         if additions:
             assert (data / "watch-reference.json").read_text() == "new reference"
             assert any(cmd[0] == "runuser" and str(release.DB) in cmd for cmd in commands)

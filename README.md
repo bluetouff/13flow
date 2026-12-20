@@ -663,6 +663,32 @@ Run the same refresh command to resume. The final check compares the public
 ranking and sample timelines to the local snapshot, checks the filing journal
 against Watch and l0g, and reports l0g Confluence health separately.
 
+The Trump cockpit ranks unusual 13F movements within the original top 100.
+Use `/api/trump?level=divergences&sort=anomaly` for the optional JSON view.
+The default ranking, filing journal, Watch feeds and Confluence stay unchanged.
+The offline panel publisher reuses five locally available quarter ends to write
+a separate `trump-history-v1.json` bound to the exact input digest and observation.
+Incomplete history, missing weights, ambiguous splits and sparse peers leave a score
+unavailable. The score is a retrospective review aid, not a probability.
+
+The fixed panel requires five continuous filers per group and holders on at
+least one side of each quarter transition in each group. Each component is
+ranked against at least 20 other issuers in the same two-digit SIC group or,
+if needed, division. Peers include issuers outside the top 100. Each peer
+contributes its highest-ranked share class. Points use the fraction below the
+absolute value plus half of ties, with zero deviations worth zero. Components
+are rounded to tenths before adding. Distance from the median of the previous
+three net gaps contributes 50 points, current net gap 30 and the difference
+in median portfolio weight changes 20. The weights are heuristic.
+
+Separately, compare awards signed one to seven days after each officer purchase
+date in the report quarter or following 90 days against the preceding 26 weeks.
+Keep the window beating the most prior weeks by count, breaking ties by count
+then recency. Show current net obligations by signing date when daily amounts
+exist. This is a selected window, sensitive to seasonality and multiple
+comparisons. Missing coverage, stale sources or unresolved purchase reviews
+suppress the comparison. Neither event source changes the 13F score.
+
 ## Watch feeds
 
 `GET /api/watch/v1/confluence` reads the existing 90-day cache. It returns the original totals,
