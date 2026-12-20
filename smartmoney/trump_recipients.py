@@ -14,6 +14,7 @@ class Recipient:
     name: str
     uei: str
     profile: str
+    parent_uei: str = ""
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class Group:
     recipients: tuple[Recipient, ...]
     subsidiaries: tuple[str, ...] = ()
     additional_source: str = ""
+    ledger: bool = False
 
     @property
     def roots(self):
@@ -55,6 +57,10 @@ GROUPS = {
     "0000353278": Group("Novo Nordisk A S", "353278/000035327826000012/nvo-20251231_d2.htm", (
         Recipient("Novo Nordisk Inc", "W72BJMJYBMN3", "61ac0ec2-ac16-31df-0c83-c5999e5712cc-P"),
     )),
+    "0000721371": Group("Cardinal Health Inc", "721371/000072137126000038/a26q4_10kx063026xexhibit211.htm", (
+        Recipient("Cardinal Health 200, LLC", "ZJEUBM5FYLQ2", "f10ee812-1419-69f4-1cc5-85651ce21e16-C", "N25KC4APTJ98"),
+        Recipient("Cardinal Health 414, LLC", "CWN9UGL3NCL9", "40992dfb-2861-fc12-128f-a0c27663d4e5-C", "N25KC4APTJ98"),
+    ), ledger=True),
     "0000723254": Group("Cintas Corporation", "723254/000072325426000028/exhibit22-subsidiaryguaran.htm", (
         Recipient("Cintas Corporation", "UMB7VH738LM1", "23e9e4e5-69e4-bf74-8239-89472729f508-P"),
         Recipient("Cintas Corporation No. 2", "PLHPF7CCVPN3", "2d78ad7d-7cce-4e35-7166-6d329e666e98-P"),
@@ -78,9 +84,18 @@ GROUPS = {
         Recipient("Garmin International Inc", "Q1RFVFX4QFN5", "5baf64de-b62f-046c-04f1-21681dbafbd3-C"),
         Recipient("Garmin Services Inc", "GYZ1AF2YPLT4", "822bef2f-ce0d-29de-00c4-c74662cc836d-P"),
     )),
+    "0001361538": Group("Primoris Services Corp", "1361538/000110465926018677/prim-20251231xex21d1.htm", (
+        Recipient("Primoris Energy Services Corporation", "M4VJM3JZEH65", "17a0008b-17ea-e67f-2fd8-20fd5ef718ee-C", "M4VJM3JZEH65"),
+    )),
     "0001383312": Group("Broadridge Financial Solutions Inc", "1383312/000162828026052243/exhibit_21x-xsubsidiariesx.htm", (
         Recipient("Broadridge Financial Solutions Inc", "H4NADYPXHKR8", "9a3d274c-8c0f-eab5-84b1-f2597c2bad02-P"),
         Recipient("Broadridge Output Solutions LLC", "WDRHD8RLMNJ9", "adb4857d-2ef0-530a-05bc-bf783b6129cf-P"),
+    )),
+    "0001481582": Group("Ryerson Holding Corp", "1481582/000119312526436167/ryz-20260930.htm", (
+        # ZM8CV5ND9LG8 is out of scope. Its awards identify a different parent.
+        Recipient("Joseph T. Ryerson & Son, Inc.", "EP2FM624KJK3", "8a214ee7-e91a-e30a-ccc8-93125cbc128e-C", "XXADYWMX8FE7"),
+        # Also listed as its own parent. The 10-Q explicitly identifies the legal entity.
+        Recipient("Joseph T. Ryerson & Son, Inc.", "XMQWYBGNAD25", "57cd5111-d4a4-3c38-dfa3-2303e7ec096d-C", "XMQWYBGNAD25"),
     )),
     "0001551182": Group("Eaton Corp plc", "1551182/000155118226000007/etn12312025ex21.htm", (
         Recipient("Eaton Corporation Public Limited Company", "MBJ8ANU347W7", "abad8377-c3ca-1cb4-75d8-8b7ad9822532-P"),

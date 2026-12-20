@@ -151,18 +151,26 @@
       <div><span>{{ contracts }}</span>{{ source_cell(row.contracts, 'contracts', false) }}</div>
       <div><span>{{ purchases }}</span>{{ source_cell(row.purchases, 'purchases', false) }}</div>
     </div>
-    {% if recipient_group %}
+    {% set exhibit = row.contracts.get('exhibit') %}
+    {% if recipient_group or exhibit %}
     <details class="evidence-review">
       <summary>{{ 'Bénéficiaires fédéraux et liens avec le groupe' if fr else 'Federal recipients and group affiliations' }}</summary>
       <p>{{ '13FLOW recherche les marchés à partir des identifiants fédéraux (UEI) ci-dessous. Certaines filiales peuvent manquer. Les liens avec le groupe sont ceux des documents cités et ont pu changer depuis la signature du contrat.' if fr else '13FLOW searches for awards using the federal identifiers (UEIs) below. Some subsidiaries may be missing. The sources describe group affiliations, which may have changed since an award was signed.' }}</p>
-      {% for entity in recipient_group.recipients %}
-      <div>{{ entity.name }} · <a href="https://www.usaspending.gov/recipient/{{ entity.profile }}/latest" rel="noreferrer">UEI {{ entity.uei }} ↗</a></div>
+      {% for entity in (exhibit.entities if exhibit else recipient_group.recipients) %}
+      <div>{{ entity.name }} · <a href="https://www.usaspending.gov/recipient/{{ entity.profile }}/latest" rel="noreferrer">UEI {{ entity.uei }}&nbsp;↗</a>{% if exhibit %} · {{ 'lien documenté au' if fr else 'affiliation documented on' }} {{ date_label(entity.since) }}{% endif %}</div>
       {% endfor %}
+      {% if exhibit %}
+      <p>{{ 'Le profil fédéral et l’annexe 21 identifient la même maison mère. Le cumul commence à la première date documentée pour chaque filiale, au plus tôt le 20 janvier 2025.' if fr else 'The federal profile and Exhibit 21 identify the same parent. Each subsidiary’s total starts at the first documented date, no earlier than January 20, 2025.' }}</p>
+      {% for report in exhibit.reports %}
+      <div><a href="https://www.sec.gov/Archives/edgar/data/{{ report.path }}" rel="noreferrer">SEC · Exhibit 21 · {{ date_label(report.period) }}&nbsp;↗</a> · {{ 'déposé le' if fr else 'filed on' }} {{ date_label(report.filed) }}</div>
+      {% endfor %}
+      {% else %}
       {% if recipient_group.subsidiaries %}
       <div>{{ 'Filiales recherchées dans USAspending' if fr else 'Subsidiaries checked in USAspending' }} · {{ recipient_group.subsidiaries|join(', ') }}</div>
       {% endif %}
       <div><a href="https://www.sec.gov/Archives/edgar/data/{{ recipient_group.filing }}" rel="noreferrer">{{ 'Dépôt SEC du groupe' if fr else 'Group SEC filing' }}&nbsp;↗</a></div>
       {% if recipient_group.additional_source %}<div><a href="{{ recipient_group.additional_source }}" rel="noreferrer">{{ 'Publication de la société' if fr else 'Company announcement' }}&nbsp;↗</a></div>{% endif %}
+      {% endif %}
     </details>
     {% endif %}
     <div class="evidence-timeline-head" id="timeline" tabindex="-1">

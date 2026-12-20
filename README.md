@@ -621,6 +621,27 @@ that a group has no other federal contracts. Multipage results must reconcile
 with the federal award count. Oversized searches leave the previous verified
 record and its date in place, or remain unavailable.
 
+For issuers without a verified recipient, the collector also checks the two
+most recent reporting periods in the SEC submissions index for 10-K and
+10-K/A filings. It reads HTML tables in Exhibit 21 and checks up to 60 names
+and their normalized variants in batches of ten search terms against the
+first 100 federal hits per batch. These hits
+only identify candidates. Inclusion requires a matching legal name, a verified
+recipient profile with one unambiguous parent matching the issuer, and a
+separate search by UEI. Only awards signed on or after the earliest matching
+report date count. The detail view links the disclosures and identifies that
+date. This conservative search can miss subsidiaries and ownership changes.
+
+Cardinal Health uses an independent SQLite ledger for its two reviewed UEIs.
+The first pass reconciles signature months and full-period counts. Later runs
+replay modified awards with two days of overlap and rebuild mismatched months.
+The snapshot records monthly net obligations and daily counts. Only a
+completed, verified ledger is published, and the timeline reads at most
+one page of awards at a time. A mismatch keeps the prior verified snapshot.
+The ledger is limited to 100,000 results per recipient and month and two
+million awards overall. Reserve disk space for the working copy, checkpoints
+and immutable generations before the initial fill.
+
 Run `python -m smartmoney.trump_evidence_refresh` from the application root with
 the existing ingest environment and SEC contact. `--source contracts` and
 `--source purchases` refresh each source independently. The collector reads the
@@ -634,8 +655,10 @@ On Zen, after the normal code deployment, run
 `sudo /opt/13flow/deploy/refresh-trump-evidence.sh <full-deployed-sha>`.
 Append `--contracts-only` to refresh federal awards and retain existing
 Form 4 records and dates without downloading ownership filings.
-The job reads the existing 13F and Watch databases read-only, with up to three
-15-minute collection slices. A provider refusal stops the job without a retry.
+The job reads the existing 13F and Watch databases read-only. The combined
+job allows three 15-minute slices. Contracts alone can use up to twelve
+slices and check CAH, PRIM and RYZ individually when present in the top 100.
+A provider refusal stops the job without a retry.
 Run the same refresh command to resume. The final check compares the public
 ranking and sample timelines to the local snapshot, checks the filing journal
 against Watch and l0g, and reports l0g Confluence health separately.

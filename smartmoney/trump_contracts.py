@@ -23,11 +23,6 @@ REVIEWED_ROOTS = {
     # Fisher Scientific. https://www.sec.gov/Archives/edgar/data/97745/000009774526000018/q4202510-kex21sublist.htm
     # https://www.usaspending.gov/award/CONT_AWD_70B03C25F00001041_7014_GS07F161BA_4732/
     "0000097745": ("HE7NJQGP4ED6",),
-    # Cardinal Health. These subsidiaries also appear as their own parent in award records.
-    # https://www.sec.gov/Archives/edgar/data/721371/000072137126000038/a26q4_10kx063026xexhibit211.htm
-    # https://www.usaspending.gov/award/CONT_AWD_SPE2DV26FTYNM_9700_SPE2DV17D0200_9700/
-    # https://www.usaspending.gov/award/CONT_AWD_36C26327N0126_3600_36C26326D0003_3600/
-    "0000721371": ("CWN9UGL3NCL9", "ZJEUBM5FYLQ2"),
     # Axon Enterprise.
     # https://www.sec.gov/Archives/edgar/data/1069183/000162828026038860/0001628280-26-038860-index.htm
     # https://www.usaspending.gov/recipient/25ad37ff-89d4-1dd3-1291-f2d104af07aa-C/latest
@@ -99,6 +94,11 @@ def roots(sec, get):
             if (profile["recipient_id"] != entity.profile or profile["uei"] != entity.uei
                     or _legal_name(profile["name"]) != _legal_name(entity.name)):
                 raise ValueError("Federal recipient identity changed")
+            if entity.parent_uei:
+                parent = entity.name if entity.parent_uei == entity.uei else group.issuer
+                if (profile.get("parent_uei") != entity.parent_uei
+                        or _legal_name(profile.get("parent_name") or "") != _legal_name(parent)):
+                    raise ValueError("Federal recipient parent changed")
         return group.roots
     address = sec["addresses"]["business"]
     office = _address(address.get("street1"), address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
@@ -125,7 +125,20 @@ def roots(sec, get):
     raise ValueError("Federal recipient discovery was incomplete")
 
 
-def awards(roots, through, get, *, load_page=None, group=None):
+def filters_for(uei, start, end, date_type="date_signed"):
+    return {"recipient_search_text": [uei], "award_type_codes": ["A", "B", "C", "D"],
+            "time_period": [{"start_date": start, "end_date": end, "date_type": date_type}]}
+
+
+def award_count(filters, get):
+    count = get("search/spending_by_award_count/", {"filters": filters, "spending_level": "awards"})
+    expected = count["results"]["contracts"]
+    if count["spending_level"] != "awards" or type(expected) is not int or expected < 0:
+        raise ValueError("Invalid federal award count")
+    return expected
+
+
+def awards(roots, through, get, *, load_page=None, group=None, start=SINCE, changes=False, direct=False):
     """Sum unique new prime awards; verify each returned recipient against the federal hierarchy."""
     events = {}
     excluded = set()
@@ -137,7 +150,7 @@ def awards(roots, through, get, *, load_page=None, group=None):
             raise ValueError("Incomplete reviewed recipient list")
         allowed = set(reviewed.values()) | {_legal_name(name) for name in group.subsidiaries}
     for root in roots:
-        children = get(f"recipient/children/{root}/?year=all")
+        children = [] if direct else get(f"recipient/children/{root}/?year=all")
         if not isinstance(children, list):
             raise ValueError("Invalid federal recipient hierarchy")
         scope = {root: reviewed[root] if group else None}
@@ -152,9 +165,9 @@ def awards(roots, through, get, *, load_page=None, group=None):
                 continue
             if scope.setdefault(uei, name) != name:
                 raise ValueError("Ambiguous federal recipient")
-        filters = {"recipient_search_text": [root], "award_type_codes": ["A", "B", "C", "D"],
-                   "time_period": [{"start_date": SINCE, "end_date": through, "date_type": "date_signed"}]}
-        payload = {"filters": filters, "fields": FIELDS, "limit": PAGE_SIZE, "sort": "Award Amount", "order": "desc",
+        filters = filters_for(root, start, through, "last_modified_date" if changes else "date_signed")
+        fields = FIELDS + ["Last Modified Date"] if changes else FIELDS
+        payload = {"filters": filters, "fields": fields, "limit": PAGE_SIZE, "sort": "Award Amount", "order": "desc",
                    "spending_level": "awards", "subawards": False}
         seen = set()
         expected = None
@@ -171,9 +184,8 @@ def awards(roots, through, get, *, load_page=None, group=None):
             if page == 1 and meta["hasNext"]:
                 # Avoid downloading hundreds of thousands of records only to
                 # discard the whole issuer at the publication limit.
-                count = get("search/spending_by_award_count/", {"filters": filters, "spending_level": "awards"})
-                expected = count["results"]["contracts"]
-                if count["spending_level"] != "awards" or type(expected) is not int or expected <= len(rows):
+                expected = award_count(filters, get)
+                if expected <= len(rows):
                     raise ValueError("Invalid federal award count")
                 if expected > MAX_EVENTS:
                     raise AwardLimit("Federal awards exceed refresh capacity")
@@ -181,7 +193,14 @@ def awards(roots, through, get, *, load_page=None, group=None):
                 uei = row["Recipient UEI"]
                 signed = day(row["Base Obligation Date"])
                 identifier = row["generated_internal_id"]
-                if not SINCE <= signed <= through or identifier in seen:
+                matched_date = signed
+                if changes:
+                    modified = row["Last Modified Date"]
+                    if not isinstance(modified, str) or not re.fullmatch(
+                            r"[0-9-]{10}(?: (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:[.][0-9]+)?)?", modified):
+                        raise ValueError("Invalid award modification date")
+                    matched_date = day(modified[:10])
+                if not start <= matched_date <= through or identifier in seen:
                     raise ValueError("Award outside verified federal scope")
                 seen.add(identifier)
                 if uei not in scope or (group and _legal_name(row["Recipient Name"]) != scope[uei]):

@@ -7,8 +7,12 @@ set -euo pipefail
 }
 cd /opt/13flow
 source=all
+slices=3
+runtime=55min
 if [[ ${2:-} == --contracts-only ]]; then
   source=contracts
+  slices=12
+  runtime=210min
   echo "Contrats fédéraux du top 100. Reprise depuis les relevés validés, sans collecte Form 4."
 else
   echo "Contrats fédéraux et Form 4 du top 100. Reprise depuis les relevés validés."
@@ -19,9 +23,9 @@ systemd-run --wait --collect --unit=13flow-trump-evidence \
   -p EnvironmentFile=/etc/13flow/13flow.env \
   -p EnvironmentFile=/etc/13flow/13flow-confluence-worker.env \
   -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes \
-  -p Nice=10 -p RuntimeMaxSec=55min -p ReadWritePaths=/var/lib/13flow \
+  -p Nice=10 -p "RuntimeMaxSec=$runtime" -p ReadWritePaths=/var/lib/13flow \
   -p 'ReadOnlyPaths=/var/lib/13flow/13flow.db /var/lib/13flow/watch-v1.db' \
-  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices 3 --source "$source"
+  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices "$slices" --source "$source"
 
 # Test the public route with the web reader's permissions, outside the ingestion lock.
 runuser -u flowapp -- .venv/bin/python -B - "$@" <<'PY'
@@ -95,6 +99,22 @@ for key, label in zip(SOURCES, ("Contrats", "Form 4")):
     print(f"{label} · {len(verified)}/{len(rows)} titres vérifiés jusqu'au {today}, "
           f'{report["coverage"][key]["with_events"]} titres avec événements au total.')
 
+incomplete = []
+if sys.argv[2:] == ["--contracts-only"]:
+    targets = {"CAH": "0000721371", "PRIM": "0001361538", "RYZ": "0001481582"}
+    for row in rows:
+        ticker = row["ticker"]
+        if ticker not in targets:
+            continue
+        contracts = row["contracts"]
+        if row["issuer_cik"] != targets[ticker] or contracts.get("through") != today:
+            incomplete.append(ticker)
+            continue
+        detail = check(ticker, "contracts")
+        if contracts["count"] and not detail["events"]:
+            sys.exit("Chronologie des contrats incomplète.")
+        print(f'{ticker} · {contracts["count"]} marchés vérifiés au {today}.')
+
 journal = json.loads(fetch("/api/events/filings?limit=1"))
 watch = json.loads(fetch("/api/watch/v2/panel"))
 log = json.loads(fetch("/confluence.json", origin="https://l0g.fr"))
@@ -111,4 +131,6 @@ if feed.get("producerRevision") != sys.argv[1]:
     print("l0g signale encore une autre révision du producteur.", file=sys.stderr)
 if log.get("sourceStatus") != "ok" or log.get("fallbackUsed") is not False or not log.get("items"):
     print("Attention, agrégat Confluence l0g dégradé malgré les journaux alignés.", file=sys.stderr)
+if incomplete:
+    sys.exit("Relevé des contrats à vérifier pour " + ", ".join(incomplete) + ". Consulter le journal de collecte.")
 PY

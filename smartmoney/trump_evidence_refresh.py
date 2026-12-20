@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from collections import defaultdict
@@ -20,7 +21,7 @@ from zipfile import BadZipFile, ZipFile
 
 import requests
 
-from . import trump_contracts, trump_purchases
+from . import trump_contracts, trump_exhibits, trump_ledger, trump_purchases
 from .confluence_cache import database_stamp, read_cache, snapshot_stamp
 from .confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, atomic_json
 from .db import Store
@@ -34,7 +35,8 @@ from .watch_metrics import ACCESSION, INDEX_SYMBOL
 
 SEC_SUBMISSIONS = "https://data.sec.gov/submissions/"
 SEC_WWW = "https://www.sec.gov"
-SOURCE_ERRORS = (requests.RequestException, OSError, KeyError, TypeError, ValueError, AttributeError,
+SOURCE_ERRORS = (requests.RequestException, OSError, KeyError, TypeError, ValueError, AttributeError, IndexError,
+                 sqlite3.Error,
                  ArithmeticError, RecursionError, ParseError, BadZipFile)
 
 
@@ -177,7 +179,10 @@ def _contracts_for(sec, get, today, *, load_page=None):
     if not roots:
         return None
     group = GROUPS.get(str(sec["cik"]).zfill(10))
-    events, excluded = trump_contracts.awards(roots, today, get, load_page=load_page, group=group)
+    # A historically related UEI can have the same legal name and a different parent.
+    # Keep groups reviewed against a specific parent within their verified identifiers.
+    direct = group is not None and any(r.parent_uei for r in group.recipients)
+    events, excluded = trump_contracts.awards(roots, today, get, load_page=load_page, group=group, direct=direct)
     return {"as_of": today, "through": today, "roots": roots, "events": events, "excluded_recipients": excluded}
 
 
@@ -251,7 +256,7 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
         if isinstance(stored, dict):
             return stored
         result = federal("search/spending_by_award/", payload)
-        fields = (*trump_contracts.FIELDS, "generated_internal_id")
+        fields = (*payload["fields"], "generated_internal_id")
         meta = {key: result["page_metadata"][key] for key in ("page", "hasNext", "last_record_unique_id", "last_record_sort_value")
                 if key in result["page_metadata"]}
         cleaned = {"spending_level": result["spending_level"], "page_metadata": meta,
@@ -266,8 +271,8 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     company_status = work / "recipients.json"
     discovery = _cache_data(company_status, {})
     # Negative lookups from the old matcher must not hide a newly reviewed subsidiary.
-    if discovery.get("date") != today or discovery.get("version") != 2 or not isinstance(discovery.get("matches"), dict):
-        discovery = {"date": today, "version": 2, "matches": {}}
+    if discovery.get("date") != today or discovery.get("version") != 3 or not isinstance(discovery.get("matches"), dict):
+        discovery = {"date": today, "version": 3, "matches": {}}
     for ticker, (number, name) in ids.items():
         issuer = prior.get(ticker)
         records[ticker] = dict(issuer) if issuer and issuer["cik"] == number else {
@@ -312,8 +317,14 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
             return value
         return trump_purchases.xml_document(cached_xml, number, accession, filed, form)
 
+    def priority(item):
+        group = GROUPS.get(item[1]["cik"])
+        if group and group.ledger:
+            return 2
+        return 0 if group else 1
+
     try:
-        for i, (ticker, issuer) in enumerate(records.items(), 1):
+        for i, (ticker, issuer) in enumerate(sorted(records.items(), key=priority), 1):
             checkpoint.check_budget()
             number = issuer["cik"]
             doc = None
@@ -334,8 +345,21 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
                 notes["submissions_unavailable"] += 1
             if doc and contracts_due:
                 try:
-                    contracts = _contracts_for(doc, federal, today, load_page=federal_page)
+                    if group and group.ledger:
+                        trump_contracts.roots(doc, federal)
+                        others = {e["id"] for r in records.values() if r["cik"] != number
+                                  for e in (r["contracts"] or {}).get("events", ())}
+                        contracts = trump_ledger.collect(directory, work, number, today, federal, federal_page, others)
+                    else:
+                        contracts = _contracts_for(doc, federal, today, load_page=federal_page)
+                        if (contracts is None and not group
+                                and trump_contracts._legal_name(doc["name"]) == trump_contracts._legal_name(issuer["name"])):
+                            contracts = trump_exhibits.discover(doc, sec, work, today, federal, federal_page)
+                            if contracts is not None:
+                                notes["exhibit_matches"] += 1
                     if contracts is not None:
+                        if existing and existing.get("exhibit") and not set(existing["roots"]) <= set(contracts["roots"]):
+                            raise ValueError("Exhibit scope narrowed, keeping prior evidence")
                         _checked_candidate(body, ticker, issuer, "contracts", contracts, today)
                     else:
                         discovery["matches"][number] = False
@@ -366,17 +390,22 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
         notes["collection_paused"] += 1
     if "contracts" in sources:
         _exclude_conflicts(records, notes)
+        trump_ledger.check_collisions(directory, records)
     current_panel = read_panel(directory, str(db_path), cached)
     if (original_db != database_stamp(db_path) or not current_panel
             or any(current_panel[k] != panel[k] for k in ("input_sha256", "periods"))):
         raise ValueError("13F inputs changed during collection; previous evidence retained")
     if not any(record[key] for record in records.values() for key in sources):
+        if notes.get("collection_paused") or notes.get("provider_paused"):
+            return dict(notes)
         raise ValueError("No verified records for the requested sources")
     snapshot = seal(body)
     validate(snapshot, body["input_sha256"], body["periods"], today)
     if len(json.dumps(snapshot, allow_nan=False).encode()) > 32_000_000:
         raise ValueError("Evidence cache exceeds publication budget")
     atomic_json(Path(directory) / FILE, snapshot)
+    if "contracts" in sources:
+        trump_ledger.prune(directory, prior, records)
     return {"ranked": len(rows), "identified": len(records), **{key: sum(bool(r[key]) for r in records.values()) for key in sources},
             **notes}
 
@@ -384,12 +413,17 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
 def _exclude_conflicts(records, notes):
     # A UEI can appear as a root in one group and as a historical child
     # elsewhere. Different award IDs do not resolve that ambiguity.
+    def identities(source):
+        yield from source["roots"]
+        if "exhibit" in source:
+            yield source["exhibit"]["parent"]
+
     by_uei = defaultdict(set)
     company_by_award = {}
     disputed_awards = set()
     for issuer in records.values():
         if source := issuer["contracts"]:
-            for uei in source["roots"]:
+            for uei in identities(source):
                 by_uei[uei].add(issuer["cik"])
             for event in source["events"]:
                 by_uei[event["uei"]].add(issuer["cik"])
@@ -398,7 +432,7 @@ def _exclude_conflicts(records, notes):
     conflicts = {uei for uei, companies in by_uei.items() if len(companies) > 1}
     if conflicts:
         for issuer in records.values():
-            if issuer["contracts"] and conflicts.intersection(issuer["contracts"]["roots"]):
+            if issuer["contracts"] and conflicts.intersection(identities(issuer["contracts"])):
                 issuer["contracts"] = None
                 notes["recipient_identity_conflicts"] += 1
     if disputed_awards or conflicts:
@@ -464,9 +498,11 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("all", "contracts", "purchases"), default="all")
-    parser.add_argument("--slices", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     args = parser.parse_args()
+    if args.slices > 3 and args.source != "contracts":
+        parser.error("Extended collection is reserved for contracts.")
     if args.expected_sha is not None and not re.fullmatch("[0-9a-f]{40}", args.expected_sha):
         parser.error("Expected a complete commit SHA")
     directory = Path(os.environ["SMARTMONEY_CACHE_DIR"])

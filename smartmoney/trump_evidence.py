@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from bisect import bisect_left
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -113,6 +114,15 @@ def validate(snapshot, input_digest, periods, today):
             if source is None:
                 continue
             fields = {"roots", "excluded_recipients"} if key == "contracts" else {"review"}
+            if key == "contracts" and isinstance(source, dict):
+                if "ledger" in source:
+                    from . import trump_ledger
+                    fields.add("ledger")
+                    trump_ledger.validate(source, issuer["cik"])
+                if "exhibit" in source:
+                    from . import trump_exhibits
+                    fields.add("exhibit")
+                    trump_exhibits.validate(source, issuer["cik"])
             if (not isinstance(source, dict) or set(source) != {"as_of", "through", "events", *fields}
                     or not SINCE <= day(source["through"]) <= day(source["as_of"]) <= today
                     or not isinstance(source["events"], list) or len(source["events"]) > MAX_EVENTS):
@@ -143,7 +153,7 @@ def validate(snapshot, input_digest, periods, today):
 
 
 def read_snapshot(directory, cached, input_digest, periods, today):
-    return _read_view(directory, cached, input_digest, periods, today)[0]
+    return _read_view(directory, cached, input_digest, periods, today, writer=True)[0]
 
 
 def _purchase_amount(row):
@@ -192,10 +202,18 @@ def _summary(source, key, today):
     if key == "purchases":
         return {**result, "officers": len({r["owner_cik"] for r in rows}), "unpriced": len(rows) - priced,
                 "unverified_prices": sum(not r["price_verified"] for r in rows), "pending_review": len(source["review"])}
+    if "ledger" in source:
+        ledger = source["ledger"]
+        with localcontext() as context:
+            context.prec = 100
+            total = sum(Decimal(value) for value in ledger["monthly"].values())
+        result.update(count=sum(ledger["days"].values()), latest=max(ledger["days"]), amount_usd=format(total, "f"))
+    if "exhibit" in source:
+        result["exhibit"] = source["exhibit"]
     return {**result, "recipient_ueis": source["roots"], "excluded_recipients": source["excluded_recipients"]}
 
 
-def _read_view(directory, cached, input_digest, periods, today):
+def _read_view(directory, cached, input_digest, periods, today, *, writer=False):
     # Keep a versioned pair so the web workers never re-sum every issuer on pagination.
     path = Path(directory) / FILE
 
@@ -207,14 +225,31 @@ def _read_view(directory, cached, input_digest, periods, today):
 
     try:
         stamp = snapshot_stamp(path)
-        return cached("trump_evidence_view", lambda: build(stamp),
-                      version=(stamp, input_digest, tuple(periods), today), immutable_snapshot=True)
+        issuers, summaries = cached("trump_evidence_view", lambda: build(stamp),
+                                    version=(stamp, input_digest, tuple(periods), today), immutable_snapshot=True)
+        for ticker, issuer in issuers.items():
+            ledger = (issuer["contracts"] or {}).get("ledger")
+            if ledger:
+                from . import trump_ledger
+                try:
+                    trump_ledger.open_read(directory, ledger).close()
+                except (OSError, sqlite3.Error, ValueError):
+                    if writer:
+                        raise ValueError("Unverified award ledger") from None
+                    # Keep unrelated evidence and Form 4 available. Never mutate the shared cache.
+                    issuers = {**issuers, ticker: {**issuer, "contracts": None}}
+                    summaries = {**summaries, ticker: {**summaries[ticker], "contracts": _summary(None, "contracts", today)}}
+        return issuers, summaries
     except (OSError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
         return {}, {}
 
 
 def _source_events(issuer, kind, nearby):
-    events = (issuer.get(kind) or {}).get("events", ())
+    if kind == "contracts" and nearby and (issuer.get(kind) or {}).get("ledger"):
+        # The list only needs to know whether a date overlaps.
+        events = [{"date": d} for d in issuer[kind]["ledger"]["days"]]
+    else:
+        events = (issuer.get(kind) or {}).get("events", ())
     if not nearby:
         return events
     other = "purchases" if kind == "contracts" else "contracts"
@@ -256,15 +291,23 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
         if not match:
             return {**result, "rows": [], "events": [], "page": 1, "pages": 1}
         issuer = issuers.get(query, {})
-        events = []
-        for key in (SOURCES if timeline == "all" else (timeline,)):
-            for row in _source_events(issuer, key, nearby):
-                events.append((row["date"], key, row.get("id") or row["accession"], row.get("line", 0), row))
-        events.sort(key=lambda event: event[:4], reverse=True)
-        pages = max(1, (len(events) + 23) // 24)
-        page = min(page, pages)
+        if (issuer.get("contracts") or {}).get("ledger"):
+            from . import trump_ledger
+            try:
+                pages, page, events = trump_ledger.timeline(directory, issuer, timeline, nearby, page, NEARBY_DAYS)
+            except (OSError, ValueError, sqlite3.Error, TypeError, KeyError, ArithmeticError):
+                return None
+        else:
+            events = []
+            for key in (SOURCES if timeline == "all" else (timeline,)):
+                for row in _source_events(issuer, key, nearby):
+                    events.append((row["date"], key, row.get("id") or row["accession"], row.get("line", 0), row))
+            events.sort(key=lambda event: event[:4], reverse=True)
+            pages = max(1, (len(events) + 23) // 24)
+            page = min(page, pages)
+            events = events[(page - 1) * 24:page * 24]
         shown = []
-        for _, key, identifier, _, row in events[(page - 1) * 24:page * 24]:
+        for _, key, identifier, _, row in events:
             event = {**row, "kind": key}
             if key == "purchases":
                 with localcontext() as context:

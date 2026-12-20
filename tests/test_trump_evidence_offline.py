@@ -367,7 +367,8 @@ def test_zen_refresh_uses_verified_public_results_and_keeps_journals_separate(tm
     script = script.replace(".venv/bin/python", sys.executable).replace("13flow.db", "market.db")
     stubs = """
 systemd-run() {
-  [[ "$*" == *" -m smartmoney.trump_evidence_refresh --expected-sha $EXPECTED --slices 3$EXTRA" ]] || return 23
+  [[ "$*" == *" -m smartmoney.trump_evidence_refresh --expected-sha $EXPECTED --slices $EXTRA" ]] || return 23
+  [[ "$*" == *"RuntimeMaxSec=$RUNTIME "* ]] || return 26
   return "$JOB_STATUS"
 }
 runuser() {
@@ -396,7 +397,8 @@ esac
         extra = [mode] if mode else []
         return subprocess.run(["bash", "-c", stubs + script, "refresh", revision, *extra], text=True, capture_output=True,
                               env={"FIXTURE": str(tmp_path), "JOB_STATUS": str(status), "EXPECTED": sha,
-                                   "EXTRA": " --source contracts" if mode == "--contracts-only" else " --source all",
+                                   "EXTRA": "12 --source contracts" if mode == "--contracts-only" else "3 --source all",
+                                   "RUNTIME": "210min" if mode == "--contracts-only" else "55min",
                                    "PATH": str(tmp_path) + os.pathsep + "/usr/bin:/bin"})
 
     db = seed(tmp_path)
