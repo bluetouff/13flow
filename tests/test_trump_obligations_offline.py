@@ -3,6 +3,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+from pathlib import Path
+import subprocess
 
 import pytest
 import requests
@@ -104,8 +106,10 @@ def test_batches_use_full_award_id_and_recipient_and_split_instead_of_skipping_p
     result = dict(worker._batch(grouped, [a, b], TODAY))
     assert result[a["id"]] and result[b["id"]] is None
     response["results"][0]["Recipient UEI"] = "XXXXXXXXXXXX"
-    with pytest.raises(ValueError):
-        list(worker._batch(grouped, [a, b], TODAY))
+    response["results"][1]["Transaction Amount"] = "10.01"
+    response["results"].append(row(a))  # Valid rows still sum correctly, but can't hide an invalid row.
+    result = dict(worker._batch(grouped, [a, b], TODAY))
+    assert result[a["id"]] is None and result[b["id"]]
     def split(path, payload):
         if path.startswith("search/"):
             return reply(*([row(a)] * 100), more=True)
@@ -224,3 +228,117 @@ def test_unreconciled_award_does_not_block_independent_histories(tmp_path, monke
     row = api.get(TARGET + "&sort=cross&q=X00").json["rows"][0]["cross"]
     assert row["history"]["verified"] == 1 and row["quarter_usd"] is None
     assert row["previous_usd"] == "90"
+
+
+@pytest.mark.parametrize("failure", ["bad row", "invalid number"])
+def test_award_local_failures_are_isolated(failure):
+    a = award()
+    if failure == "invalid number":
+        a["number"] = "A_1"
+
+    def fetch(*args):
+        if failure == "bad row":
+            return reply(tx(), tx(mod="P1", amount=None))
+        pytest.fail("Invalid number reached the provider")
+
+    assert list(worker._batch(fetch, [a], TODAY)) == [(a["id"], None)]
+
+
+def test_unattributable_response_stops_instead_of_skipping_a_batch():
+    a, b = award(), award("A2")
+    with pytest.raises(KeyError):
+        list(worker._batch(lambda *args: reply({"invalid": "unattributable"}), [a, b], TODAY))
+    with pytest.raises(ValueError, match="transaction page"):
+        list(worker._batch(lambda *args: reply(more=True), [a], TODAY))
+
+    def http_error(*args):
+        response = requests.Response()
+        response.status_code = 404
+        raise requests.HTTPError(response=response)
+
+    with pytest.raises(requests.HTTPError):
+        list(worker._batch(http_error, [a], TODAY))
+
+
+def test_empty_batch_checks_exact_awards_without_accepting_missing_history():
+    a, b = award(), award("A2")
+    calls = []
+
+    def fetch(path, payload):
+        calls.append(path)
+        if path == "search/spending_by_transaction/" or payload["award_id"] == a["id"]:
+            return reply()
+        return reply(tx("A2"))
+
+    result = dict(worker._batch(fetch, [a, b], TODAY))
+    assert result[a["id"]] is None and result[b["id"]]
+    assert calls == ["search/spending_by_transaction/", "transactions/", "transactions/"]
+
+
+@pytest.mark.parametrize("extra,expected", [
+    (["--history-only", "--min-reused-histories", "394"], 42),
+    (["--history-only", "--min-reused-histories", "-1"], 2),
+    (["--contracts-only", "--min-reused-histories", "394"], 2),
+])
+def test_zen_resume_guard_is_forwarded_to_history_worker(tmp_path, extra, expected):
+    script = (Path(__file__).resolve().parents[1] / "deploy/refresh-trump-evidence.sh").read_text()
+    stub = """
+systemd-run() {
+  [[ "$*" == *" --source history --min-reused-histories 394" ]] || return 23
+  return 42
+}
+"""
+    run = subprocess.run(["bash", "-c", stub + script.replace("/opt/13flow", str(tmp_path)),
+                          "refresh", "b" * 40, *extra], capture_output=True)
+    assert run.returncode == expected, run.stderr
+
+
+def test_resume_requires_and_reuses_all_394_with_no_retry_of_isolated_award_in_a_slice(tmp_path, monkeypatch):
+    db, doc = fixture(tmp_path)
+    row = doc["issuers"]["X00"]
+    first = row["contracts"]["events"][0]
+    blocked = row["contracts"]["events"][1]
+    saved = {}
+    for i in range(394):
+        e = dict(first, id=award(f"PRE{i}")["id"], number=f"PRE{i}")
+        row["contracts"]["events"].append(e)
+        saved[e["id"]] = [[e["date"], "0", e["amount_usd"]]]
+    (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(doc)))
+    state = {"input_sha256": doc["input_sha256"], "periods": doc["periods"], "as_of": row["contracts"]["through"],
+             "issuers": {"X00": {"awards": saved, "source": history.source_key(row)}}}
+    path = tmp_path / history.FILE
+    path.write_text(json.dumps(evidence.seal(state)))
+    excluded = set()
+    calls = []
+
+    def fetch(*args, payload, **kw):
+        key = payload["award_id"]
+        assert key not in saved
+        assert key not in calls or key == interrupted
+        calls.append(key)
+        if key == blocked["id"]:
+            return json.dumps(reply(tx("A1", amount=99, when=blocked["date"]))).encode()
+        if len(calls) == 3:
+            raise ConfluencePending("end")
+        return response(payload)
+
+    interrupted = first["id"]
+    monkeypatch.setattr(job, "_raw", fetch)
+    def collect(minimum):
+        return job.collect(tmp_path, db, "User test@offline.test", 1, ("history",),
+                           history_options={"min_reused": minimum, "excluded": excluded})
+
+    with pytest.raises(SystemExit, match="394 historiques réutilisables sur 395"):
+        collect(395)
+    assert not calls
+    report = collect(394)
+    assert (report["reused"], report["new"], report["remaining"]) == (394, 1, 2)
+    assert report["unreconciled"] == report["collection_paused"] == 1
+    assert "history_error" not in report
+    report = collect(394)
+    assert (report["reused"], report["new"], report["remaining"]) == (395, 1, 1)
+    assert report["unreconciled"] == report["history_error"] == 1
+    assert len(calls) == 4 and calls.count(blocked["id"]) == 1
+    histories = json.loads(path.read_bytes())["data"]["issuers"]["X00"]["awards"]
+    assert len(histories) == 396 and all(histories[k] == v for k, v in saved.items())
+    assert blocked["id"] not in histories

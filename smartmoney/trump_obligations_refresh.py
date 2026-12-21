@@ -20,6 +20,8 @@ from .trump_anomaly import WEEKS
 
 BATCH = 40
 FIELDS = ["Award ID", "Mod", "Action Date", "Transaction Amount", "Recipient UEI"]
+AWARD_NUMBER = re.compile(r"[A-Z0-9-]{1,60}")
+INVALID_ROW = (ValueError, KeyError, TypeError, ArithmeticError, AttributeError)
 
 
 class Unreconciled(ValueError):
@@ -52,24 +54,41 @@ def _page(doc, limit):
 
 
 def single(federal, award, through):
+    try:
+        _, _, number, agency, parent, parent_agency = award["id"].split("_")
+    except ValueError as exc:
+        raise Unreconciled("Invalid award identity") from exc
+    if award["number"] != number:
+        raise Unreconciled("Invalid award identity")
     limit = history.MAX_ACTIONS
-    rows, more = _page(federal("transactions/", {"award_id": award["id"], "page": 1, "limit": limit}), limit)
+    result = federal("transactions/", {"award_id": award["id"], "page": 1, "limit": limit})
+    rows, more = _page(result, limit)
     if more:
-        raise ValueError("Incomplete federal transaction page")
-    _, _, number, agency, parent, parent_agency = award["id"].split("_")
+        raise Unreconciled("Incomplete federal transaction page")
     actions = []
-    for row in rows:
-        day, mod, usd = _action(row["action_date"], row["modification_number"], row["federal_action_obligation"])
-        prefix = f"CONT_TX_{agency}_{parent_agency}_{number}_{mod}_{parent}_"
-        if (award["number"] != number or not row["id"].startswith(prefix)
-                or not re.fullmatch(r"[0-9]+", row["id"][len(prefix):])):
-            raise ValueError("Award transaction mismatch")
-        actions.append([day, mod, usd])
+    try:
+        for row in rows:
+            day, mod, usd = _action(row["action_date"], row["modification_number"], row["federal_action_obligation"])
+            prefix = f"CONT_TX_{agency}_{parent_agency}_{number}_{mod}_{parent}_"
+            if not row["id"].startswith(prefix) or not re.fullmatch(r"[0-9]+", row["id"][len(prefix):]):
+                raise ValueError("Award transaction mismatch")
+            actions.append([day, mod, usd])
+    except INVALID_ROW as exc:
+        raise Unreconciled("Invalid award transaction") from exc
     return _verified(award, through, actions)
 
 
 def _batch(federal, awards, through):
     # Keep each query to one complete page. Never stitch together ambiguous date ties.
+    valid = []
+    for award in awards:
+        if AWARD_NUMBER.fullmatch(award["number"]):
+            valid.append(award)
+        else:
+            yield award["id"], None
+    if not valid:
+        return
+    awards = valid
     if len(awards) == 1:
         try:
             yield awards[0]["id"], single(federal, awards[0], through)
@@ -88,18 +107,30 @@ def _batch(federal, awards, through):
         yield from _batch(federal, awards[middle:], through)
         return
     grouped = defaultdict(list)
+    invalid = set()
     for row in rows:
         key = row["generated_internal_id"]
+        if not isinstance(key, str) or not key:
+            raise ValueError("Unattributable award transaction")
         if key not in wanted:  # A PIID alone need not uniquely identify the award.
             continue
-        if row["Award ID"] != wanted[key]["number"] or row["Recipient UEI"] != wanted[key]["uei"]:
-            raise ValueError("Award recipient mismatch")
-        grouped[key].append(_action(row["Action Date"], row["Mod"], row["Transaction Amount"]))
-    if not grouped:
-        raise ValueError("No matching award in transaction search")
+        try:
+            if row["Award ID"] != wanted[key]["number"] or row["Recipient UEI"] != wanted[key]["uei"]:
+                raise ValueError("Award recipient mismatch")
+            grouped[key].append(_action(row["Action Date"], row["Mod"], row["Transaction Amount"]))
+        except INVALID_ROW:
+            # A matching amount on the other rows cannot validate a partial or misattributed history.
+            invalid.add(key)
+    if not grouped and not invalid:
+        # A complete search with no matching IDs does not establish that the
+        # individual histories are missing. Check by exact ID, still using the
+        # same rate limiter and deadline. Malformed pages never reach here.
+        for award in awards:
+            yield from _batch(federal, [award], through)
+        return
     for key, award in wanted.items():
         try:
-            yield key, _verified(award, through, grouped[key])
+            yield key, None if key in invalid else _verified(award, through, grouped[key])
         except Unreconciled:
             yield key, None
 
@@ -133,7 +164,7 @@ def _targets(issuers, panel):
     return sorted(tasks.items(), key=lambda item: (len(item[1]) > BATCH, item[0][0], len(item[1]), item[0][1]))
 
 
-def refresh(directory, db_path, checkpoint, federal, clock, provider_pause):
+def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, excluded=None, min_reused=0):
     started = time.monotonic()
     work = checkpoint.directory
     day = clock.date().isoformat()
@@ -154,19 +185,37 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause):
     histories = history.load(path, snapshot_stamp(path), issuers, panel, day) if path.exists() else {}
     tasks = _targets(issuers, panel)
     total = sum(len(events) for _, events in tasks)
-    pending = [(ticker, [e for e in events if e["id"] not in histories.get(ticker, {})])
-               for (_, ticker), events in tasks]
-    remaining = sum(len(events) for _, events in pending)
-    report = {"target": total, "reused": total - remaining, "new": 0,
+    # Keep rejections only for this run and only while the inputs are unchanged.
+    if excluded is None:
+        excluded = set()
+    scope = stamp, panel["input_sha256"], tuple(panel["periods"])
+    pending = []
+    reused = rejected = 0
+    for (_, ticker), events in tasks:
+        todo = []
+        for event in events:
+            key = event["id"]
+            if key in histories.get(ticker, {}):
+                reused += 1
+            elif (scope, ticker, key) in excluded:
+                rejected += 1
+            else:
+                todo.append(event)
+        pending.append((ticker, todo))
+    if reused < min_reused:
+        raise SystemExit(f"Reprise refusée : {reused} historiques réutilisables sur {min_reused} exigés. Aucun appel fournisseur.")
+    if min_reused:
+        print(f"Reprise · {reused} historiques vérifiés réutilisés, sans nouvel appel pour ces contrats.", flush=True)
+    remaining = total - reused
+    report = {"target": total, "reused": reused, "new": 0,
               "ledgers": sum("ledger" in (r["contracts"] or {}) for r in issuers.values())}
     if not remaining:
         return report
     legacy = any(r.get("contract_review") == "collection" for r in issuers.values())
     state = pause.load(work, legacy_snapshot=source_path if legacy else None)
-    if clock.timestamp() < state["until"]:
+    if clock.timestamp() < state["until"] and any(events for _, events in pending):
         print(pause.notice(state["until"]), flush=True)
         return {**report, "provider_paused": 1}
-    rejected = 0
     size_estimate = len(json.dumps(histories))
     try:
         for ticker, events in pending:
@@ -175,22 +224,22 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause):
             issuer = issuers[ticker]
             through = issuer["contracts"]["through"]
             print(f"{ticker} · {len(events)} historiques à vérifier", flush=True)
+            before = rejected
             size = BATCH if len(events) > BATCH else 1
             for i in range(0, len(events), size):
                 batch = events[i:i + size]
-                if not all(re.fullmatch(r"[A-Z0-9-]{1,60}", e["number"]) for e in batch):
-                    raise ValueError("Invalid award number")
                 for key, actions in _batch(federal, batch, through):
                     if actions is None:
+                        excluded.add((scope, ticker, key))
                         rejected += 1
-                        if rejected >= BATCH and report["new"] == 0:
-                            raise ValueError("No verified transactions")
                         continue
                     size_estimate += len(json.dumps({key: actions}))
                     if size_estimate > 31_950_000:
                         raise ValueError("Oversized history snapshot")
                     histories.setdefault(ticker, {})[key] = actions
                     report["new"] += 1
+            if rejected > before:
+                print(f"{ticker} · {rejected - before} historiques isolés (non vérifiés)", flush=True)
     except provider_pause as error:
         now = math.ceil(clock.timestamp() + time.monotonic() - started)
         until = pause.defer(work, state, issuer["cik"], error.status, error.retry_after, now)
@@ -203,7 +252,6 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause):
         report["history_error"] = 1
     if rejected:
         report["unreconciled"] = rejected
-        report["history_error"] = 1
     if report["new"]:
         body = {"input_sha256": panel["input_sha256"], "periods": panel["periods"], "as_of": day,
                 "issuers": {t: {"source": history.source_key(issuers[t]), "awards": awards}

@@ -584,17 +584,18 @@ def _exclude_conflicts(records, notes):
         notes["disputed_awards"] = len(disputed_awards)
 
 
-def collect(directory, db_path, ua, rate, sources, expected_sha=None):
+def collect(directory, db_path, ua, rate, sources, expected_sha=None, *, history_options=None):
     checkpoint = ConfluenceCheckpoint(db_path.parent / "trump-evidence", budget_seconds=900)
     with checkpoint.locked(skip_busy=True) as acquired, requests.Session() as edgar, requests.Session() as spending:
         if not acquired:
             raise SystemExit("Collecte SEC en cours. Relancer le rafraîchissement après sa fin.")
         if expected_sha and os.environ.get("SMARTMONEY_GIT_SHA") != expected_sha:
             raise SystemExit("Version du collecteur différente de la version demandée.")
-        return _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources)
+        return _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources,
+                               history_options=history_options)
 
 
-def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources):
+def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, sources, *, history_options=None):
     edgar.headers["User-Agent"] = ua
     spending.headers["User-Agent"] = "13FLOW (https://13flow.eu)"
     sec_rate, federal_rate = RateLimiter(min(rate, 1.0)), RateLimiter(1.0)
@@ -663,7 +664,7 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
     clock = datetime.now(timezone.utc)
     if sources == ("history",):
         from .trump_obligations_refresh import refresh as reconstruct
-        return reconstruct(directory, db_path, checkpoint, federal, clock, ProviderPause)
+        return reconstruct(directory, db_path, checkpoint, federal, clock, ProviderPause, **(history_options or {}))
     if sources in (("context",), ("context-sec",)):
         from .trump_context_refresh import refresh as refresh_context
         return refresh_context(directory, db_path, checkpoint, sec, clock.date().isoformat(),
@@ -679,6 +680,8 @@ def main():
                                              "purchases", "context", "context-sec", "history"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
+    parser.add_argument("--min-reused-histories", type=int, default=0,
+                        help="refuse une reprise sans ce nombre d’historiques déjà vérifiés")
     args = parser.parse_args()
     if args.slices > 3 and args.source not in ("contracts", "history"):
         parser.error("Extended collection is reserved for contracts.")
@@ -686,6 +689,8 @@ def main():
         parser.error("Deferred and recipient checks require a single manual work slice.")
     if args.expected_sha is not None and not re.fullmatch("[0-9a-f]{40}", args.expected_sha):
         parser.error("Expected a complete commit SHA")
+    if args.min_reused_histories < 0 or (args.min_reused_histories and args.source != "history"):
+        parser.error("Minimum reused histories requires history mode and a nonnegative count.")
     directory = Path(os.environ["SMARTMONEY_CACHE_DIR"])
     db_path = Path(os.environ["SMARTMONEY_DB"]).resolve()
     ua = os.environ["SEC_UA"]
@@ -695,9 +700,11 @@ def main():
             or re.search(r"[@.]example\.(com|org|net)\b", ua, re.I) or not math.isfinite(rate) or rate <= 0):
         raise SystemExit("A configured SEC contact and positive request rate are required")
     sources = ("contracts", "purchases") if args.source == "all" else (args.source,)
+    options = ({"history_options": {"excluded": set(), "min_reused": args.min_reused_histories}}
+               if args.source == "history" else {})
     for attempt in range(args.slices):
         try:
-            report = collect(directory, db_path, ua, rate, sources, args.expected_sha)
+            report = collect(directory, db_path, ua, rate, sources, args.expected_sha, **options)
         except ProviderPause as pause:
             raise SystemExit(str(pause)) from None
         except ConfluencePending:

@@ -1,8 +1,13 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
+history_args=()
+if [[ $# == 4 && $2 == --history-only && $3 == --min-reused-histories && $4 =~ ^[0-9]{1,8}$ ]]; then
+  history_args=("$3" "$4")
+  set -- "$1" "$2"
+fi
 [[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --review-recipients || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec || $2 == --history-only ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --review-recipients | --contracts-only | --score-only | --score-sec | --history-only]" >&2
+  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --review-recipients | --contracts-only | --score-only | --score-sec | --history-only [--min-reused-histories N]]" >&2
   exit 2
 }
 cd /opt/13flow
@@ -52,7 +57,7 @@ systemd-run --wait --collect --unit=13flow-trump-evidence \
   -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes \
   -p Nice=10 -p "RuntimeMaxSec=$runtime" -p ReadWritePaths=/var/lib/13flow \
   -p 'ReadOnlyPaths=/var/lib/13flow/13flow.db /var/lib/13flow/watch-v1.db' \
-  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices "$slices" --source "$source"
+  /opt/13flow/.venv/bin/python -uB -m smartmoney.trump_evidence_refresh --expected-sha "$1" --slices "$slices" --source "$source" ${history_args[@]+"${history_args[@]}"}
 
 # Test the public route with the web reader's permissions, outside the ingestion lock.
 runuser -u flowapp -- .venv/bin/python -B - "$@" <<'PY'
