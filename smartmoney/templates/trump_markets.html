@@ -1,0 +1,84 @@
+{% from 'trump_position.html' import signed, dates with context %}
+{% set labels = {'sp500':'E-mini S&P 500', 'nasdaq':'Nasdaq-100 Mini', 'ust2':'Treasury 2 ans' if fr else '2-year Treasury', 'ust10':'Treasury 10 ans' if fr else '10-year Treasury'} %}
+<section class="sheet futures" data-panel="{{ 'ready' if futures and futures.available else 'unavailable' }}" aria-labelledby="market-title">
+  <header>
+    <div class="eyebrow">{{ 'Contrats à terme · États-Unis' if fr else 'US financial futures' }}</div>
+    <h2 id="market-title">{{ 'Les fonds vont-ils dans le même sens ?' if fr else 'Are funds moving in the same direction?' }}</h2>
+    <p>{{ 'Chaque barre montre le solde des contrats acheteurs et vendeurs, en proportion des contrats encore ouverts. Les flèches indiquent son évolution en nombre de contrats depuis le relevé précédent.' if fr else 'Bars show long minus short positions as a share of all open contracts. Arrows show how the net number of contracts changed since the previous report.' }}</p>
+    <div class="actions">
+      <a class="pill" href="#market-detection-title">{{ 'Comparer 13F, Form 4 et CFTC' if fr else 'Compare 13F, Form 4 and CFTC' }} ↓</a>
+      <a class="pill" href="{{ path }}?level=divergences&amp;nearby=1#evidence-results">{{ 'Achats à ±7 j d’un contrat' if fr else 'Purchases within ±7 days of an award' }} {{ icon('arrow') }}</a>
+    </div>
+  </header>
+  {% if not futures or not futures.available %}
+    <p role="status">{{ 'Aucun relevé récent vérifié. Le classement des achats reste accessible.' if fr else 'No recent verified reports. The purchase ranking remains available.' }}</p>
+  {% else %}
+    {% if futures.stale %}<p role="status">{{ 'Derniers relevés conservés. Actualisation à confirmer.' if fr else 'Saved readings. Update pending verification.' }}</p>{% endif %}
+    <div class="market-grid">
+    {% for key, m in futures.markets.items() %}
+      <article>
+        <div class="market-label"><h3>{{ labels[key] }}</h3>
+        {% if m and m.opposed %}<strong>{{ 'Évolutions opposées' if fr else 'Opposite moves' }}</strong>{% endif %}</div>
+        {% if m %}
+        <small>{{ dates(m) }}</small>
+        <div class="market-scale"><span>← {{ 'Net vendeur' if fr else 'Net short' }}</span><span>{{ 'Net acheteur' if fr else 'Net long' }} →</span></div>
+        {% for g in m.groups %}
+        <div class="market-row">
+          <div class="market-label"><b>{{ (['Gestionnaires d’actifs', 'Fonds à levier'] if fr else ['Asset managers', 'Leveraged funds'])[loop.index0] }}</b>
+            <b>{{ number(g.share) }} %</b></div>
+          <div class="market-track" aria-hidden="true"><i class="{{ 'positive' if g.net >= 0 else 'negative' }}" style="width:{{ (g.share|abs / 2)|round(4) }}%"></i></div>
+          <div class="market-label"><span>{{ signed(g.net) }} {{ 'contrats nets' if fr else 'net contracts' }}</span>
+            {% if g.change is not none %}<strong><span class="sr">{{ 'Variation' if fr else 'Change' }}</span>{{ '↑' if g.change > 0 else '↓' if g.change < 0 else '=' }} {{ signed(g.change) }}</strong>{% endif %}</div>
+          {% if g.tail %}
+          <small class="market-tail">{{ ('Part nette parmi les 10 % les plus élevées' if g.tail > 0 else 'Part nette parmi les 10 % les plus basses') if fr else ('Top 10% of net shares' if g.tail > 0 else 'Bottom 10% of net shares') }} · {{ '3 ans' if fr else '3 years' }}</small>
+          {% endif %}
+        </div>
+        {% endfor %}
+        <details>
+          <summary>{{ ('Variation depuis le' if fr else 'Change since') if m.prior else ('Détail des positions' if fr else 'Position details') }} {% if m.prior %}{{ date_label(m.prior) }}{% endif %}</summary>
+          <p>{{ count(m.oi) }} {{ 'contrats ouverts' if fr else 'open contracts' }}</p>
+          {% for g in m.groups %}
+          <p>{{ (['Gestionnaires','Fonds à levier'] if fr else ['Managers','Leveraged funds'])[loop.index0] }} · {{ count(g.long) }} {{ 'acheteurs' if fr else 'long' }} · {{ count(g.short) }} {{ 'vendeurs' if fr else 'short' }}</p>
+          {% endfor %}
+          {% if m.groups[0].tail is none %}<p>{{ 'Historique incomplet pour la comparaison sur trois ans.' if fr else 'Incomplete three-year history.' }}</p>{% endif %}
+        </details>
+        {% else %}<p>{{ 'Données indisponibles' if fr else 'Data unavailable' }}</p>{% endif %}
+      </article>
+    {% endfor %}
+    </div>
+  {% endif %}
+  {% set detection = futures.detection if futures else none %}
+  <section class="market-detection" aria-labelledby="market-detection-title">
+    <div class="eyebrow">13F · FORM 4 · CFTC</div>
+    <h3 id="market-detection-title" tabindex="-1">{{ 'Un dirigeant achète. Que font les fonds ?' if fr else 'An officer buys. What are funds doing?' }}</h3>
+    <p>{{ 'Parmi les 100 plus grands écarts, on repère les achats pour lesquels deux tendances divergent. Sur le titre, on compte les fonds de la sélection qui renforcent leur position, moins ceux qui la réduisent. Sur le S&P 500, on regarde si le solde des fonds à levier a augmenté ou diminué avant l’achat.' if fr else 'Among the 100 largest gaps, we look for officer purchases alongside two opposing trends. On the stock we count selected funds increasing their holdings minus those reducing them. On the S&P 500 we use the change in leveraged funds’ net position before the purchase.' }}</p>
+    {% if detection %}
+      <b>{{ quarter(detection.period) }} · {{ detection.checked }} / {{ detection.candidates }} {{ 'jours d’achat comparables' if fr else 'comparable purchase days' }}</b>
+      {% if detection.checked %}
+      <p>{{ 'Jours avec tendances opposées' if fr else 'Days with opposing trends' }} · <b>{{ detection.matches }}</b></p>
+      {% else %}
+      <p>{{ 'Données insuffisantes pour rapprocher les trois sources.' if fr else 'Insufficient data to compare all three sources.' }}</p>
+      {% endif %}
+      {% for r in detection.rows %}
+        <div class="market-match">
+          <div><a href="{{ path }}?level=divergences&amp;q={{ r.ticker|urlencode }}&amp;timeline=purchases#timeline">{{ r.ticker }} ↗</a>
+            · <a href="{{ sec_url(r.cik, r.accession) }}{{ r.accession }}-index.htm" rel="noreferrer">Form 4 ↗</a> · {{ date_label(r.date) }}
+            {% if r.days > 1 %}<small>{{ 'Dernier des' if fr else 'Latest of' }} {{ r.days }} {{ 'jours repérés' if fr else 'matching days' }}</small>{% endif %}</div>
+          <div>13F · {{ signed(r.selection) }} {{ 'fonds nets' if fr else 'net filers' }}<small>{{ quarter(detection.period) }}</small></div>
+          <div>S&amp;P 500 · {{ signed(r.market.groups[1].change) }} {{ 'contrats' if fr else 'contracts' }}<small>{{ date_label(r.market.prior) }} → {{ date_label(r.market.date) }}</small></div>
+        </div>
+      {% endfor %}
+    {% else %}<p>{{ 'Comparaison trimestrielle indisponible.' if fr else 'Quarterly comparison unavailable.' }}</p>{% endif %}
+    <details>
+      <summary>{{ 'Quels achats sont retenus ?' if fr else 'Which purchases qualify?' }}</summary>
+      <p>{{ 'On retient les achats chiffrés d’actions ordinaires du trimestre, sans plan de transaction déclaré, avec identité vérifiée et sans déclaration en attente de vérification. La CFTC doit avoir publié les données avant le jour de l’achat, heure de New York. Les dépôts 13F permettent une comparaison rétrospective, sans dater les ordres. Aucun contrat fédéral n’est requis. Les deux groupes de fonds peuvent se recouper.' if fr else 'We use priced common share purchases in the quarter with no trading plan reported, a verified issuer and no unresolved filings. CFTC data must predate the purchase day in New York. The 13F comparison is retrospective and cannot date trades. No federal award is required. The groups of funds may overlap.' }}</p>
+    </details>
+  </section>
+  <footer>
+    <b>{{ 'Comment lire ces écarts ?' if fr else 'Reading these differences' }}</b>
+    <p>{{ 'Deux soldes peuvent évoluer en sens inverse. Un fonds peut aussi vendre des contrats pour se protéger contre une baisse. Sur les emprunts américains, la position porte sur le prix du contrat, qui évolue généralement à l’inverse des taux.' if fr else 'Net positions can move in opposite directions. Funds may sell futures to hedge. Treasury futures track prices, which generally move in the opposite direction to yields.' }}</p>
+    <p>{{ 'Sur trois ans, on compare le solde en pourcentage au dernier relevé de chacune des 156 semaines précédentes. Les catégories regroupent de nombreux fonds. Elles ne permettent pas d’identifier un investisseur et ne changent aucun score.' if fr else 'The three-year comparison uses the net percentage in the last report of each of the preceding 156 weeks. Categories aggregate many funds. They cannot identify an investor and do not affect scoring.' }}</p>
+    <a href="https://publicreporting.cftc.gov/stories/s/TFF-Futures-Only/98ig-3k9y/" rel="noreferrer">CFTC · Traders in Financial Futures · Futures Only ↗</a>
+    · <a href="https://www.cftc.gov/MarketReports/CommitmentsofTraders/ReleaseSchedule/index.htm" rel="noreferrer">{{ 'Calendrier de publication' if fr else 'Release schedule' }} ↗</a>
+  </footer>
+</section>

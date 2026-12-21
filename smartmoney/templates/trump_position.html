@@ -1,0 +1,42 @@
+{% macro signed(n) -%}
+  {{ ('+' if n > 0 else '') ~ count(n) }}
+{%- endmacro %}
+{% macro dates(m) -%}
+  {{ 'Positions du' if fr else 'Positions on' }} {{ date_label(m.date) }} ·
+  {% if m.origin == 'cftc' %}{{ 'publiées ou révisées le' if fr else 'released or revised on' }}
+  {% else %}{{ 'observées le' if fr else 'first seen on' }}{% endif %}
+  {{ date_label(m.known) }}
+{%- endmacro %}
+{% macro movement(n) -%}
+  {% if n is none %}{{ 'Variation indisponible' if fr else 'Change unavailable' }}
+  {% elif not n %}{{ 'Solde stable' if fr else 'Unchanged net position' }}
+  {% elif fr %}Solde en {{ 'hausse' if n > 0 else 'baisse' }} de {{ count(n|abs) }} contrats
+  {% else %}Net position {{ 'up' if n > 0 else 'down' }} by {{ count(n|abs) }} contracts{% endif %}
+{%- endmacro %}
+{% macro prior_market(m, comparison=none) %}
+  <details class="purchase-market">
+    <summary>
+      <b>{{ 'Avant l’achat' if fr else 'Before purchase' }} · S&amp;P 500</b>
+      {% if m %}
+      <span>{{ 'Fonds à levier' if fr else 'Leveraged funds' }} · {{ movement(m.groups[1].change) }}</span>
+      {% if comparison and comparison.divergence %}
+        <strong>{{ 'Sélection 13F et fonds à levier en sens opposés' if fr else '13F selection and leveraged funds moved in opposite directions' }}</strong>
+      {% endif %}
+      {% else %}{{ 'Relevé antérieur indisponible' if fr else 'Prior report unavailable' }}{% endif %}
+    </summary>
+    {% if m %}
+    <p>{{ dates(m) }}{% if m.prior %} · {{ 'comparaison avec le' if fr else 'compared with' }} {{ date_label(m.prior) }}{% endif %}</p>
+    {% for g in m.groups %}
+    <p><b>{{ (['Gestionnaires d’actifs', 'Fonds à levier'] if fr else ['Asset managers', 'Leveraged funds'])[loop.index0] }}</b>
+      · {{ signed(g.net) }} {{ 'contrats nets' if fr else 'net contracts' }}{% if g.change is not none %} ({{ signed(g.change) }}){% endif %}</p>
+    {% endfor %}
+    {% if comparison and comparison.selection is not none %}
+    <p><b>13F · {{ quarter(data.periods[0]) }} · {{ 'bilan rétrospectif' if fr else 'retrospective' }}</b>
+      · {{ 'Sélection' if fr else 'Selection' }} {{ signed(comparison.selection) }} · {{ 'Autres' if fr else 'Others' }} {{ signed(comparison.others) }}.
+      {{ 'Pour ce titre, on soustrait le nombre de fonds qui ont réduit leur position du nombre de ceux qui l’ont renforcée. Les dates de leurs ordres sont inconnues.' if fr else 'For this stock we count funds that increased their position and subtract those that reduced it. Their trade dates are unknown.' }}</p>
+    {% elif comparison %}<p>{{ 'Achat hors du trimestre 13F comparé.' if fr else 'Purchase outside the 13F comparison quarter.' }}</p>{% endif %}
+    {% endif %}
+    <p>{{ 'Le solde sur l’indice mesure les contrats acheteurs moins les vendeurs. Les données de la veille ou plus anciennes servent uniquement de contexte, hors score.' if fr else 'Index positions are long contracts minus short contracts. Only earlier days are used. This context does not affect scores.' }}
+    <a href="https://publicreporting.cftc.gov/stories/s/TFF-Futures-Only/98ig-3k9y/" rel="noreferrer">CFTC ↗</a></p>
+  </details>
+{% endmacro %}

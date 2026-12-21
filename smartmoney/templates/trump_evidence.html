@@ -1,6 +1,4 @@
-{% macro date_label(value) -%}
-  <time datetime="{{ value }}">{{ value[8:10] ~ '/' ~ value[5:7] ~ '/' ~ value[:4] if fr else value[:10] }}</time>
-{%- endmacro %}
+{% from 'trump_position.html' import prior_market with context %}
 {% macro amount(value, compact=false) -%}
   {%- if value is not none -%}{{ evidence_amount(value, fr, compact) }}{%- else -%}{{ 'Montant indisponible' if fr else 'Amount unavailable' }}{%- endif -%}
 {%- endmacro %}
@@ -339,6 +337,9 @@
       {{ pager('Pages de la chronologie' if fr else 'Timeline pages') }}
     </div>
     {% if data.events %}
+    {% if nearby and data.purchase_day %}
+    {{ prior_market(futures.timeline.get(data.purchase_day) if futures else none) }}
+    {% endif %}
     <ol class="evidence-timeline">
       {% for event in data.events %}
       <li data-kind="{{ event.kind }}">
@@ -366,6 +367,9 @@
           <small>10b5-1 · {% if event.filing_plan_10b5_1 is none %}{{ 'information indisponible' if fr else 'unknown' }}{% elif event.filing_plan_10b5_1 %}{{ 'plan déclaré dans le dépôt, exclu du calcul' if fr else 'plan reported on filing, excluded from scoring' }}{% else %}{{ 'case non cochée' if fr else 'box unchecked' }}{% endif %}</small></div>
         {% endif %}
         <b>{{ amount(event.amount_usd) }}{% if event.kind == 'contracts' %}<small>{{ 'Au' if fr else 'As of' }} {{ date_label(row.contracts.through) }}</small>{% endif %}</b>
+        {% if nearby and not data.purchase_day and event.kind == 'purchases' %}
+        {{ prior_market(futures.timeline.get(event.date) if futures else none) }}
+        {% endif %}
       </li>
       {% endfor %}
     </ol>

@@ -65,6 +65,7 @@
       {% endif %}
     </div>
     <div class="nearby-scope">
+      <a href="{{ path }}?level=markets#cockpit">{{ 'Baromètre CFTC · hors score' if fr else 'CFTC positioning · outside scoring' }} ↗</a>
       <details class="nearby-coverage">
         <summary>{{ 'Données croisées pour' if fr else 'Both sources cover' }} <b>{{ data.covered }} / {{ data.in_scope }}</b> {{ 'titres hors fonds' if fr else 'non-fund securities' }}</summary>
         {% if data.in_scope %}<meter min="0" max="{{ data.in_scope }}" value="{{ data.covered }}" aria-label="{{ 'Couverture des deux sources' if fr else 'Coverage of both sources' }}"></meter>{% endif %}
@@ -166,6 +167,8 @@
       {% endif %}
       <a class="nearby-detail" href="{{ detail }}">{{ 'Voir les dates et les sources' if fr else 'See dates and sources' }} {{ icon('arrow') }}</a>
     </div>
+    {% set comparison = futures.cases.get((c.ticker, c.date)) if futures else none %}
+    {{ prior_market(comparison.market if comparison else none, comparison) }}
   </article>
 {% endfor %}
 </div>

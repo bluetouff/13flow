@@ -185,10 +185,12 @@ def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, mo
 
 def test_history_and_dated_changes_fit_mobile_and_desktop(tmp_path, monkeypatch):
     from tests.test_trump_obligations_offline import fixture, response
+    from tests.test_trump_cftc_offline import install as install_positions
     from smartmoney import trump_evidence_refresh as job
 
     playwright = pytest.importorskip("playwright.sync_api")
     db, _ = fixture(tmp_path)
+    install_positions(tmp_path)
     monkeypatch.setattr(job, "_raw", lambda *a, payload, **kw: response(payload))
     job.collect(tmp_path, db, "User test@offline.test", 1, ("history",))
     api = client(tmp_path, monkeypatch)
@@ -221,5 +223,17 @@ def test_history_and_dated_changes_fit_mobile_and_desktop(tmp_path, monkeypatch)
                 page.goto(root + "&nearby=1")
                 windows = page.locator(".nearby-windows").first.inner_text()
                 assert "180" in windows and "203" in windows
+                page.locator(".purchase-market summary").first.click()
+                assert page.locator(".purchase-market[open]").count() == 1
+                page.locator('.watch-levels a[href*="level=markets"]').click()
+                page.wait_for_selector(".market-grid")
+                assert page.locator(".market-track").count() == 8
+                page.locator(".futures header a").first.click()
+                page.wait_for_url("**#market-detection-title")
+                assert page.locator("#market-detection-title").bounding_box()["y"] < 850
+                assert page.locator(".market-grid article").first.evaluate(
+                    "el => parseFloat(getComputedStyle(el).paddingLeft) >= 12")
+                assert page.locator(".watch-levels *, .futures *").evaluate_all(
+                    "els => els.every(e => e.matches('.sr') || !e.clientWidth || e.scrollWidth <= e.clientWidth + 1)")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         browser.close()

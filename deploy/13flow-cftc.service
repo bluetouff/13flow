@@ -1,0 +1,26 @@
+[Unit]
+Description=13FLOW local copy of Watch financial futures
+After=l0gwatch-revisions.service
+
+[Service]
+Type=oneshot
+User=flowingest
+Group=flowapp
+WorkingDirectory=/opt/13flow
+LoadCredential=positions.json:/var/lib/l0gwatch-status/cftc-positioning.json
+ExecStart=/opt/13flow/.venv/bin/python -B -m smartmoney.trump_cftc_import
+TimeoutStartSec=30
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/13flow/trump-cftc
+InaccessiblePaths=-/var/lib/l0gwatch-status
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

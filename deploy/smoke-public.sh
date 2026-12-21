@@ -1044,6 +1044,16 @@ for path in /trump /fr/trump; do
   else
     bad "$path summary and on-demand profiles" "missing comparison, eager details, or incomplete selection"
   fi
+  for query in 'level=markets' 'level=divergences&nearby=1'; do
+    view="$out-${query%%&*}.html"
+    if fetch "$path?$query" "$view" && grep -q 'level=markets#cockpit' "$view" \
+        && ! grep -Eq 'attemptedAt|nextAttemptAt|l0g-watch/cftc|CREDENTIALS_DIRECTORY|provider_unavailable' "$view" \
+        && { [[ "$query" != level=markets ]] || grep -q 'id="market-detection-title"' "$view"; }; then
+      ok "$path $query"
+    else
+      bad "$path $query" "missing view or private output"
+    fi
+  done
 done
 
 trump="$tmpdir/trump.json"

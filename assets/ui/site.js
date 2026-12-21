@@ -181,7 +181,7 @@
     // (and its scroll position) alive when only the query changes.
     let rendered = location.search;
     let pending;
-    const sections = new Set(["#cockpit", "#gaps", "#moves", "#divergences",
+    const sections = new Set(["#cockpit", "#gaps", "#moves", "#divergences", "#market-detection-title",
       "#evidence-intro", "#evidence-results", "#score-title", "#timeline", "#method", "#profiles"]);
     const isSection = hash => sections.has(hash) || /^#cik-\d{10}$/.test(hash)
       || /^#symbol-[A-Z0-9./-]{1,12}$/.test(hash);

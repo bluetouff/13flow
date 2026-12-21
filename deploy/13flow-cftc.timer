@@ -1,0 +1,10 @@
+[Unit]
+Description=Read Watch CFTC snapshots locally
+
+[Timer]
+OnCalendar=*-*-* *:04/15:00
+Persistent=true
+Unit=13flow-cftc.service
+
+[Install]
+WantedBy=timers.target

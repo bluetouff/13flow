@@ -15,6 +15,9 @@
 {% macro count(value) -%}
   {{ "{:,}".format(value)|replace(',', ' ' if fr else ',') }}
 {%- endmacro %}
+{% macro date_label(value) -%}
+  <time datetime="{{ value }}">{{ value[8:10] ~ '/' ~ value[5:7] ~ '/' ~ value[:4] if fr else value[:10] }}</time>
+{%- endmacro %}
 {% macro params(b, v, q, page, group) -%}
   ?base={{ b }}&amp;view={{ v }}&amp;q={{ q|urlencode }}&amp;page={{ page }}{% if group %}&amp;sector={{ group }}{% endif %}
 {%- endmacro %}
@@ -65,7 +68,8 @@
     {% for key, glyph, label, caption in [
       ('holdings', 'funds', 'Portefeuilles' if fr else 'Holdings', '13F · Écarts' if fr else '13F · Gaps'),
       ('issuers', 'signals', 'Sociétés détenues' if fr else 'Held companies', 'Form 4 · 90 j' if fr else 'Form 4 · 90d'),
-      ('people', 'person', 'Dirigeants' if fr else 'People', 'Form 4 · 365 j' if fr else 'Form 4 · 365d')] %}
+      ('people', 'person', 'Dirigeants' if fr else 'People', 'Form 4 · 365 j' if fr else 'Form 4 · 365d'),
+      ('markets', 'bars', 'Marchés' if fr else 'Markets', 'CFTC · TFF')] %}
     <a href="{{ path }}?level={{ key }}#cockpit"{% if level == key %} aria-current="page"{% endif %}>
       {{ icon(glyph) }}<span><small>{{ caption }}</small>{{ label }}</span><b>0{{ loop.index }}</b>
     </a>
@@ -73,7 +77,9 @@
   </nav>
   {% if not profiles_view %}
   <div>
-  {% if level == 'divergences' %}
+  {% if level == 'markets' %}
+    {% include 'trump_markets.html' %}
+  {% elif level == 'divergences' %}
     {% include 'trump_evidence.html' %}
   {% elif level != 'holdings' %}
     {% include 'trump_activity.html' %}

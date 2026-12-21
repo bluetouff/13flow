@@ -788,6 +788,54 @@ purchase amount. Break ties by recency and ticker. The cutoffs are editorial
 heuristics. The windows overlap, award obligations can be revised, and the
 comparison cannot establish advance knowledge or estimate a fraud probability.
 
+### Financial futures in the Trump cockpit
+
+The HTML view `/fr/trump?level=markets#cockpit` (or `/trump?level=markets#cockpit`)
+compares asset managers and leveraged funds on four US markets from the
+[CFTC TFF futures-only dataset](https://publicreporting.cftc.gov/stories/s/TFF-Futures-Only/98ig-3k9y/).
+The bar is (long minus short) / open interest. Spreading cancels on the two
+sides. The arrow shows the change in net contracts between the dated reports.
+The three-year comparison takes one final observation per previous ISO week.
+It requires 156 weeks and strictly more than 90% above or below the current
+net share. A position can hedge a different exposure.
+
+The ±7 day cards and purchase timelines select the last S&P 500 report known
+strictly before the purchase date in New York. The CFTC historical dataset
+provides creation and update timestamps. Use the latter to avoid backdating
+revisions. For new Watch data, record first local observation, retaining
+earlier versions. Exclude same-day releases, gaps and old observations.
+The retrospective comparison covers the top 100, independently of awards.
+For each issuer and purchase date in the 13F quarter, require a verified
+issuer, a priced ordinary share purchase with the 10b5-1 flag explicitly
+unchecked, coverage through quarter close and no outstanding filing reviews.
+Compare the sign of the selection's 13F net filer count with the sign of
+the preceding change in leveraged funds' net S&P 500 contracts. List opposite
+signs alphabetically, with the latest matching purchase per ticker and a link
+to the filing. These groups may overlap. The 13F comparison is retrospective.
+This additional HTML context never enters the API, scores or purchase ranking.
+
+For initial setup after code deployment, create the private cache and seed it
+**once**, before enabling the offline copy. From the installed project root on
+Debian, use the existing ingest account and the web reader's group.
+
+```bash
+sudo install -d -o flowingest -g flowapp -m 0750 /var/lib/13flow/trump-cftc
+sudo -u flowingest -g flowapp .venv/bin/python -B -m smartmoney.trump_cftc_import --bootstrap
+sudo install -o root -g root -m 0644 deploy/13flow-cftc.service deploy/13flow-cftc.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start 13flow-cftc.service
+sudo systemctl enable --now 13flow-cftc.timer
+```
+
+Stop on any error. The initial import makes one bounded request for the
+history and timestamps missing from Watch. It refuses to overwrite a cache.
+The timer only reads a local copy of Watch's positioning file via systemd,
+with no external networking or additional group access for the web process.
+Invalid or regressing snapshots leave the last validated copy intact. After
+36 hours without a fresh Watch snapshot the page flags the saved data.
+Current positions disappear if the report is older than 11 calendar days.
+The application still serves the comparison and its sources without this feed.
+
 ### Combined review score
 
 The cockpit also offers `/api/trump?level=divergences&sort=cross`.

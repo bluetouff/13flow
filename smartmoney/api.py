@@ -7567,7 +7567,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _trump_fragment(data, lang, *, level="holdings", base="others", view="all", query="",
                         person="", fund="", kind="", sector="", measure="absolute", display="table",
-                        sort="rank", direction="desc", nearby=False, from_page=1, detail="", profiles_view=False):
+                        sort="rank", direction="desc", nearby=False, from_page=1,
+                        detail="", profiles_view=False, futures=None):
         from .trump import sector_chart
         from .trump_evidence import NEARBY_DAYS, format_amount
         from .trump_recipients import GROUPS as RECIPIENT_GROUPS
@@ -7597,7 +7598,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             covered_funds={c for owner in OWNERS.values() for c in owner.funds},
             sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang), evidence_amount=format_amount,
             sort=sort, direction=direction, nearby=nearby, nearby_days=NEARBY_DAYS, from_page=from_page,
-            recipient_group=recipient_group, detail=detail, profiles_view=profiles_view,
+            recipient_group=recipient_group, detail=detail, profiles_view=profiles_view, futures=futures,
         )
 
     def _trump_default(panel, lookup, lang):
@@ -7651,6 +7652,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                    "people": {"fund", "person", "kind"}, "divergences": {"timeline"}}
         if request.path != "/api/trump":
             allowed["holdings"].update(("measure", "display", "detail", "section"))
+            if level == "markets" and set(request.args) == {"level"}:
+                allowed["markets"] = set()
             allowed["divergences"].update(("sort", "direction", "nearby"))
             if query:
                 allowed["divergences"].add("from_page")
@@ -7680,9 +7683,18 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or not all(re.fullmatch(r"[1-9][0-9]{0,5}", value) for value in (page, from_page))):
             abort(400)
         data = None
+        futures = None
         lang = "fr" if request.path == "/fr/trump" else "en"
         if not demo_mode and not _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
-            if level == "people":
+            if level == "markets":
+                from .trump_cftc import view as futures_context
+                panel = read_panel(_cache_dir, db_path, _cached_public_payload)
+                prepared = None
+                if panel:
+                    lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
+                    _, prepared = _trump_ranking(panel, "others", lookup)
+                futures = futures_context(_cache_dir, _cached_public_payload, prepared=prepared, panel=panel)
+            elif level == "people":
                 data = people_activity(_cache_dir, _cached_public_payload, person, fund, kind, query, int(page))
             else:
                 panel = read_panel(_cache_dir, db_path, _cached_public_payload)
@@ -7716,6 +7728,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                    timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1",
                                                    scoring=scoring, contextual=request.path != "/api/trump",
                                                    purchase_day=purchase_day)
+                        if data and nearby == "1" and (review_days or query):
+                            from .trump_cftc import view as futures_context
+                            futures = futures_context(_cache_dir, _cached_public_payload, data, prepared)
                     else:
                         data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared,
                                        filings_for=None if request.path == "/api/trump" or display == "json" else detail)
@@ -7726,7 +7741,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         body = _trump_fragment(data, lang, level=level, base=base, view=view, query=query,
                                person=person, fund=fund, kind=kind, sector=sector, measure=measure, display=display,
                                sort=sort, direction=direction, nearby=nearby == "1", from_page=int(from_page),
-                               detail=detail, profiles_view=profiles_view)
+                               detail=detail, profiles_view=profiles_view, futures=futures)
         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
 
     @app.get("/funds")
