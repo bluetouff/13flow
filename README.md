@@ -831,6 +831,9 @@ Stop on any error. The initial import makes one bounded request for the
 history and timestamps missing from Watch. It refuses to overwrite a cache.
 The timer only reads a local copy of Watch's positioning file via systemd,
 with no external networking or additional group access for the web process.
+Deploy the 13FLOW reader before enabling longer Watch histories. It accepts
+up to 128 reports per market in Watch's 400-day window, including older v1
+files. This limit applies to the incoming file, not to the local archive.
 Invalid or regressing snapshots leave the last validated copy intact. After
 36 hours without a fresh Watch snapshot the page flags the saved data.
 Current positions disappear if the report is older than 11 calendar days.

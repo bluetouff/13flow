@@ -122,7 +122,38 @@ def test_local_copy_deduplicates_and_preserves_known_dates_on_revision(tmp_path,
         job.refresh(tmp_path, link, NOW)
 
 
-@pytest.mark.parametrize("reason", ["missing", "duplicate", "oversize", "reordered", "old", "future",
+def test_watch_twice_weekly_window_and_per_market_limit(tmp_path):
+    source = tmp_path / "input.json"
+    target = tmp_path / c.FILE
+    target.parent.mkdir()
+    days = [NOW.date() - timedelta(days=n) for n in range(400, 1, -1)]
+    reports = [d for d in days if d.weekday() in (0, 2)]
+    assert len(reports) == 114
+    # Keep the same dates across markets, including for the overflow case.
+    extras = [d for d in days if d not in reports][:15]
+    for step, count in enumerate((64, 65, 114, 128, 129)):
+        now = NOW + timedelta(hours=step)
+        raw = watch(now)
+        dates = sorted(reports[-count:] + extras[:max(0, count - len(reports))])
+        points = [observation(d.isoformat()) for d in dates]
+        for market in raw["data"]:
+            market["history"] = points
+        atomic_json(source, raw)
+        if count == 129:
+            original = target.read_bytes()
+            with pytest.raises(ValueError):
+                job.refresh(tmp_path, source, now)
+            assert target.read_bytes() == original
+            continue
+        assert job.refresh(tmp_path, source, now) == "updated"
+        saved = c.validate(json.loads(target.read_text()), now)
+        for history in saved["history"].values():
+            assert len(history) == count
+            assert [r["point"] for r in c.series(history)] == points
+        assert job.refresh(tmp_path, source, now) == "unchanged"
+
+
+@pytest.mark.parametrize("reason", ["missing", "duplicate", "reordered", "old", "future",
                                     "rate_limited", "overlap", "boolean", "injection"])
 def test_watch_rejects_malformed_and_stale_sources(reason):
     raw = watch(NOW)
@@ -132,8 +163,6 @@ def test_watch_rejects_malformed_and_stale_sources(reason):
         data.pop()
     elif reason == "duplicate":
         data.append(data[0])
-    elif reason == "oversize":
-        history.extend(history * 32)
     elif reason == "reordered":
         history.reverse()
     elif reason == "old":

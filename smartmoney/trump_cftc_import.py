@@ -15,6 +15,7 @@ from .trump_cftc import (ERRORS, FILE, GROUPS, MARKETS, MAX_AGE, MAX_BYTES, NY, 
                          instant, load, read_cache, require, seal, series, snapshot_stamp, validate)
 
 WATCH_SCHEMA = "l0g-watch/cftc-positioning/v1"
+WATCH_MAX_REPORTS = 128  # Watch CFTC_MAX_REPORTS, per market over 400 days.
 LIMIT = 1401
 FIELDS = ("cftc_contract_market_code,report_date_as_yyyy_mm_dd,open_interest_all,"
           "asset_mgr_positions_long,asset_mgr_positions_short,asset_mgr_positions_spread,"
@@ -93,7 +94,7 @@ def merge(previous, watch, now):
     history = {}
     for key in MARKETS:
         points = markets[key]
-        require(isinstance(points, list) and 1 <= len(points) <= 64)
+        require(isinstance(points, list) and 1 <= len(points) <= WATCH_MAX_REPORTS)
         records = list(previous["history"][key]) if previous else []
         current = {r["point"]["date"]: r for r in series(records)}
         last = ""
