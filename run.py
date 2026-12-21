@@ -1157,7 +1157,8 @@ def main() -> None:
             ap.error("MASSIVE_API_KEY is required for the optional import")
         try:
             period, _ = current_inputs(args.db)
-            print(collect(os.environ.get("SMARTMONEY_CACHE_DIR") or Path(args.db).resolve().parent, period))
+            collect(os.environ.get("SMARTMONEY_CACHE_DIR") or Path(args.db).resolve().parent, period)
+            print("Price reference imported.")
         except Exception as exc:
             raise SystemExit(f"Price import stopped ({type(exc).__name__}). Previous reference retained.") from None
         return

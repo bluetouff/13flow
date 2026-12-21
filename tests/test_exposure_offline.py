@@ -180,3 +180,35 @@ def test_grouped_close_and_split_guard(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         exposure_prices.collect(tmp_path, period)
     assert snapshot.read_bytes() == previous
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_price_import_cli_reports_status_only(tmp_path, monkeypatch, capsys, fails):
+    import run
+
+    period = "2026-06-30"
+    db = tmp_path / "market.db"
+    monkeypatch.setattr("sys.argv", ["run.py", "--db", str(db), "--exposure-prices"])
+    monkeypatch.setenv("MASSIVE_API_KEY", "fixture")
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr("smartmoney.confluence_cache.current_inputs", lambda _: (period, ""))
+    calls = []
+
+    def collect(directory, requested_period):
+        calls.append((directory, requested_period))
+        if fails:
+            raise OSError("fixture import failure")
+        return {"period": period, "date": period, "symbols": 2, "excluded": 1}
+
+    monkeypatch.setattr(exposure_prices, "collect", collect)
+    if fails:
+        with pytest.raises(SystemExit) as error:
+            run.main()
+        assert str(error.value) == "Price import stopped (OSError). Previous reference retained."
+    else:
+        run.main()
+
+    assert calls == [(str(tmp_path), period)]
+    output = capsys.readouterr()
+    assert output.out == ("" if fails else "Price reference imported.\n")
+    assert not output.err
