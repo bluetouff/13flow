@@ -717,6 +717,8 @@ def main():
         if report.get("context_paused") or report.get("reference_error"):
             raise SystemExit("Vérification des revenus interrompue. Références validées conservées, sans relance automatique.")
         if report.get("provider_paused"):
+            if args.source == "history":
+                raise SystemExit("Vérification des engagements en pause. Relevés vérifiés conservés, sans relance automatique.")
             raise SystemExit("Pause demandée par la source. Relevés vérifiés conservés, sans relance automatique.")
         if not report.get("collection_paused"):
             return

@@ -863,6 +863,20 @@ after a pause. The separate `trump-obligations-v1.json` is bound to the
 panel, issuer, award list and coverage date. Rerun after changing these inputs.
 Ordinary page views never start a refresh.
 
+An inconsistent transaction excludes the whole award. Independent awards
+can still be checked in the same run. An action without a usable award
+identifier stops the run before that page is accepted. A private checkpoint
+defers unchanged rejected awards for 24 hours across work slices and restarts.
+The journal counts rejections in this run in `unreconciled`, skips from
+earlier runs in `deferred` and both in `remaining`. If gaps remain after the other work
+finishes, the command reports incomplete coverage and exits nonzero.
+Invalid pagination or three consecutive complete pages without a verified
+award trigger a shared pause. A provider refusal still stops requests
+immediately, including during a split search. No-match searches for more
+than two awards never expand into individual requests. Use
+`--history-only --min-reused-histories N` with the last verified total
+to prevent a restart with fewer reusable histories.
+
 An award needs an original transaction, unique modifications, a complete
 response and a sum that matches the award to the cent. Negative adjustments
 reduce obligations. The amounts are neither payments nor contract ceilings.
