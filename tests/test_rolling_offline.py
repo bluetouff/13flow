@@ -58,6 +58,30 @@ def test_candidate_rejects_private_body_without_echoing_it(capsys):
         rolling.probe("", OLD, fake)
 
 
+def test_candidate_socket_is_private_and_outside_operator_tempdir(tmp_path, monkeypatch):
+    private = tmp_path / "operator-only"
+    private.mkdir(mode=0o700)
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
+    account = rolling.pwd.getpwuid(os.getuid())
+    monkeypatch.setattr(rolling.pwd, "getpwnam", lambda name: account)
+    owned = []
+    monkeypatch.setattr(os, "chown", lambda *args: owned.append(args))
+
+    def inspect(command, *, env, user, group, **kwargs):
+        home = Path(env["HOME"])
+        assert env["TMPDIR"] == str(home)
+        assert home.parent == Path("/tmp")
+        assert home.stat().st_mode & 0o777 == 0o700
+        assert owned == [(str(home), user, group)]
+        assert "unix:" + str(home / "probe.sock") in command
+        raise InterruptedError("stop before launching")
+
+    monkeypatch.setattr(subprocess, "Popen", inspect)
+    with pytest.raises(InterruptedError, match="stop before launching"):
+        rolling.candidate(ROOT, ROOT, tmp_path, NEW, None)
+    assert not Path(owned[0][0]).exists()
+
+
 def test_busy_job_detected_without_disclosing_job_details():
     import runpy
     check = runpy.run_path(str(ROOT / "deploy/13flow-deploy"))["check_jobs"]

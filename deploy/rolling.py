@@ -96,10 +96,12 @@ def await_ready(check, alive, timeout=60):
 def candidate(stage, app, data, revision, run):
     account = pwd.getpwnam("flowapp")
     screen = runpy.run_path(str(stage / "deploy/check_public_output.py"))["contains_private_details"]
-    with tempfile.TemporaryDirectory() as tmp:
+    # sudo may choose a root-only parent for temporary files. The unprivileged
+    # server and probe both need to traverse the parent of the private directory.
+    with tempfile.TemporaryDirectory(prefix="13flow-probe-", dir="/tmp") as tmp:
         sock = Path(tmp) / "probe.sock"
         os.chown(tmp, account.pw_uid, account.pw_gid)
-        env = dict(PATH=os.defpath, HOME=tmp, SMARTMONEY_DB_READONLY="1", SMARTMONEY_OPEN="1",
+        env = dict(PATH=os.defpath, HOME=tmp, TMPDIR=tmp, SMARTMONEY_DB_READONLY="1", SMARTMONEY_OPEN="1",
                    SMARTMONEY_CACHE_DIR=str(data), SMARTMONEY_DB=str(data / "13flow.db"),
                    SMARTMONEY_GIT_SHA=revision, PYTHONDONTWRITEBYTECODE="1")
         with subprocess.Popen([app / ".venv/bin/gunicorn", "--workers", "1", "--bind",
