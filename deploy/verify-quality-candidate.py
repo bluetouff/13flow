@@ -153,9 +153,15 @@ def verify(client, sha, baseline=None):
             raise RuntimeError("Cockpit coverage differs from Watch")
         for level in ("holdings", "issuers", "people"):
             response = client.get("/fr/trump", query_string={"level": level})
-            if (response.status_code != 200 or response.data.count(b'data-group="') != len(PROFILES)
+            if (response.status_code != 200 or b'?section=profiles#profiles' not in response.data
                     or (level != "people" and b'data-panel="ready"' not in response.data)):
                 raise RuntimeError("Incomplete cockpit page")
+        profiles = client.get("/fr/trump", query_string={"section": "profiles"})
+        if profiles.status_code != 200 or profiles.data.count(b'data-group="') != len(PROFILES):
+            raise RuntimeError("Incomplete cockpit profiles")
+        filings = client.get("/fr/trump", query_string={"detail": comparison["rows"][0]["ticker"]})
+        if filings.status_code != 200 or filings.data.count(b'class="compare-detail"') != 1:
+            raise RuntimeError("Cockpit filing details are not scoped to the requested ticker")
     print(f"Candidate API checks passed: quality, 30/90/180 days, {len(symbols)} Watch symbols, "
           f"{len(panel['pages'])} pages, journal {journal['head']}.")
 

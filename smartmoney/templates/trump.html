@@ -18,8 +18,11 @@
 {% macro params(b, v, q, page, group) -%}
   ?base={{ b }}&amp;view={{ v }}&amp;q={{ q|urlencode }}&amp;page={{ page }}{% if group %}&amp;sector={{ group }}{% endif %}
 {%- endmacro %}
-{% macro link(b, v, q, page=1, group=sector, mode=measure, target='moves', layout=display) -%}
-  {{ path }}{{ params(b, v, q, page, group) }}&amp;measure={{ mode }}{% if layout == 'json' %}&amp;display=json{% endif %}#{{ target }}
+{% macro link(b, v, q, page=1, group=sector, mode=measure, target='moves', layout=display, evidence='') -%}
+  {{ path }}{{ params(b, v, q, page, group) }}&amp;measure={{ mode }}{% if layout == 'json' %}&amp;display=json{% endif %}{% if evidence %}&amp;detail={{ evidence|urlencode }}{% endif %}#{{ target }}
+{%- endmacro %}
+{% macro profile_link(cik='') -%}
+  {{ path }}?section=profiles#{{ 'cik-' ~ cik if cik else 'profiles' }}
 {%- endmacro %}
 {% macro rate(counts, n, label, cls, scale) %}
   {% if weight_view %}
@@ -54,7 +57,7 @@
       {% endif %}
     </div>
     <div class="actions">
-      <a class="pill" href="#profiles">{{ 'Les 37 déclarants' if fr else 'All 37 filers' }} {{ icon('arrow') }}</a>
+      <a class="pill" href="{{ profile_link() }}">{{ 'Les 37 déclarants' if fr else 'All 37 filers' }} {{ icon('arrow') }}</a>
       <a class="pill" href="#method">{{ 'Méthode' if fr else 'Method' }}</a>
     </div>
   </header>
@@ -68,6 +71,7 @@
     </a>
     {% endfor %}
   </nav>
+  {% if not profiles_view %}
   <div>
   {% if level == 'divergences' %}
     {% include 'trump_evidence.html' %}
@@ -135,10 +139,19 @@
     {% if weight_view %}{% for row in data.rows %}
       {% set scale.value = [scale.value, row.selection.exposure.mean_change_bp|abs, row.benchmark.exposure.mean_change_bp|abs]|max %}
     {% endfor %}{% endif %}
+    {% if detail and not (data.rows|selectattr('filings', 'defined')|list) %}
+    <p class="sheet-note" role="status">{{ 'Ce titre ne figure plus dans cette page de résultats.' if fr else 'This symbol is no longer on this result page.' }}</p>
+    {% endif %}
     {% for row in data.rows %}
-    <details class="security-moves" id="symbol-{{ row.ticker }}">
+    {% set expanded = row.filings is defined %}
+    {% if expanded %}
+    <details class="security-moves" id="symbol-{{ row.ticker }}" open>
       <summary class="compare-line">
-        <strong>{{ row.ticker }}{% if row.sector %}<small class="row-sector">{{ row.issuer_name or divisions[row.sector][0 if fr else 1] }}</small>{% endif %}</strong>
+    {% else %}
+    <div class="security-moves" id="symbol-{{ row.ticker }}">
+      <a class="compare-line detail-link" href="{{ link(base, view, query, data.page, target='symbol-' ~ row.ticker, evidence=row.ticker) }}">
+    {% endif %}
+        <strong>{% if not expanded %}<span class="sr">{{ 'Afficher les dépôts pour' if fr else 'Show filings for' }} </span>{% endif %}{{ row.ticker }}{% if row.sector %}<small class="row-sector">{{ row.issuer_name or divisions[row.sector][0 if fr else 1] }}</small>{% endif %}</strong>
         {{ rate(row.selection, data.selection_size, left, 'selection', scale.value) }}
         {{ rate(row.benchmark, data.benchmark_size, right, 'benchmark', scale.value) }}
         <strong>{{ number(row.weight_gap_bp if weight_view else row.gap_pp) }} <small>{{ bp if weight_view else 'pt' }}</small></strong>
@@ -148,6 +161,7 @@
         {% set b = row.benchmark.exposure and row.benchmark.exposure.divergent %}
         <span class="ex-flag">Divergence · {{ left if a else right }}{% if a and b %} + {{ right }}{% endif %}</span>
         {% endif %}
+    {% if expanded %}
       </summary>
       <div class="compare-detail">
         {% if row.selection.exposure is defined %}
@@ -197,6 +211,10 @@
       </div>
     </details>
     {% else %}
+      </a>
+    </div>
+    {% endif %}
+    {% else %}
     <p class="no-data">
       {% if (weight_view or view == 'divergent') and not data.summary.weighted_symbols %}
         {{ 'Poids comparables indisponibles pour ces trimestres.' if fr else 'Comparable portfolio weights unavailable for these quarters.' }}
@@ -225,6 +243,7 @@
   </p>
   {% endif %}
   </div>
+  {% endif %}
   <details id="method" class="about-data">
     <summary>{{ 'Calcul des écarts et périmètre des données' if fr else 'Gap calculation and coverage' }}</summary>
     {% if level == 'holdings' %}
@@ -262,7 +281,8 @@
     <a href="https://www.sec.gov/files/form4.pdf" rel="noreferrer">SEC · Form 4 ↗</a> ·
     <a href="https://www.sec.gov/rules-regulations/staff-guidance/frequently-asked-questions-about-form-13f" rel="noreferrer">SEC · Form 13F ↗</a> · <a href="/api/data-quality">{{ 'Qualité des données' if fr else 'Data quality' }}</a>
   </details>
-  <section id="profiles" aria-labelledby="profile-title">
+  {% if profiles_view %}
+  <section id="profiles" data-panel="ready" aria-labelledby="profile-title">
     <h2 id="profile-title">{{ 'Les 37 déclarants' if fr else 'The 37 filers' }}</h2>
     <p class="lede">{{ 'Liens documentés au 16 décembre 2026. La sélection inclut les fonctions passées, les liens familiaux, les dons personnels et les relations d’affaires.' if fr else 'Connections documented as of December 16, 2026. The selection includes past roles, family ties, personal donations and business relationships.' }}</p>
     <div class="filters sheet" data-js>
@@ -305,4 +325,13 @@
     </div>
     <p class="no-data" hidden>{{ 'Aucun déclarant pour ces filtres.' if fr else 'No filers match these filters.' }}</p>
   </section>
+  {% else %}
+  <section id="profiles" aria-label="{{ 'Déclarants suivis' if fr else 'Tracked filers' }}">
+    <a class="sheet evidence-entry" href="{{ profile_link() }}">
+      <span><strong>{{ 'Les 37 déclarants' if fr else 'All 37 filers' }}</strong>
+      <small>{{ 'Fiches, types de liens et sources' if fr else 'Profiles, connections and sources' }}</small></span>
+      {{ icon('arrow') }}
+    </a>
+  </section>
+  {% endif %}
 </div>

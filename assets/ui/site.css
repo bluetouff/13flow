@@ -484,8 +484,9 @@ select{cursor:pointer}
 .rate-bar:after{content:'';position:absolute;left:50%;top:-4px;bottom:-4px;border-left:1px solid var(--faint)}
 .rate-bar i{position:absolute;height:100%;border-radius:3px;background:currentColor}
 .security-moves{border-top:1px solid var(--line-soft)}
+.security-moves .detail-link{color:inherit;text-decoration:none}
 .security-moves summary::-webkit-details-marker{display:none}
-.security-moves summary:hover,.security-moves[open] summary{background:var(--panel-2)}
+.security-moves summary:hover,.security-moves[open] summary,.security-moves .detail-link:hover{background:var(--panel-2)}
 .security-moves[open] .icon{transform:rotate(90deg)}
 .compare-detail,.compare-totals{display:grid;gap:16px;padding:18px var(--pad)}
 .compare-detail{grid-template-columns:repeat(2,minmax(0,1fr));border-left:3px solid var(--hot)}

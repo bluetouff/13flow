@@ -1031,15 +1031,18 @@ fi
 
 for path in /trump /fr/trump; do
   out="$tmpdir/${path//\//_}.html"
+  profiles="$tmpdir/${path//\//_}-profiles.html"
   if fetch "$path" "$out" && grep -q 'data-panel="ready"' "$out" \
       && grep -q 'class="gap-summary" data-measure="absolute"' "$out" \
       && grep -q 'class="ex-brief"' "$out" \
       && grep -q 'class="sector-chart"' "$out" \
-      && grep -q 'class="security-moves"' "$out" \
-      && [[ $(grep -c 'data-group="' "$out") == 37 ]]; then
-    ok "$path comparison and 37 profiles"
+      && grep -q 'class="compare-line detail-link"' "$out" \
+      && ! grep -qE 'class="compare-detail"|data-group="' "$out" \
+      && fetch "$path?section=profiles" "$profiles" \
+      && [[ $(grep -c 'data-group="' "$profiles") == 37 ]]; then
+    ok "$path summary and on-demand profiles"
   else
-    bad "$path comparison and 37 profiles" "missing comparison or incomplete selection"
+    bad "$path summary and on-demand profiles" "missing comparison, eager details, or incomplete selection"
   fi
 done
 
@@ -1076,6 +1079,15 @@ elif ok:
 "
 else
   bad "13F comparison matches Watch" "comparison unavailable"
+fi
+
+if read -r trump_ticker < <(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rows"][0]["ticker"])' "$trump") \
+    && curl -fsS --compressed --max-time 8 --max-filesize 1500000 --get "$SITE/fr/trump" \
+      --data-urlencode "detail=$trump_ticker" -o "$tmpdir/trump-filings.html" \
+    && [[ $(grep -c 'class="compare-detail"' "$tmpdir/trump-filings.html") == 1 ]]; then
+  ok "Trump opens only the requested security's filings"
+else
+  bad "Trump on-demand filings" "missing or overbroad filing detail"
 fi
 
 if fetch "/api/trump?view=weight" "$tmpdir/weights.json"; then

@@ -64,7 +64,9 @@ def test_weight_contract_and_isolation(tmp_path, monkeypatch):
     assert stock.status_code == 200 and "Mean change" in stock.text and "Test &lt;0&gt;" in stock.text
     for lang in ("", "/fr"):
         html = api.get(lang + "/trump?view=weight&q=AAPL").text
-        assert 'id="symbol-AAPL"' in html and "ex-group" in html and "Test <0>" not in html
+        assert 'id="symbol-AAPL"' in html and "ex-group" not in html and "Test <0>" not in html
+        detail = api.get(lang + "/trump?view=weight&q=AAPL&detail=AAPL").text
+        assert 'id="symbol-AAPL" open' in detail and "ex-group" in detail and "Test <0>" not in detail
         assert ("Écarts de poids" if lang else "Weight gaps") in html
     row = api.get("/api/trump?view=weight&q=AAPL").json["rows"][0]
     assert row["selection"]["exposure"]["filers"] == 1
@@ -106,7 +108,7 @@ def test_divergence_and_exits(tmp_path, monkeypatch):
     assert right["net"] == -1 and not right["divergent"]
     assert row["weight_gap_bp"] == pytest.approx(-580 / 3 + 100)
     assert api.get("/api/trump?view=divergent&q=MSFT").json["matched"] == 0
-    html = api.get("/fr/trump?view=divergent").text
+    html = api.get("/fr/trump?view=divergent&detail=" + row["ticker"]).text
     assert "Solde et poids de signes opposés" in html
     assert api.get("/api/exposure?ticker=MSFT").json["share_change"] == 0
 
@@ -161,7 +163,7 @@ def test_grouped_close_and_split_guard(tmp_path, monkeypatch):
     exposure_prices.collect(tmp_path, period)
     report = api.get("/api/exposure?ticker=AAPL").json
     assert report["price_date"] == period and report["constant_price_usd"] == 0
-    html = api.get("/fr/trump?view=weight").text
+    html = api.get("/fr/trump?view=weight&detail=AAPL").text
     assert "Cours du 2026-06-30" in html and "Massive" in html
     assert api.get("/api/exposure?ticker=MSFT").status_code == 404
     assert api.get("/api/trump?view=weight").json["matched"] == 1

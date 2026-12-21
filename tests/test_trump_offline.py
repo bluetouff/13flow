@@ -70,6 +70,12 @@ def test_exact_gaps_opposition_ties_and_paging():
     assert first["selection"]["net"] == 2 and first["selection"]["net_pct"] == 66.67
     assert first["benchmark"]["net_pct"] == -100 and first["gap_pp"] == 166.67
     assert first["opposite"] and first["splits_checked"]
+    compact = compare(data, filings_for="")
+    assert compact == {
+        **result, "rows": [{key: value for key, value in row.items() if key != "filings"} for row in result["rows"]],
+    }
+    expanded = compare(data, filings_for="TEST")
+    assert expanded == {**compact, "rows": [first, *compact["rows"][1:]]}
     assert compare(data, view="opposite")["matched"] == 1
     assert compare(data, view="lower")["rows"][0]["ticker"] == "TWO"
     assert compare(data, view="higher")["matched"] == 1
@@ -120,8 +126,11 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
     api = client(tmp_path, monkeypatch)
     assert api.get("/api/trump").status_code == 503
     html = api.get("/fr/trump").text
-    assert 'data-panel="unavailable"' in html and html.count('data-group="') == 37
-    assert 'href="/funds/0001024896"' in html and 'href="/funds/0001710477"' not in html
+    assert 'data-panel="unavailable"' in html and '?section=profiles#profiles' in html
+    assert 'data-group="' not in html
+    profiles = api.get("/fr/trump?section=profiles").text
+    assert profiles.count('data-group="') == 37
+    assert 'href="/funds/0001024896"' in profiles and 'href="/funds/0001710477"' not in profiles
     refresh(path, tmp_path)
     prior = page(api)
     digest = hashlib.sha256(path.read_bytes()).digest()
@@ -130,10 +139,16 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
     for prefix in ("", "/fr"):
         response = api.get(prefix + "/trump")
         assert response.status_code == 200 and 'data-panel="ready"' in response.text
-        assert response.text.count('data-group="') == 37
+        assert 'data-group="' not in response.text and 'class="compare-detail"' not in response.text
+        assert 'detail=AAPL#symbol-AAPL' in response.text
+        assert 'section=profiles#profiles' in response.text
         assert 'hreflang="fr" href="/fr/trump"' in response.text
-        assert 'Test &lt;2&gt;' in response.text and "Test <2>" not in response.text
-        assert 'href="/funds/0002059583"' in response.text
+        details = api.get(prefix + "/trump?detail=AAPL")
+        assert details.status_code == 200 and details.text.count('class="compare-detail"') == 1
+        assert 'id="symbol-AAPL" open' in details.text
+        assert 'Test &lt;2&gt;' in details.text and "Test <2>" not in details.text
+        assert 'href="/funds/0002059583"' in details.text
+        assert api.get(prefix + "/trump?section=profiles").text.count('data-group="') == 37
         assert f'href="{prefix}/trump"' in api.get(prefix or "/").text
     report = api.get("/api/trump?view=opposite&q=aapl").json
     assert report["selection_size"] == 2 and report["benchmark_size"] == 1
@@ -145,6 +160,12 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
     assert api.post("/api/trump").status_code == 405
     for params in ("base=test", "view=other", "q=%3Cimg%3E", "q=a&q=b", "page=0", "index=1"):
         assert api.get("/api/trump?" + params).status_code == 400
+    for params in ("detail=AAPL", "section=profiles"):
+        assert api.get("/api/trump?" + params).status_code == 400
+    for params in ("detail=", "detail=aapl", "detail=AAPL&detail=MSFT", "detail=AAPL&display=json",
+                   "level=issuers&detail=AAPL", "section=other", "section=profiles&q=AAPL"):
+        assert api.get("/trump?" + params).status_code == 400
+    assert 'class="compare-detail"' not in api.get("/trump?detail=MISS").text
     monkeypatch.setenv("SMARTMONEY_DEMO", "1")
     assert create_app(str(path)).test_client().get("/api/trump").status_code == 503
 

@@ -7567,7 +7567,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _trump_fragment(data, lang, *, level="holdings", base="others", view="all", query="",
                         person="", fund="", kind="", sector="", measure="absolute", display="table",
-                        sort="rank", direction="desc", nearby=False, from_page=1):
+                        sort="rank", direction="desc", nearby=False, from_page=1, detail="", profiles_view=False):
         from .trump import sector_chart
         from .trump_evidence import NEARBY_DAYS, format_amount
         from .trump_recipients import GROUPS as RECIPIENT_GROUPS
@@ -7584,7 +7584,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             group = RECIPIENT_GROUPS.get(row["issuer_cik"])
             if group and row["contracts"].get("recipient_ueis") == group.roots:
                 recipient_group = group
-        funds = {} if demo_mode else {f["cik"]: f for f in _fund_directory() if f["latest_quarter"]}
+        needs_funds = profiles_view or (
+            level == "holdings" and display == "table" and any("filings" in row for row in (data or {}).get("rows", ()))
+        )
+        funds = {f["cik"]: f for f in _fund_directory() if f["latest_quarter"]} if needs_funds and not demo_mode else {}
         return render_template(
             "trump.html", title=TRUMP_TITLE[lang], lang=lang, fr=fr, data=data, profiles=PROFILES, groups=GROUPS, funds=funds,
             query=query, view=view, base=base, path=path, valid_symbol=SYMBOL.fullmatch,
@@ -7594,7 +7597,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             covered_funds={c for owner in OWNERS.values() for c in owner.funds},
             sec_url=sec_accession_url, quarter=lambda d: _quarter_label(d, lang), evidence_amount=format_amount,
             sort=sort, direction=direction, nearby=nearby, nearby_days=NEARBY_DAYS, from_page=from_page,
-            recipient_group=recipient_group,
+            recipient_group=recipient_group, detail=detail, profiles_view=profiles_view,
         )
 
     def _trump_default(panel, lookup, lang):
@@ -7604,7 +7607,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         version, prepared = _trump_ranking(panel, "others", lookup)
 
         def render():
-            data = compare(panel, prepared=prepared)
+            data = compare(panel, prepared=prepared, filings_for=None if lang is None else "")
             return jsonify(data).get_data() if lang is None else _trump_fragment(data, lang)
 
         return _cached_public_payload(
@@ -7622,6 +7625,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         from .trump_form4 import people_activity
         from .trump_people import OWNERS
         from .trump_profiles import PROFILES
+        from .watch_metrics import INDEX_SYMBOL
 
         level = request.args.get("level", "holdings")
         base = request.args.get("base", "others")
@@ -7640,10 +7644,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         nearby = request.args.get("nearby", "0")
         purchase_day = request.args.get("purchase_day")
         from_page = request.args.get("from_page", "1")
+        detail = request.args.get("detail", "")
+        section = request.args.get("section")
+        profiles_view = section == "profiles"
         allowed = {"holdings": {"base", "view", "sector"}, "issuers": {"fund", "kind"},
                    "people": {"fund", "person", "kind"}, "divergences": {"timeline"}}
         if request.path != "/api/trump":
-            allowed["holdings"].update(("measure", "display"))
+            allowed["holdings"].update(("measure", "display", "detail", "section"))
             allowed["divergences"].update(("sort", "direction", "nearby"))
             if query:
                 allowed["divergences"].add("from_page")
@@ -7661,6 +7668,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 or base not in {"others", "global"} or view not in {"all", "opposite", "higher", "lower", "weight", "divergent"}
                 or ("sector" in request.args and sector not in DIVISIONS) or measure not in {"absolute", "signed"}
                 or display not in {"table", "json"}
+                or ("detail" in request.args and (display != "table" or not INDEX_SYMBOL.fullmatch(detail)))
+                or section not in {None, "profiles"} or (profiles_view and set(request.args) != {"section"})
                 or (fund and fund not in PROFILES) or (person and person not in OWNERS)
                 or (person and fund and fund not in OWNERS[person].funds)
                 or (kind and kind not in ({"P", "S"} if level == "issuers" else set("PSAMFGCDJ")))
@@ -7677,7 +7686,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 data = people_activity(_cache_dir, _cached_public_payload, person, fund, kind, query, int(page))
             else:
                 panel = read_panel(_cache_dir, db_path, _cached_public_payload)
-                if panel and level == "issuers":
+                if profiles_view:
+                    data = {"selection_ciks": panel["selected"]} if panel else None
+                elif panel and level == "issuers":
                     data = issuer_activity(panel, app.extensions["confluence_snapshot"], db_path,
                                            _cached_public_payload, fund, kind, query, int(page))
                 elif panel:
@@ -7687,7 +7698,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     if view in {"weight", "divergent"} and not panel["weights"] and request.path == "/api/trump":
                         return jsonify(error="exposure_unavailable"), 503
                     if (level == "holdings" and base == "others" and view == "all" and not query and page == "1"
-                            and not sector and measure == "absolute" and display == "table"):
+                            and not sector and measure == "absolute" and display == "table" and not detail):
                         if request.path == "/api/trump":
                             return Response(_trump_default(panel, lookup, None), mimetype="application/json")
                         body = _trump_default(panel, lookup, lang)
@@ -7706,14 +7717,16 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                    scoring=scoring, contextual=request.path != "/api/trump",
                                                    purchase_day=purchase_day)
                     else:
-                        data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared)
+                        data = compare(panel, base, view, query, int(page), sector=sector, prepared=prepared,
+                                       filings_for=None if request.path == "/api/trump" or display == "json" else detail)
         if request.path == "/api/trump":
             error = "comparison_unavailable" if level == "holdings" else level + "_unavailable"
             return jsonify(data) if data else (jsonify(error=error), 503)
 
         body = _trump_fragment(data, lang, level=level, base=base, view=view, query=query,
                                person=person, fund=fund, kind=kind, sector=sector, measure=measure, display=display,
-                               sort=sort, direction=direction, nearby=nearby == "1", from_page=int(from_page))
+                               sort=sort, direction=direction, nearby=nearby == "1", from_page=int(from_page),
+                               detail=detail, profiles_view=profiles_view)
         return _html_response(TRUMP_TITLE[lang], body, lang=lang, canonical_path="/trump")
 
     @app.get("/funds")

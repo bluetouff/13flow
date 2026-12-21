@@ -180,7 +180,9 @@ def build_comparison(panel, base, reference):
     return header, ranked, by_weight
 
 
-def compare(panel, base="others", view="all", query="", page=1, *, reference=None, sector="", prepared=None):
+def compare(panel, base="others", view="all", query="", page=1, *, reference=None, sector="", prepared=None,
+            filings_for=None):
+    """Keep rankings unchanged; only materialize filings for the requested ticker or the full API."""
     header, ranked, by_weight = prepared if prepared is not None else build_comparison(panel, base, reference)
     if view == "weight":
         ranked = by_weight
@@ -196,12 +198,15 @@ def compare(panel, base="others", view="all", query="", page=1, *, reference=Non
     result = []
     pairs = panel.get("weights", {})
     for _, ticker, _, row in ranked[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]:
-        filings = [{"cik": cik, "move": move, "accession": acc}
-                   for cik, move, acc in panel["rows"][ticker][0]]
-        if ticker in pairs:
-            for filing in filings:
-                filing.update(filing_values(pairs[ticker][filing["cik"]]))
-        result.append({**row, "filings": filings})
+        item = dict(row)
+        if filings_for is None or filings_for == ticker:
+            filings = [{"cik": cik, "move": move, "accession": acc}
+                       for cik, move, acc in panel["rows"][ticker][0]]
+            if ticker in pairs:
+                for filing in filings:
+                    filing.update(filing_values(pairs[ticker][filing["cik"]]))
+            item["filings"] = filings
+        result.append(item)
     return {**header, "sector": sector, "view": view, "matched": len(ranked),
             "page": page, "pages": pages, "rows": result}
 

@@ -14,6 +14,66 @@ from tests.test_trump_offline import seed
 from tests.test_watch_panel_offline import client
 
 
+@pytest.mark.parametrize("prefix,js_enabled,width", [("/fr", True, 390), ("", False, 320)])
+def test_filings_and_profiles_load_only_on_request(tmp_path, monkeypatch, prefix, js_enabled, width):
+    playwright = pytest.importorskip("playwright.sync_api")
+    db = seed(tmp_path)
+    refresh(db, tmp_path)
+    api = client(tmp_path, monkeypatch)
+    path = prefix + "/trump"
+    reads = []
+    documents = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.netloc != "test.invalid" or not (url.path == path or url.path.startswith("/assets/")):
+            return route.abort()
+        if url.path == path:
+            reads.append(url.query)
+            if route.request.is_navigation_request():
+                documents.append(url.query)
+        response = api.get(url.path + ("?" + url.query if url.query else ""))
+        headers = {k: v for k, v in response.headers if k.lower() not in ("content-length", "transfer-encoding")}
+        route.fulfill(status=response.status_code, headers=headers, body=response.data)
+
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("No local Chromium installation for Playwright")
+        browser = pw.chromium.launch()
+        context = browser.new_context(viewport={"width": width, "height": 844}, is_mobile=True,
+                                      has_touch=True, java_script_enabled=js_enabled)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.route("**/*", serve)
+        page.goto("https://test.invalid" + path + "?base=global")
+        summary = page.locator(".gap-summary").inner_text()
+        assert reads == ["base=global"]
+        assert page.locator(".compare-detail, #profiles article").count() == 0
+        link = page.locator("#moves .detail-link").first
+        href = link.evaluate("a => a.href")
+        assert "base=global" in href and "detail=" in href
+        link.click()
+        page.wait_for_url(href)
+        selected = page.locator("details.security-moves")
+        playwright.expect(selected.locator(".compare-detail")).to_be_visible(timeout=5000)
+        assert page.locator(".compare-detail").count() == 1
+        assert page.locator(".gap-summary").inner_text() == summary
+        assert len(reads) == 2 and len(documents) == (1 if js_enabled else 2)
+        selected.locator("summary").click()
+        playwright.expect(selected.locator(".compare-detail")).to_be_hidden()
+        selected.locator("summary").click()
+        playwright.expect(selected.locator(".compare-detail")).to_be_visible()
+        assert len(reads) == 2
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator(".comparison-intro a[href*='section=profiles']").click()
+        page.wait_for_url("**?section=profiles#profiles")
+        assert page.locator("#profiles article").count() == 37
+        assert page.locator(".compare-detail").count() == 0
+        assert len(reads) == 3 and len(documents) == (1 if js_enabled else 3)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        browser.close()
+
+
 @pytest.mark.parametrize("width,height", [(1440, 900), (768, 1024), (390, 844), (320, 640)])
 def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, monkeypatch, width, height):
     playwright = pytest.importorskip("playwright.sync_api")

@@ -142,8 +142,10 @@ def test_quarterly_reference_only_and_contract_isolation(tmp_path, monkeypatch):
     for url, title in (("/fr/trump", "Écarts par secteur"), ("/trump", "Gaps by industry")):
         body = api.get(url + "?sector=D&measure=signed").text
         assert body.index('class="gap-summary" data-measure="signed"') < body.index(title) < body.index('id="moves"')
-        assert 'class="sector-chart signed"' in body and "SIC 3571" in body
-        assert "Test &lt;1&gt;" in body and "Test <1>" not in body
+        assert 'class="sector-chart signed"' in body and "SIC 3571" not in body
+        details = api.get(url + "?sector=D&measure=signed&detail=AAPL").text
+        assert "SIC 3571" in details and details.count('class="compare-detail"') == 1
+        assert "Test &lt;1&gt;" in details and "Test <1>" not in details
         preview = api.get(url + "?sector=D&view=opposite&q=AAPL&display=json").text
         assert json.loads(preview.split('class="gap-json" tabindex="0">')[1].split('</pre>')[0]) == report
         assert "Test <1>" not in preview and "display=json#moves" in preview

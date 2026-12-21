@@ -183,7 +183,8 @@
     let pending;
     const sections = new Set(["#cockpit", "#gaps", "#moves", "#divergences",
       "#evidence-intro", "#evidence-results", "#score-title", "#timeline", "#method", "#profiles"]);
-    const isSection = hash => sections.has(hash) || /^#cik-\d{10}$/.test(hash);
+    const isSection = hash => sections.has(hash) || /^#cik-\d{10}$/.test(hash)
+      || /^#symbol-[A-Z0-9./-]{1,12}$/.test(hash);
     const rows = [".watch-levels", ".compare-tabs", ".gap-overview > .gap-head .compare-switch",
       ".gap-summary .compare-switch", ".gap-detail-title .compare-switch", ".evidence-table thead"];
 
@@ -195,7 +196,7 @@
       if (!isSection(url.hash)) return;
       const control = row && container.querySelector(row);
       const target = control || document.getElementById(url.hash.slice(1)) ||
-        container.querySelector("#evidence-intro, #moves");
+        container.querySelector(url.hash.startsWith("#cik-") ? "#profiles" : "#evidence-intro, #moves");
       if (!target || !container.contains(target)) return;
       if (target.id === "method") target.open = true;
       const header = document.querySelector(".site-header").getBoundingClientRect().bottom;
@@ -334,6 +335,7 @@
         }
         const url = new URL(location.href);
         url.searchParams.delete("page");
+        url.searchParams.delete("detail");
         if (q) url.searchParams.set("q", q);
         else url.searchParams.delete("q");
         url.hash = "moves";
@@ -352,6 +354,7 @@
     const profiles = container.querySelector("#profiles");
     const field = profiles.querySelector("input");
     const group = profiles.querySelector("select");
+    if (!field || !group) return;
     const normalize = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
     const items = [...profiles.querySelectorAll("article")].map(el => [el, normalize(el.textContent)]);
     function filter() {

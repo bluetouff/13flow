@@ -60,12 +60,12 @@
   </div>
   <div class="activity-context">
     <strong>{{ owners|length }} / {{ people|length }} {{ 'identifiants personnels confirmés' if fr else 'confirmed personal identifiers' }}</strong>
-    <a href="#profiles">{{ covered_funds|length }} / {{ profiles|length }} {{ 'structures couvertes' if fr else 'firms covered' }} {{ icon('arrow') }}</a>
+    <a href="{{ profile_link() }}">{{ covered_funds|length }} / {{ profiles|length }} {{ 'structures couvertes' if fr else 'firms covered' }} {{ icon('arrow') }}</a>
   </div>
   {% if person %}
   <div class="named-card">
     <strong>{{ owners[person].name }}</strong>
-    <span>{{ owners[person][lang] }} · {% for c in owners[person].funds %}<a href="#cik-{{ c }}">{{ profiles[c].name }}</a>{{ ', ' if not loop.last }}{% endfor %}</span>
+    <span>{{ owners[person][lang] }} · {% for c in owners[person].funds %}<a href="{{ profile_link(c) }}">{{ profiles[c].name }}</a>{{ ', ' if not loop.last }}{% endfor %}</span>
     <a href="https://www.sec.gov/edgar/browse/?CIK={{ person }}&amp;owner=only" rel="noreferrer">SEC · {{ person }} ↗</a>
   </div>
   {% endif %}
@@ -114,7 +114,7 @@
   </div>
   {% if named %}
   {% if not data.checked %}
-    <p class="no-data">{{ 'Aucun CIK personnel confirmé pour cette structure.' if fr else 'No confirmed personal CIK for this firm.' }} <a href="#cik-{{ fund }}">{{ profiles[fund].name }}</a></p>
+    <p class="no-data">{{ 'Aucun CIK personnel confirmé pour cette structure.' if fr else 'No confirmed personal CIK for this firm.' }} <a href="{{ profile_link(fund) }}">{{ profiles[fund].name }}</a></p>
   {% else %}
   <div class="owner-layout">
     <aside class="owner-index">
@@ -191,7 +191,7 @@
       {{ icon('chevron') }}
     </summary>
     <div>{{ row.buyers }} {{ ('acheteur' if fr else 'buyer') if row.buyers == 1 else ('acheteurs' if fr else 'buyers') }} · {% if valid_symbol(row.ticker) %}<a href="/signals/{{ row.ticker }}">Confluence ↗</a>{% endif %}
-      {% for c in row.holders %}<a class="pill" href="#cik-{{ c }}">{{ profiles[c].name }}</a>{% endfor %}
+      {% for c in row.holders %}<a class="pill" href="{{ profile_link(c) }}">{{ profiles[c].name }}</a>{% endfor %}
     </div>
   </details>
   {% else %}<p class="no-data">{{ 'Aucun titre pour ces filtres.' if fr else 'No matching securities.' }}</p>{% endfor %}

@@ -98,4 +98,6 @@ def test_anonymous_responses_exclude_operator_details(tmp_path, monkeypatch):
     check("GET", "/missing-page")
     check("GET", "/api/data-quality?view=summary")
     check("GET", "/api/data-quality?view=invalid")
+    check("GET", "/fr/trump?section=profiles")
+    check("GET", "/trump?detail=AAPL")
     check("GET", "/api/signals/confluence?view=preview")
