@@ -42,14 +42,21 @@ SOURCE_ERRORS = (requests.RequestException, OSError, KeyError, TypeError, ValueE
 
 
 class ProviderPause(ConfluencePending):
-    """A provider refused a request. Never treat this as an expired work slice."""
+    """A provider stopped responding normally. Only static labels reach the journal."""
 
-    def __init__(self, source, status, retry_after=None):
+    def __init__(self, source, status, retry_after=None, *, failure="network", operation=None):
         self.source = source
         self.status = status
         self.retry_after = retry_after
-        reason = "réponse absente ou illisible" if status is None else f"HTTP {status}"
-        super().__init__(f"Pause {source} ({reason}). Aucune relance automatique.")
+        reasons = {"timeout": "délai dépassé", "network": "erreur réseau", "invalid": "réponse illisible",
+                   "size": "réponse trop volumineuse"}
+        reason = reasons[failure] if status is None else f"HTTP {status}"
+        stage = f" · {operation}" if operation else ""
+        super().__init__(f"Pause {source} ({reason}){stage}. Aucune relance automatique.")
+
+
+class ResponseTooLarge(ValueError):
+    """The source exceeded its byte limit before decoding."""
 
 
 class _QuarterLinks(HTMLParser):
@@ -93,12 +100,12 @@ def _raw(session, limiter, url, *, limit, payload=None):
             raise requests.HTTPError("Unexpected source HTTP status", response=response)
         length = response.headers.get("Content-Length", "")
         if length.isdigit() and int(length) > limit:
-            raise ValueError("Source exceeds refresh byte budget")
+            raise ResponseTooLarge("Source exceeds refresh byte budget")
         output = bytearray()
         for chunk in response.iter_content(chunk_size=65536):
             output.extend(chunk)
             if len(output) > limit:
-                raise ValueError("Source exceeds refresh byte budget")
+                raise ResponseTooLarge("Source exceeds refresh byte budget")
     return bytes(output)
 
 
@@ -252,12 +259,14 @@ def _priority(item, recent=()):
     return (4 if group and group.ledger else 2 if group else 3), 0
 
 
-def _targets(prior, recent, retry):
+def _targets(prior, recent, retry, *, review=False):
     pending = [(t, r) for t, r in prior.items() if not r["contracts"] and (r["purchases"] or {}).get("events")]
     ordered = sorted(pending, key=lambda item: _priority(item, recent))
     if retry:
         # A previous refusal affects ordering, never the proof of affiliation.
         return [t for t, r in ordered if r.get("contract_review") == "collection"][:1]
+    if review:
+        return [t for t, r in ordered if r.get("contract_review") == "recipient"]
     return [t for t, r in ordered if not r.get("contract_review")]
 
 
@@ -283,7 +292,8 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     body = {"periods": panel["periods"], "input_sha256": panel["input_sha256"], "issuers": {}}
     prior = read_snapshot(directory, cached, body["input_sha256"], body["periods"], today)
     retry = sources == ("deferred",)
-    targeted = sources == ("priority",) or retry
+    review = sources == ("recipients",)
+    targeted = sources == ("priority",) or retry or review
     if targeted:
         if not any(r["purchases"] for r in prior.values()):
             raise ValueError("Verified Form 4 records required for targeted collection")
@@ -299,8 +309,15 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
             print(trump_spending_pause.notice(pause_state["until"]), flush=True)
             return {"provider_paused": 1}
         recent = pause_state["recent"]
+    company_status = work / "recipients.json"
+    discovery = _cache_data(company_status, {})
+    # Negative lookups from the old matcher must not hide a newly documented subsidiary.
+    if discovery.get("date") != today or discovery.get("version") != 5 or not isinstance(discovery.get("matches"), dict):
+        discovery = {"date": today, "version": 5, "matches": {}}
     if targeted:
-        targets = _targets(prior, recent, retry)
+        targets = _targets(prior, recent, retry, review=review)
+        if review:
+            targets = [t for t in targets if discovery["matches"].get(prior[t]["cik"]) is not False][:1]
         if not targets:
             print("Aucun dossier à traiter dans cette sélection. Aucun appel externe.", flush=True)
             return {"targeted": 0}
@@ -359,11 +376,6 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
                 and type(meta.get("hasNext")) is bool and len(cleaned["results"]) <= trump_contracts.PAGE_SIZE):
             atomic_json(path, cleaned)
         return cleaned
-    company_status = work / "recipients.json"
-    discovery = _cache_data(company_status, {})
-    # Negative lookups from the old matcher must not hide a newly reviewed subsidiary.
-    if discovery.get("date") != today or discovery.get("version") != 4 or not isinstance(discovery.get("matches"), dict):
-        discovery = {"date": today, "version": 4, "matches": {}}
     for ticker, (number, name) in ids.items():
         issuer = prior.get(ticker)
         if targeted and not issuer:
@@ -489,7 +501,8 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     except ProviderPause as pause:
         # Operator journal only. Never include request URLs, headers or response bodies.
         print(str(pause), flush=True)
-        if contracts_due and not issuer["contracts"] and issuer.get("contract_review") != "recipient":
+        if contracts_due and not issuer["contracts"] and (pause.source == "USAspending"
+                                                          or issuer.get("contract_review") != "recipient"):
             issuer["contract_review"] = "collection"
         if pause.source == "USAspending":
             now = math.ceil(clock.timestamp() + (time.monotonic() - started))
@@ -585,6 +598,7 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
     edgar.headers["User-Agent"] = ua
     spending.headers["User-Agent"] = "13FLOW (https://13flow.eu)"
     sec_rate, federal_rate = RateLimiter(min(rate, 1.0)), RateLimiter(1.0)
+    discovery_rate = RateLimiter(0.25)
 
     def sec(url, *, limit):
         checkpoint.check_budget()
@@ -600,20 +614,51 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
 
     def federal(path, payload=None):
         checkpoint.check_budget()
+        discovery = path == "search/spending_by_award/" and "recipient_id" in (payload or {}).get("fields", ())
+        if discovery:
+            terms = payload["filters"]["recipient_search_text"]
+            if not 1 <= len(terms) <= trump_exhibits.SEARCH_TERMS:
+                raise ValueError("Invalid subsidiary search size")
+            operation = f"recherche de filiales ({len(terms)} termes)"
+            discovery_rate.wait()
+            checkpoint.check_budget()
+        elif path.startswith("recipient/"):
+            operation = "identification du bénéficiaire"
+        elif path.startswith("search/spending_by_award"):
+            operation = "vérification des contrats"
+        else:
+            operation = "historique des engagements"
         try:
             raw = _raw(spending, federal_rate, trump_contracts.API + path, limit=4_000_000, payload=payload)
-            return json.loads(raw, parse_float=Decimal)
+            reply = json.loads(raw, parse_float=Decimal)
+            if (not isinstance(reply, list if path.startswith("recipient/children/") else dict)
+                    or (path in ("recipient/", "search/spending_by_award/", "transactions/",
+                                 "search/spending_by_transaction/") and
+                        (not isinstance(reply.get("results"), list) or not isinstance(reply.get("page_metadata"), dict)))):
+                raise ProviderPause("USAspending", None, failure="invalid", operation=operation)
+            return reply
         except requests.HTTPError as error:
             response = error.response
             if response is not None:
                 status = response.status_code
                 retry_after = response.headers.get("Retry-After")
                 if status < 400 or status in {401, 403, 407, 408, 429, 451} or status >= 500 or retry_after is not None:
-                    raise ProviderPause("USAspending", status, retry_after) from None
+                    raise ProviderPause("USAspending", status, retry_after, operation=operation) from None
             raise
-        except (requests.RequestException, json.JSONDecodeError, UnicodeDecodeError):
-            # A proxy can return an HTML block page even with HTTP 200.
-            raise ProviderPause("USAspending", None) from None
+        except requests.Timeout:
+            raise ProviderPause("USAspending", None, failure="timeout", operation=operation) from None
+        except requests.ConnectionError as error:
+            # Requests wraps a streaming read timeout in ConnectionError.
+            cause = error.args[0] if error.args else None
+            timeout = isinstance(cause, TimeoutError) or type(cause).__name__ == "ReadTimeoutError"
+            raise ProviderPause("USAspending", None, failure="timeout" if timeout else "network",
+                                operation=operation) from None
+        except ResponseTooLarge:
+            raise ProviderPause("USAspending", None, failure="size", operation=operation) from None
+        except (requests.exceptions.ContentDecodingError, json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            raise ProviderPause("USAspending", None, failure="invalid", operation=operation) from None
+        except requests.RequestException:
+            raise ProviderPause("USAspending", None, failure="network", operation=operation) from None
 
     clock = datetime.now(timezone.utc)
     if sources == ("history",):
@@ -630,14 +675,15 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("all", "contracts", "priority", "deferred", "purchases", "context", "context-sec", "history"), default="all")
+    parser.add_argument("--source", choices=("all", "contracts", "priority", "deferred", "recipients",
+                                             "purchases", "context", "context-sec", "history"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     args = parser.parse_args()
     if args.slices > 3 and args.source not in ("contracts", "history"):
         parser.error("Extended collection is reserved for contracts.")
-    if args.source == "deferred" and args.slices != 1:
-        parser.error("Deferred checks require a single manual work slice.")
+    if args.source in ("deferred", "recipients") and args.slices != 1:
+        parser.error("Deferred and recipient checks require a single manual work slice.")
     if args.expected_sha is not None and not re.fullmatch("[0-9a-f]{40}", args.expected_sha):
         parser.error("Expected a complete commit SHA")
     directory = Path(os.environ["SMARTMONEY_CACHE_DIR"])

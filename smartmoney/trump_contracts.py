@@ -79,8 +79,17 @@ def _address(street, city, state, zip_code):
 
 def business_address(sec):
     address = sec["addresses"]["business"]
-    if address.get("isForeignLocation") is not True:
-        return _address(address.get("street1"), address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
+    if address.get("isForeignLocation"):
+        return None
+    street = address.get("street1") or ""
+    second = address.get("street2") or ""
+    # EDGAR sometimes puts the building name first, e.g. Two Newton Place.
+    # Never substitute a suite, PO box, mailing address or conflicting street.
+    if (re.fullmatch(r"[A-Z][A-Z .'-]{1,70} (?:PLACE|PLAZA|TOWER|CENTER|BUILDING)", street.strip(), re.I)
+            and re.fullmatch(r"\d+ [A-Z0-9 .'-]+ (?:STREET|ST|ROAD|RD|AVENUE|AVE|BOULEVARD|BLVD|DRIVE|DR)"
+                             r"(?:,? (?:STE|SUITE|FLOOR) [A-Z0-9-]+)?", second.strip(), re.I)):
+        street = second
+    return _address(street, address.get("city"), address.get("stateOrCountry"), address.get("zipCode"))
 
 
 def same_office(office, profile):

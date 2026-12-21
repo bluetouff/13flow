@@ -401,6 +401,7 @@ esac
                                    "--history-only": (12, "history", "210min"),
                                    "--priority-only": (3, "priority", "55min"),
                                    "--retry-deferred": (1, "deferred", "20min"),
+                                   "--review-recipients": (1, "recipients", "20min"),
                                    "--score-sec": (1, "context-sec", "20min"),
                                    "--score-only": (1, "context", "20min"), None: (3, "all", "55min")}.get(
                                        mode, (0, "invalid", "0min"))
@@ -456,6 +457,8 @@ esac
     assert targeted.returncode == 0 and "titres avec achat" in targeted.stdout, targeted.stderr
     deferred = run(mode="--retry-deferred")
     assert deferred.returncode == 0 and "titres avec achat" in deferred.stdout, deferred.stderr
+    reviewed = run(mode="--review-recipients")
+    assert reviewed.returncode == 0 and "titres avec achat" in reviewed.stdout, reviewed.stderr
     assert run(mode="--unsupported").returncode == 2
     assert run(status=7).returncode == 7
     assert run(revision="short").returncode == 2

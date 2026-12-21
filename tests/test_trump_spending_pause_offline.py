@@ -120,7 +120,7 @@ def test_pause_saves_completed_only_suppresses_every_contract_mode_and_rotates(t
     state = pause.load(tmp_path / "work")
     assert NOW + 7200 <= state["until"] <= NOW + 7230
     calls.clear()
-    for source in ("priority", "deferred", "contracts", "all"):
+    for source in ("priority", "deferred", "recipients", "contracts", "all"):
         assert run(stop, source, CLOCK + timedelta(seconds=7199)) == {"provider_paused": 1}
     assert not calls and target.read_bytes() == initial
     assert "UTC" in capsys.readouterr().out
@@ -288,7 +288,54 @@ def test_http_layer_never_retries_refusal_or_connection_error(tmp_path, monkeypa
     assert report["provider_paused"] == 1 and len(calls) == 1
     delayed = isinstance(failure, int) and failure not in (302, 401)
     assert pause.load(tmp_path / "trump-evidence")["until"] >= now + (90000 if delayed else 3600)
-    assert "private-response" not in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "private-response" not in printed
+    if isinstance(failure, int):
+        assert f"HTTP {failure}" in printed
+    elif failure is requests.Timeout:
+        assert "délai dépassé" in printed
+    elif isinstance(failure, bytes):
+        assert "réponse illisible" in printed
+    else:
+        assert "erreur réseau" in printed
+
+
+def test_recipient_checks_are_manual_isolated_and_not_repeated(tmp_path, monkeypatch):
+    body, target, calls, run = setup_batch(tmp_path, monkeypatch, ["NEW", "WAIT", "FIRST", "SECOND"])
+    records = body["issuers"]
+    records["WAIT"]["contract_review"] = "collection"
+    for t in ("FIRST", "SECOND"):
+        records[t]["contract_review"] = "recipient"
+    target.write_text(json.dumps(evidence.seal(body)))
+    os.utime(target, (NOW-7200, NOW-7200))
+    monkeypatch.setattr(job, "_recipient_evidence", lambda *_: None)
+    for t in ("FIRST", "SECOND"):
+        calls.clear()
+        assert run(empty, "recipients")["buyers_with_contract_data"] == 0
+        assert calls == ["index", t]
+        assert json.loads(target.read_text())["data"] == body
+    calls.clear()
+    assert run(empty, "recipients") == {"targeted": 0} and not calls
+    assert run(empty)["buyers_with_contract_data"] == 0 and calls == ["index", "NEW"]
+
+
+def test_interrupted_recipient_review_is_not_retried_as_a_new_check(tmp_path, monkeypatch):
+    body, target, calls, run = setup_batch(tmp_path, monkeypatch, ["ONE", "TWO"])
+    for item in body["issuers"].values():
+        item["contract_review"] = "recipient"
+    target.write_text(json.dumps(evidence.seal(body)))
+
+    def refused(*args):
+        raise job.ProviderPause("USAspending", 503)
+
+    assert run(refused, "recipients")["provider_paused"] == 1
+    assert calls == ["index", "ONE"]
+    saved = json.loads(target.read_text())["data"]["issuers"]
+    assert saved["ONE"]["contract_review"] == "collection" and saved["ONE"]["contracts"] is None
+    assert saved["TWO"] == body["issuers"]["TWO"]
+    calls.clear()
+    assert run(empty, "recipients", CLOCK + timedelta(hours=2))["contracts"] == 1
+    assert calls == ["index", "TWO"]
 
 
 @pytest.mark.parametrize("entry", ["not-json", "{}", '{"until":false,"strikes":0,"recent":[]}', "symlink"])

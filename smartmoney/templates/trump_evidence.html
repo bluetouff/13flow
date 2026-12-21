@@ -304,9 +304,14 @@
       <div>{{ entity.name }} · <a href="https://www.usaspending.gov/recipient/{{ entity.profile }}/latest" rel="noreferrer">UEI {{ entity.uei }}&nbsp;↗</a>{% if exhibit %} · {{ 'lien documenté au' if fr else 'affiliation documented on' }} {{ date_label(entity.since) }}{% endif %}</div>
       {% endfor %}
       {% if exhibit %}
-      <p>{{ 'Le profil fédéral et le rapport annuel identifient la même maison mère. Le cumul commence à la première date documentée pour chaque filiale, au plus tôt le 20 janvier 2025.' if fr else 'The federal profile and annual report identify the same parent. Each subsidiary’s total starts at the first documented date, no earlier than January 20, 2025.' }}</p>
+      <p>{{ 'Le profil fédéral et le document déposé à la SEC identifient la même maison mère. Le cumul commence à la première date documentée pour chaque filiale, au plus tôt le 20 janvier 2025.' if fr else 'The federal profile and SEC filing identify the same parent. Each subsidiary’s total starts at the first documented date, no earlier than January 20, 2025.' }}</p>
       {% for report in exhibit.reports %}
+      {% if report.prospectus %}
+      <div><a href="https://www.sec.gov/Archives/edgar/data/{{ report.path }}" rel="noreferrer">SEC · {{ report.form }} · Exhibit 21 · {{ date_label(report.filed) }}&nbsp;↗</a></div>
+      <div>{{ 'Contrats comptés à partir du dépôt du' if fr else 'Contracts counted from the filing of the' }} <a href="{{ sec_url(row.issuer_cik, report.accession) }}{{ report.accession }}-index.htm" rel="noreferrer">{{ 'prospectus définitif' if fr else 'final prospectus' }} · {{ date_label(report.prospectus) }}&nbsp;↗</a></div>
+      {% else %}
       <div><a href="https://www.sec.gov/Archives/edgar/data/{{ report.path }}" rel="noreferrer">SEC · {{ report.form or 'Exhibit 21' }} · {{ date_label(report.period) }}&nbsp;↗</a> · {{ 'déposé le' if fr else 'filed on' }} {{ date_label(report.filed) }}</div>
+      {% endif %}
       {% endfor %}
       {% else %}
       {% if recipient_group.subsidiaries %}

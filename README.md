@@ -635,7 +635,9 @@ identifiers block the match. A reassigned symbol cannot supply a sector score
 for an earlier owner.
 
 For unresolved issuers the wider USAspending recipient directory can identify
-a direct recipient with a matching US address and legal name. Only federal
+a direct recipient with a matching US address and legal name. If the SEC business
+address starts with a building name, a numbered street on the second line can
+supply the address. City, state and ZIP must still match. Only federal
 prime contracts are then queried by UEI. Historical SEC names may confirm an
 award under the same UEI within their reported dates. An all-years child list
 alone cannot extend a newly resolved direct recipient's scope.
@@ -646,9 +648,22 @@ have one confirmed parent. The contract check still runs separately by UEI.
 
 The collector also checks the two most recent reporting periods for 10-K
 Exhibit 21 and 20-F Exhibit 8, including amendments. For embedded 20-F lists
-it accepts only an identified ownership table with a 100% interest. It checks up
-to 400 names and their normalized variants in batches of ten. An oversized
-list or a truncated search needs further review. These hits only identify
+it accepts only an identified ownership table with a 100% interest. Parallel
+paragraphs in an exhibit must align across columns. A former or trade name
+in a legal name field cannot independently establish a match.
+
+Before the first annual report, a recent S-1 Exhibit 21 can supply candidates
+when the issuer has a single registration, a matching EFFECT notice and a
+final 424B4 prospectus on the same SEC file number. The check excludes withdrawn
+registrations and requires at least one independently verified award on or
+after the prospectus filing date. The public detail links both filings.
+
+The collector checks up to 400 names and their normalized variants, at most
+four search terms per request. A separate limiter spaces subsidiary searches
+by four seconds. A run can issue up to 40 such searches per issuer. Complete
+batches are checkpointed privately for that UTC day and exact query set.
+An interrupted run resumes at the first unverified batch. A truncated search
+or an exhausted budget cannot supply an award count. These hits only identify
 candidates. Inclusion requires a matching legal name, a verified
 recipient profile with one unambiguous parent matching the issuer, and a
 separate search by UEI. Only awards signed on or after the earliest matching
@@ -682,7 +697,9 @@ Use `--priority-only` first for issuers with known purchases whose contracts
 have yet to be checked, most distinct purchase days first. This leaves interrupted
 checks and unresolved recipient identities aside. After the pause, use
 `--retry-deferred` to retry one interrupted issuer per manual run, in one slice.
-Both modes require and preserve verified Form 4 records and refuse to displace
+Use `--review-recipients` to recheck one unresolved recipient with purchases,
+skipping negative checks already completed that UTC day with this matcher.
+All three modes require and preserve verified Form 4 records and refuse to displace
 an existing award with a conflicting new match. A general refresh can revisit
 unresolved recipients and puts interrupted checks last.
 The normal combined refresh is still needed for newly identified issuers
@@ -699,6 +716,9 @@ for a 403. Repeated failures increase the delay up to 24 hours. A longer
 `Retry-After` takes precedence. For older snapshots with an interrupted check
 and no saved deadline, allow one hour from the snapshot's last write.
 Resume manually after the UTC deadline shown in the journal.
+The journal distinguishes elapsed timeouts, network errors, unreadable
+responses, byte limits and HTTP status codes. It includes the operation
+without exposing request bodies, response excerpts or headers.
 The final check compares the public
 ranking and sample timelines to the local snapshot, checks the filing journal
 against Watch and l0g, and reports l0g Confluence health separately.

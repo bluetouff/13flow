@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run after the coordinated code deployment. Never start the 13F or Confluence jobs.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec || $2 == --history-only ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --contracts-only | --score-only | --score-sec | --history-only]" >&2
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --review-recipients || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec || $2 == --history-only ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --review-recipients | --contracts-only | --score-only | --score-sec | --history-only]" >&2
   exit 2
 }
 cd /opt/13flow
@@ -17,6 +17,11 @@ elif [[ ${2:-} == --retry-deferred ]]; then
   slices=1
   runtime=20min
   echo "Reprise manuelle pour une seule société différée, sous réserve du délai de pause."
+elif [[ ${2:-} == --review-recipients ]]; then
+  source=recipients
+  slices=1
+  runtime=20min
+  echo "Contrôle manuel du bénéficiaire d’une seule société avec achats, sous réserve du délai de pause."
 elif [[ ${2:-} == --history-only ]]; then
   source=history
   slices=12
@@ -124,7 +129,7 @@ if score_only:
             sys.exit("Aucun relevé Form 4 conservé.")
     print(f'Score croisé · {coverage["available"]} titres dont {coverage["exact"]} scores complets, '
           f'{coverage["revenue"]} chiffres d’affaires vérifiés.')
-targeted = sys.argv[2:] in (["--priority-only"], ["--retry-deferred"])
+targeted = sys.argv[2:] in (["--priority-only"], ["--retry-deferred"], ["--review-recipients"])
 if targeted:
     buyers = [r for r in rows if r["purchases"].get("count")]
     covered = [r for r in buyers if r["contracts"]["status"] == "checked"]
