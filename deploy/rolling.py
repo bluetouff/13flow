@@ -1,0 +1,265 @@
+"""Code-only releases. The caller holds all producer and consumer locks."""
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+
+
+def require(condition):
+    if not condition:
+        raise RuntimeError("Release invariant failed")
+
+
+def atomic(path, content):
+    old = path.lstat()
+    require(stat.S_ISREG(old.st_mode) and not old.st_uid and not old.st_mode & 0o022 and old.st_nlink == 1)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(content)
+            out.flush()
+            os.fchown(out.fileno(), old.st_uid, old.st_gid)
+            os.fchmod(out.fileno(), stat.S_IMODE(old.st_mode))
+            os.fsync(out.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def transaction(install, validate, restore, previous, revision):
+    try:
+        install()
+        validate(revision)
+    except BaseException:
+        print("Échec du déploiement. Restauration en cours.", flush=True)
+        try:
+            restore()
+            validate(previous)
+        except BaseException as exc:
+            raise RuntimeError("Retour arrière non validé. Vérification requise.") from exc
+        print("Retour arrière vérifié.", flush=True)
+        raise
+
+
+@contextmanager
+def protected():
+    def interrupt(*args):
+        raise InterruptedError("Activation interrompue")
+
+    handlers = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig, prior in handlers.items():
+            signal.signal(sig, prior)
+
+
+def probe(address, revision, run, *, socket=None, screen=None):
+    def get(path):
+        args = ("--unix-socket", socket) if socket else ()
+        data = run("curl", "-qfsS", "--max-time", "12", "--max-filesize", "5000000",
+                   *args, "-w", "%{http_code}", address + path, capture=True, user="flowapp",
+                   stderr=subprocess.DEVNULL)
+        require(data.endswith(b"200"))
+        if screen and screen(data[:-3].decode()):
+            raise PermissionError("Public output rejected")
+        return data[:-3]
+
+    version = json.loads(get("/api/version"))
+    require(version["git_sha"] == revision and version["public_state"] == "LIVE")
+    if screen:
+        for route in ("/alternatives", "/trust-artifact", "/fr/alternatives", "/fr/trust-artifact"):
+            require(b"<footer" in get(route))
+
+
+def await_ready(check, alive, timeout=60):
+    end = time.monotonic() + timeout
+    while alive():
+        try:
+            check()
+            return
+        except (RuntimeError, ValueError, KeyError, subprocess.CalledProcessError):
+            if time.monotonic() >= end:
+                break
+            time.sleep(.25)
+    raise RuntimeError("Service non prêt")
+
+
+def candidate(stage, app, data, revision, run):
+    account = pwd.getpwnam("flowapp")
+    screen = runpy.run_path(str(stage / "deploy/check_public_output.py"))["contains_private_details"]
+    with tempfile.TemporaryDirectory() as tmp:
+        sock = Path(tmp) / "probe.sock"
+        os.chown(tmp, account.pw_uid, account.pw_gid)
+        env = dict(PATH=os.defpath, HOME=tmp, SMARTMONEY_DB_READONLY="1", SMARTMONEY_OPEN="1",
+                   SMARTMONEY_CACHE_DIR=str(data), SMARTMONEY_DB=str(data / "13flow.db"),
+                   SMARTMONEY_GIT_SHA=revision, PYTHONDONTWRITEBYTECODE="1")
+        with subprocess.Popen([app / ".venv/bin/gunicorn", "--workers", "1", "--bind",
+                               "unix:" + str(sock), "--umask", "63", "wsgi:app"],
+                              cwd=stage, env=env, user=account.pw_uid, group=account.pw_gid,
+                              extra_groups=[], start_new_session=True, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as proc:
+            try:
+                await_ready(lambda: probe("http://localhost", revision, run, socket=sock, screen=screen),
+                            lambda: proc.poll() is None)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+
+def workers(name, run):
+    pid = run("systemctl", "show", name, "-p", "MainPID", "--value", capture=True).strip()
+    require(pid.isdigit() and int(pid) > 1)
+    return pid, set(Path("/proc", pid.decode(), "task", pid.decode(), "children").read_bytes().split())
+
+
+def refresh_workers(app, revision, services, run):
+    marker = app / ".reload-revision"
+    with marker.open("x") as f:
+        f.write(revision)
+        os.fchmod(f.fileno(), 0o644)
+    try:
+        for name, address in services:
+            master, prior = workers(name, run)
+            require(prior)
+            run("systemctl", "kill", "--kill-whom=main", "--signal=HUP", name, timeout=15)
+
+            def ready():
+                after, current = workers(name, run)
+                require(after == master and len(current) == len(prior) and not current.intersection(prior))
+                probe(address, revision, run)
+            await_ready(ready, lambda: True)
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def stage_files(source, stage, run):
+    run("rsync", "-a", "--exclude=.git", "--exclude=.venv", "--exclude=/mcp-server",
+        "--chown=root:flowapp", "--chmod=D750,F640", str(source) + "/", str(stage) + "/", timeout=120)
+    for path in [*stage.joinpath("deploy").glob("*.sh"), stage / "deploy/13flow-deploy"]:
+        path.chmod(0o750)
+    stage.chmod(0o751)
+
+
+def sync_code(source, app, run):
+    run("rsync", "-a", "--checksum", "--delay-updates", "--delete-delay",
+        "--exclude=.git", "--exclude=.venv", "--exclude=/mcp-server",
+        "--exclude=/gunicorn.conf.py", "--exclude=/.reload-revision",
+        "--exclude=*.db", "--exclude=*.db-*",
+        str(source) + "/", str(app) + "/", timeout=120)
+    # Keep the existing tree traversable by the isolated MCP identity.
+    app.chmod(0o751)
+
+
+def plan(source, app, version, worker, previous, revision):
+    # Never attempt an in-place infrastructure migration as a rolling update.
+    frozen = ["requirements.txt", "server.json", "smartmoney/registry.py",
+              "smartmoney/watch_store.py", "smartmoney/watch_metrics.py",
+              "deploy/apache-13flow.conf",
+              "deploy/apache-13flow-stats.conf", "deploy/apache-zen-default.conf"]
+    for root in (source, app):
+        for path in (root / "mcp-server").iterdir():
+            if path.name != "node_modules":
+                for file in ([path] if path.is_file() else path.rglob("*")):
+                    if file.is_file():
+                        frozen.append(file.relative_to(root))
+    services = []
+    configs = {}
+    for name in ("13flow.service", "13flow-pro.service"):
+        path = Path("deploy") / name
+        frozen.append(path)
+        bind, = re.findall(r"--bind (127[.]0[.]0[.]1:[0-9]+)\s", (source / path).read_text())
+        services.append((name, "http://" + bind))
+        target = version.parents[1] / (name + ".d") / version.name
+        configs[target] = "Environment=SMARTMONEY_GIT_SHA="
+    for rel in set(frozen):
+        require((app / rel).resolve(strict=True) == app / rel)
+        if (source / rel).read_bytes() != (app / rel).read_bytes():
+            raise RuntimeError("Cette modification nécessite une activation dédiée.")
+    configs[worker] = "SMARTMONEY_GIT_SHA="
+    changes = {}
+    for path, prefix in configs.items():
+        require(path.resolve(strict=True) == path)
+        old = path.read_bytes()
+        line = (prefix + previous).encode()
+        require([v for v in old.splitlines() if v.startswith(prefix.encode())] == [line])
+        changes[path] = old, re.sub(b"^" + re.escape(line) + b"$", (prefix + revision).encode(), old, flags=re.M)
+    return services, changes
+
+
+def projection(package, app, data, run):
+    run("runuser", "-u", "flowingest", "-g", "flowapp", "--", app / ".venv/bin/python",
+        "-I", "-B", "-c", "import sys; sys.path.insert(0,sys.argv[1]); "
+        "from smartmoney.public_projection import publish; publish(*sys.argv[2:])",
+        package, data / "13flow.db", data, cwd=package, timeout=300)
+
+
+def deploy(source, previous, revision, validate, check_jobs, run, app, data, version, worker):
+    services, changes = plan(source, app, version, worker, previous, revision)
+    config = app / "gunicorn.conf.py"
+    original = config.read_bytes()
+    require(not os.path.lexists(app / ".reload-revision"))
+    for _, address in services:
+        probe(address, previous, run)
+    with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+        stage = Path(tmp)
+        stage_files(source, stage, run)
+        candidate(stage, app, data, revision, run)
+        check_jobs()
+        # Reuse the audited backup location, outside the served tree.
+        backups = Path("/var/backups/13flow-deploy")
+        for path in (*reversed(backups.parents), backups):
+            if path == backups:
+                path.mkdir(exist_ok=True, mode=0o700)
+            info = path.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022)
+        require(stat.S_IMODE(info.st_mode) == 0o700)
+        saved = Path(tempfile.mkdtemp(dir=backups, prefix="release-"))
+        tree = saved / "tree"
+        run("cp", "-aT", app, tree, timeout=180)
+        for path in changes:
+            run("cp", "--parents", "-a", path, saved)
+        print("Sauvegarde terminée :", saved, flush=True)
+        check_jobs()
+        reloading = False
+        touched = False
+
+        def publish(src, index, sha):
+            nonlocal reloading, touched
+            if index:
+                projection(stage, app, data, run)
+                check_jobs()
+                touched = True
+            elif not touched:
+                projection(app, app, data, run)
+                return
+            sync_code(src, app, run)
+            for path, pair in changes.items():
+                atomic(path, pair[index])
+            run("systemctl", "daemon-reload", timeout=60)
+            try:
+                if index or reloading:
+                    # The previous release might predate the reload hook.
+                    atomic(config, (stage / config.name).read_bytes())
+                    reloading = True
+                    refresh_workers(app, sha, services, run)
+            finally:
+                if not index:
+                    atomic(config, original)
+            if not index:
+                projection(app, app, data, run)
+
+        with protected():
+            transaction(lambda: publish(stage, 1, revision), validate,
+                        lambda: publish(tree, 0, previous), previous, revision)

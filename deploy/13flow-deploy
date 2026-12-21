@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -248,8 +249,17 @@ def check_services():
         require(unit(service, "ActiveState") == "active", "Service inactif " + service)
 
 
+def check_jobs():
+    # A scheduled job may pin the deployed revision, even outside its data lock.
+    busy = run("systemctl", "list-units", "--no-legend", "--plain", "--no-pager",
+               "--state=activating,active,reloading,deactivating",
+               "13flow-history*.timer", "13flow-history*.service",
+               "13flow-trump-evidence.service", capture=True)
+    require(not busy.strip(), "Traitement programmé ou actif. Activation reportée.")
+
+
 def postflight(probe, operator, watch, sha, stream, head):
-    run("bash", "deploy/smoke-public.sh", cwd=APP, user="flowapp", env={"EXPECTED_SHA": sha})
+    run("bash", "deploy/smoke-public.sh", cwd=APP, user="flowapp", env={"EXPECTED_SHA": sha}, timeout=300)
     run("./runtime/node", "--input-type=module", "-", sha, stream, str(head),
         user=operator, cwd=watch, input=probe, timeout=180)
     check_services()
@@ -292,6 +302,11 @@ def install_launcher():
     print("Lanceur installé et vérifié dans", directory)
 
 
+def rolling(source, previous, sha, validate):
+    module = runpy.run_path(str(source / "deploy/rolling.py"))
+    module["deploy"](source, previous, sha, validate, check_jobs, run, APP, DATA, VERSION, WORKER)
+
+
 def activate(sha, check, operator, *, install=False, add_funds=False):
     require(not install or (check and sha is None), "Installation seule, sans déploiement.")
     require(not add_funds or not check, "L'ajout de fonds nécessite un déploiement.")
@@ -302,6 +317,8 @@ def activate(sha, check, operator, *, install=False, add_funds=False):
         if check and sha is None:
             sha = previous
         changed = previous != sha
+        if changed and not check:
+            check_jobs()
         source = checkout(Path(tmp), sha, previous) if changed else APP
         if changed and add_funds:
             # The staged activator owns the Watch, release and ingest locks.
@@ -320,6 +337,7 @@ def activate(sha, check, operator, *, install=False, add_funds=False):
         # A dry run only executes the already trusted reader probe.
         probe_path = Path(__file__).with_name("smoke-watch.mjs") if check else source / "deploy/smoke-watch.mjs"
         probe = probe_path.read_bytes()
+        previous_probe = (APP / "deploy/smoke-watch.mjs").read_bytes() if changed and not check else probe
         WATCH_LOCK.parent.mkdir(mode=0o700, exist_ok=True)
         trusted(WATCH_LOCK.parent, True)
         # A check of the live API must neither block nor interrupt SEC ingestion.
@@ -338,28 +356,22 @@ def activate(sha, check, operator, *, install=False, add_funds=False):
             digest = verify_watch(watch, operator)
             print(f"Watch {watch.name} vérifié", flush=True)
             require(producer() == (previous, stream, head), "13FLOW a changé pendant la préparation.")
-            if deploy:
-                print(f"Sauvegarde et déploiement de {sha}", flush=True)
-                run("bash", source / "deploy/deploy-code-safe.sh", "--zen", cwd=source,
-                    env={"SHA": sha, "SRC": str(source), "HOME": "/root"})
-                print("Code activé, vérifications publiques en cours.", flush=True)
-            else:
-                print("Contrôle seul. Aucun redémarrage.", flush=True)
             expected = previous if check else sha
-            try:
-                postflight(probe, operator, watch, expected, stream, head)
+
+            def validate(revision):
+                postflight(previous_probe if revision == previous else probe,
+                           operator, watch, revision, stream, head)
                 require(watch_release(home) == watch and verify_watch(watch, operator) == digest,
                         "Watch a changé pendant les contrôles.")
                 current = producer()
-                require(current[0] == expected and current[1] == stream and current[2] >= head,
+                require(current[0] == revision and current[1] == stream and current[2] == head,
                         "Version ou journal 13FLOW incohérent après les contrôles.")
-                require(not read_only or current[2] == head,
-                        "Le journal a avancé pendant la vérification. Relancer --check après la collecte.")
-            except Exception:
-                if deploy:
-                    print("Code activé, contrôle final en échec. Relancer le même SHA pour revérifier.",
-                          file=sys.stderr)
-                raise
+
+            if deploy:
+                rolling(source, previous, sha, validate)
+            else:
+                print("Contrôle seul. Aucun redémarrage.", flush=True)
+                validate(expected)
             print(f"13FLOW vérifié {expected}, Watch conservé {watch.name}")
             if install:
                 install_launcher()

@@ -1,6 +1,10 @@
 """Share public read models before forking. Never preload the Pro application."""
 import os
+import importlib
+from pathlib import Path
+import re
 import sqlite3
+import sys
 import time
 
 
@@ -24,3 +28,22 @@ def on_starting(server):
             ready = False
         server.log.info("public_market_warm ready=%s cpu_ms=%.1f", ready,
                         (time.process_time() - start) * 1000)
+
+
+def on_reload(server):
+    # HUP keeps the listening socket but also retains the preloaded WSGI object.
+    # Only an explicit release changes the application; existing workers retain
+    # their own module dictionaries until their requests finish.
+    marker = Path(__file__).with_name(".reload-revision")
+    if not marker.exists():
+        return
+    revision = marker.read_text().strip()
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid release revision")
+    os.environ["SMARTMONEY_GIT_SHA"] = revision
+    importlib.invalidate_caches()
+    for name in tuple(sys.modules):
+        if name in ("wsgi", "smartmoney") or name.startswith("smartmoney."):
+            del sys.modules[name]
+    server.app.callable = None
+    on_starting(server)

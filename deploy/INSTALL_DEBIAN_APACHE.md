@@ -419,12 +419,14 @@ la version en service, sans téléchargement Git ni redémarrage, utilisez
   Les fichiers de transfert peuvent être absents. Si une archive ou son empreinte
   subsiste dans `~/l0gwatch-incoming` ou son sous-dossier au nom du commit, la paire
   doit être complète, valide et contenir le même manifeste.
-- Avant tout arrêt, la commande sauvegarde l'application et ses configurations dans
-  `/var/backups/13flow-deploy`. Elle affiche le chemin de sauvegarde. Une erreur pendant
-  l'activation locale déclenche la restauration du code et des configurations.
-- Elle actualise le panel hors ligne et contrôle la version publique, Confluence sur
-  30, 90 et 180 jours, le journal et les pages avec le lecteur Watch installé.
-  Une erreur de contrôle public laisse le code activé et renvoie un échec.
+- Pour une livraison de code, la commande teste d’abord la version candidate en privé.
+  Elle refuse une modification des dépendances ou du service MCP et reporte la bascule
+  si un traitement historique est programmé ou actif. Elle sauvegarde le code et
+  les configurations de version puis renouvelle les workers sans fermer les sockets.
+- Le panel existant est conservé. La procédure contrôle la version publique, Confluence
+  sur 30, 90 et 180 jours, le journal et les pages avec le lecteur Watch installé.
+  En cas d’échec, elle rétablit le code et les révisions précédents et les vérifie.
+  Un retour arrière non validé nécessite une intervention.
   Relancer la commande avec la version déjà servie répète les contrôles sans
   sauvegarde, recalcul ni redémarrage.
 

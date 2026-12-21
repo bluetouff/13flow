@@ -65,7 +65,7 @@ Path("staged").write_text(previous + " " + sha)
         work.mkdir()
         return zen["checkout"](work, target, previous)
     assert (checkout("ok", new, old) / "requirements.txt").read_text() == "unchanged"
-    zen.update(producer=lambda: (old, STREAM, 149),
+    zen.update(producer=lambda: (old, STREAM, 149), check_jobs=lambda: None,
                pwd=SimpleNamespace(getpwnam=lambda _: SimpleNamespace(pw_dir=str(tmp_path))))
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(tmp_path)
@@ -236,14 +236,14 @@ def scenario(zen, tmp_path, monkeypatch):
     (tmp_path / "edgar-ingest.lock").touch()
     events = []
     producer = [OLD, STREAM, 149]
-    def deploy(*argv, **kw):
-        assert argv[0] == "bash" and argv[1].name == "deploy-code-safe.sh" and argv[-1] == "--zen"
-        assert kw["env"]["SHA"] == NEW
+    def deploy(source, before, sha, validate):
+        assert (source, before, sha) == (ROOT, OLD, NEW)
         with pytest.raises(RuntimeError, match="occupé"):
             with zen["lock"](zen["WATCH_LOCK"]):
                 pytest.fail("unlocked")
         events.append("deploy")
         producer[0] = NEW
+        validate(sha)
     def verify(probe, operator, watch, sha, stream, head):
         assert (sha, stream, head) == tuple(producer)
         events.append("checked")
@@ -256,7 +256,7 @@ def scenario(zen, tmp_path, monkeypatch):
                checkout=lambda *args: events.append("checkout") or ROOT,
                producer=lambda: tuple(producer), check_services=lambda: None,
                watch_release=lambda home: home / "watch", verify_watch=lambda *a: "digest",
-               unit=lambda *a: "inactive", postflight=verify, run=deploy)
+               unit=lambda *a: "inactive", postflight=verify, rolling=deploy, check_jobs=lambda: None)
     return events
 
 
@@ -386,7 +386,18 @@ def test_watch_change_after_deploy_is_not_success(zen, scenario, capsys):
         zen["activate"](NEW, False, "operator")
     output = capsys.readouterr()
     assert "13FLOW vérifié" not in output.out
-    assert "Code activé, contrôle final en échec" in output.err
+
+
+def test_scheduled_job_blocks_changes_only(zen, scenario):
+    def blocked():
+        raise RuntimeError("scheduled")
+    zen["check_jobs"] = blocked
+    for add in (True, False):
+        with pytest.raises(RuntimeError, match="scheduled"):
+            zen["activate"](NEW, False, "operator", add_funds=add)
+    assert not scenario
+    zen["activate"](None, True, "operator")
+    assert scenario == ["checked"]
 
 
 def test_check_does_not_run_candidate_probe(zen, scenario, tmp_path):

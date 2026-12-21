@@ -9,6 +9,11 @@
 #   sudo SHA=<git-sha> SRC=/tmp/13flow-$SHA /opt/13flow/deploy/deploy-code-safe.sh
 set -Eeuo pipefail
 
+if [[ ${1:-} == --zen ]]; then
+  echo "Code release requires the updated coordinated launcher. No changes made." >&2
+  exit 2
+fi
+
 APP_DIR=${APP_DIR:-/opt/13flow}
 SRC=${SRC:-}
 SHA=${SHA:-}

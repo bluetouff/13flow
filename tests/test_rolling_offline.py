@@ -1,0 +1,137 @@
+"""Exercise a real prefork server on a private socket, without host services."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import pytest
+
+from deploy import rolling
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OLD, NEW = "1" * 40, "2" * 40
+
+
+@pytest.mark.parametrize("failure", [OSError, RuntimeError, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("during", ["install", "postflight"])
+def test_rollback(failure, during):
+    log = []
+
+    def install():
+        log.append("install")
+        if during == "install":
+            raise failure
+
+    def verify(rev):
+        log.append(rev)
+        if rev == NEW:
+            raise failure
+
+    with pytest.raises(failure):
+        rolling.transaction(install, verify, lambda: log.append("restore"), OLD, NEW)
+    assert log[-2:] == ["restore", OLD]
+
+
+def test_rollback_failure_is_not_success():
+    def fail(*args):
+        raise ValueError
+    with pytest.raises(RuntimeError, match="non validé"):
+        rolling.transaction(lambda: None, fail, lambda: None, OLD, NEW)
+
+
+def test_candidate_rejects_private_body_without_echoing_it(capsys):
+    def fake(*args, **kwargs):
+        if args[-1].endswith("/api/version"):
+            return json.dumps(dict(git_sha=NEW, public_state="LIVE")).encode() + b"200"
+        return b"<footer>private-canary</footer>200"
+
+    with pytest.raises(PermissionError) as err:
+        rolling.probe("", NEW, fake, screen=lambda body: "private-canary" in body)
+    assert "private-canary" not in str(err.value) + str(capsys.readouterr())
+    with pytest.raises(RuntimeError):
+        rolling.probe("", OLD, fake)
+
+
+def test_busy_job_detected_without_disclosing_job_details():
+    import runpy
+    check = runpy.run_path(str(ROOT / "deploy/13flow-deploy"))["check_jobs"]
+    check.__globals__["run"] = lambda *a, **k: b""
+    check()
+    check.__globals__["run"] = lambda *a, **k: b"private-canary"
+    with pytest.raises(RuntimeError) as err:
+        check()
+    assert "private-canary" not in str(err.value)
+
+
+@pytest.mark.parametrize("preload", [True, False])
+def test_live_reload_and_reversion(tmp_path, preload, monkeypatch):
+    config = (ROOT / "gunicorn.conf.py").read_text()
+    (tmp_path / "gunicorn.conf.py").write_text(config.split("def on_reload")[0])
+    package = tmp_path / "smartmoney"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    module = package / "sample.py"
+    module.write_text("version = 'old'")
+    (tmp_path / "wsgi.py").write_text("""
+import os, json
+from smartmoney.sample import version
+def app(env, start_response):
+    start_response('200 OK', [('Content-Type','application/json')])
+    return [json.dumps(dict(git_sha=os.environ['SMARTMONEY_GIT_SHA'],
+                            public_state='LIVE', code=version)).encode()]
+""")
+    env = dict(os.environ, SMARTMONEY_DB_READONLY="1", SMARTMONEY_PRO_API=str(int(not preload)),
+               SMARTMONEY_GIT_SHA=OLD, PYTHONDONTWRITEBYTECODE="1")
+    with tempfile.TemporaryDirectory(dir="/tmp") as work:
+        env["HOME"] = work
+        def workers(name, run):
+            return proc.pid, set(subprocess.check_output(["pgrep", "-P", str(proc.pid)]).split())
+        monkeypatch.setattr(rolling, "workers", workers)
+        sock = Path(work) / "test.sock"
+        def execute(*args, **kw):
+            if args[0] == "systemctl":
+                assert args[1:4] == ("kill", "--kill-whom=main", "--signal=HUP")
+                proc.send_signal(signal.SIGHUP)
+                return
+            return subprocess.check_output([args[0], args[1], "--unix-socket", sock, *args[2:]],
+                                           stderr=subprocess.DEVNULL)
+
+        def request():
+            return json.loads(execute("curl", "-qfsS", "--max-time", "3", "http://localhost/"))
+
+        observed = []
+        stop = threading.Event()
+        def observe():
+            while not stop.is_set():
+                try:
+                    result = request()
+                    observed.append((result["git_sha"], result["code"]))
+                except Exception:
+                    observed.append("error")
+
+        with subprocess.Popen([sys.executable, "-m", "gunicorn", "-w", "2", "--bind",
+                               "unix:" + str(sock), "wsgi:app"], cwd=tmp_path, env=env) as proc:
+            watcher = threading.Thread(target=observe)
+            try:
+                rolling.await_ready(request, lambda: proc.poll() is None, 6)
+                watcher.start()
+                (tmp_path / "gunicorn.conf.py").write_text(config)
+                for revision, label in ((NEW, "new"), (OLD, "old")):
+                    module.write_text(f"version = '{label}'")
+                    rolling.refresh_workers(tmp_path, revision, [("sample", "http://localhost")], execute)
+                    time.sleep(.2)
+                    assert request()["code"] == label
+                    assert not (tmp_path / ".reload-revision").exists()
+            finally:
+                stop.set()
+                if watcher.ident:
+                    watcher.join(5)
+                proc.terminate()
+        assert set(observed) == {(OLD, "old"), (NEW, "new")}
+        print("requests:", len(observed))
