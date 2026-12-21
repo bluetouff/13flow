@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import logging
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -129,6 +130,15 @@ def plan(store, funds, client, today, max_quarters=2):
                 if len(history) >= max_quarters and filed < min(history):
                     continue
                 selected.setdefault(cik, {})[acc] = identity
+    # This legacy seed identifies Sequoia Fund Inc. (N-CEN), not its 13F
+    # manager Ruane, Cunniff & Goldfarb L.P. (CIK 0001720792). Never substitute
+    # a different filer or change the published registry during a daily poll.
+    sequoia = "0000089043"
+    if sequoia in selected and roster[sequoia].label == "Ruane Cunniff":
+        if selected[sequoia] or sequoia in tracked:
+            raise ValueError("Sequoia 13F identity requires reconciliation")
+        logging.getLogger(__name__).warning("Sequoia Fund 0000089043 has no indexed 13F. Ruane entry deferred.")
+        del selected[sequoia]
     return [(roster[cik], selected[cik]) for cik in sorted(selected)]
 
 

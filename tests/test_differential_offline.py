@@ -140,3 +140,34 @@ def test_rejects_stale_truncated_or_misdirected_index():
         parse(gzip.compress(gzip.decompress(data).replace(b"edgar/data/", b"other/")))
     with pytest.raises(ValueError, match="Stale"):
         parse(archive(date(2026, 6, 20), []))
+
+
+def test_daily_only_defers_empty_sequoia_seed_without_changing_registry(tmp_path, monkeypatch, caplog):
+    from dataclasses import replace
+    from smartmoney.registry import active_ciks, by_label
+
+    seed_fund = by_label("Ruane Cunniff")
+    before = active_ciks()
+    path = tmp_path / "market.db"
+    with Store(str(path)) as store:
+        seed(store)
+    client = Archive()
+    filing = client.add(Q2, [(AAPL, 12, 1, "")])
+    rows = []
+    monkeypatch.setattr(delta, "fetch_index", lambda _, k: (
+        archive(TODAY, []) if k == (2026, 3) else archive(date.fromisoformat(Q2), rows)))
+
+    def sync():
+        return delta.sync(client, path, [seed_fund, FUND], resolver_factory=lambda: None, today=TODAY)
+
+    with pytest.raises(ValueError, match="No current filing"):
+        delta.sync(Archive(), path, [FUND], resolver_factory=None, today=TODAY)
+    rows.append(filing)
+    assert sync() == 1 and sync() == 0
+    assert "0000089043" in caplog.text and client.listed == [filing.cik]
+    assert active_ciks() == before
+    with Store(str(path), read_only=True) as db:
+        assert not db.stored_accessions("0000089043") and not db.stored_accessions("0001720792")
+    rows.append(replace(filing, cik="0000089043", accession="0000089043-26-000001"))
+    with pytest.raises(ValueError, match="Sequoia 13F identity"):
+        sync()
