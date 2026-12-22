@@ -11,6 +11,7 @@ import pytest
 import requests
 
 from smartmoney import trump_anomaly, trump_context, trump_evidence as evidence, trump_evidence_refresh as job
+from smartmoney import trump_history_diagnostics as diagnostics
 from smartmoney import trump_nearby, trump_obligations as history, trump_obligations_refresh as worker
 from smartmoney import trump_spending_pause as pause
 from smartmoney.confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending
@@ -95,6 +96,20 @@ def row(e):
 def test_unreconciled_history_never_becomes_a_value(response):
     with pytest.raises(ValueError):
         worker.single(lambda *args: response, award(), TODAY)
+
+
+@pytest.mark.parametrize("rows,code", [
+    ([], "NO_ACTIONS"), ([None], "ROW"), ([tx("B1")], "TRANSACTION_ID"),
+    ([tx(mod="P1")], "NO_ORIGINAL"), ([tx(), tx(mod="00")], "MULTIPLE_ORIGINALS"),
+    ([tx(), tx(mod="P1"), tx(mod="P1")], "DUPLICATE"),
+    ([tx(when=day(0))], "BEFORE_SIGNING"), ([tx(when=day(2))], "ORIGINAL_DATE"),
+    ([tx(), tx(mod="P1", when="2026-08-01")], "AFTER_CUTOFF"),
+    ([tx(amount="10.001")], "PRECISION"), ([tx(amount=10)], "TOTAL"),
+])
+def test_exact_rejection_codes(rows, code):
+    with pytest.raises(history.Rejected) as exc:
+        worker.single(lambda *args: reply(*rows), award(), TODAY)
+    assert exc.value.reason.name == code
 
 
 def test_batches_use_full_award_id_and_recipient_and_split_instead_of_skipping_pages():
@@ -230,8 +245,11 @@ def test_unreconciled_award_does_not_block_independent_histories(tmp_path, monke
     monkeypatch.setattr(job, "_raw", fetch)
     report = job.collect(tmp_path, db, "User test@offline.test", 1, ("history",))
     assert report["new"] == 2 and report["unreconciled"] == report["history_error"] == 1
+    assert report["rejection_reasons"] == {"TOTAL": 1}
     api = client(tmp_path, monkeypatch)
-    row = api.get(TARGET + "&sort=cross&q=X00").json["rows"][0]["cross"]
+    public = api.get(TARGET + "&sort=cross&q=X00")
+    assert b"rejection_reasons" not in public.data and b'"TOTAL"' not in public.data
+    row = public.json["rows"][0]["cross"]
     assert row["history"]["verified"] == 1 and row["quarter_usd"] is None
     assert row["previous_usd"] == "90"
 
@@ -279,6 +297,15 @@ def test_empty_batch_checks_exact_awards_without_accepting_missing_history():
     result = dict(worker._batch(fetch, [a, b], TODAY))
     assert result[a["id"]] is None and result[b["id"]]
     assert calls == ["search/spending_by_transaction/", "transactions/", "transactions/"]
+
+
+def test_similar_number_with_different_full_id_is_not_an_empty_search_or_a_match():
+    a, b = award(), award("A2")
+    other = dict(a, id=a["id"] + "X")
+    reasons = {}
+    result = dict(worker._batch(lambda *args: reply(row(other), row(b)), [a, b], TODAY, reasons=reasons))
+    assert result[a["id"]] is None and result[b["id"]]
+    assert reasons == {a["id"]: history.Reason.NO_MATCH}
 
 
 @pytest.mark.parametrize("extra,expected", [
@@ -350,11 +377,13 @@ def test_resume_requires_and_reuses_all_394_with_no_retry_of_isolated_award_in_a
     assert blocked["id"] not in histories
 
 
-@pytest.mark.parametrize("changed", [
-    {"Recipient UEI": "XXXXXXXXXXXX"}, {"Award ID": "OTHER"}, {"Mod": None},
-    {"Action Date": "2026-02-31"}, {"Transaction Amount": True}, {"Transaction Amount": "0.001"},
+@pytest.mark.parametrize("changed,code", [
+    ({"Recipient UEI": ""}, "RECIPIENT_MISSING"), ({"Award ID": None}, "NUMBER_MISSING"),
+    ({"Recipient UEI": "XXXXXXXXXXXX"}, "RECIPIENT"), ({"Award ID": "OTHER"}, "NUMBER_MISMATCH"),
+    ({"Mod": None}, "MODIFICATION"), ({"Action Date": "2026-02-31"}, "DATE"),
+    ({"Transaction Amount": True}, "AMOUNT"), ({"Transaction Amount": "0.001"}, "PRECISION"),
 ])
-def test_one_bad_amendment_disqualifies_its_entire_award_only(changed):
+def test_one_bad_amendment_disqualifies_its_entire_award_only(changed, code):
     a, b = award(), award("A2")
     bad = {**row(a), "Mod": "P1", "Transaction Amount": "0", **changed}
     calls = []
@@ -363,9 +392,30 @@ def test_one_bad_amendment_disqualifies_its_entire_award_only(changed):
         calls.append(path)
         return reply(row(a), bad, row(b))
 
-    result = dict(worker._batch(grouped, [a, b], TODAY))
+    reasons = {}
+    result = dict(worker._batch(grouped, [a, b], TODAY, reasons=reasons))
+    assert reasons == {a["id"]: history.Reason[code]}
     assert result[a["id"]] is None and result[b["id"]] == [[b["date"], "0", "10.01"]]
     assert calls == ["search/spending_by_transaction/"]
+
+
+def test_split_keeps_known_mismatch_and_skips_a_second_lookup():
+    a, b = award(), award("A2")
+    calls = []
+
+    def fetch(path, payload):
+        calls.append(path)
+        if path.startswith("search/"):
+            bad = {**row(a), "Recipient UEI": None}
+            return reply(bad, *([row(b)] * 99), more=True)
+        assert payload["award_id"] == b["id"]
+        return reply(tx("A2"))
+
+    reasons = {}
+    result = dict(worker._batch(fetch, [a, b], TODAY, reasons=reasons))
+    assert result[a["id"]] is None and result[b["id"]]
+    assert reasons == {a["id"]: history.Reason.RECIPIENT_MISSING}
+    assert len(calls) == 2
 
 
 def test_large_cohort_keeps_peers_and_next_issuer_without_requerying_rejects(tmp_path, monkeypatch):
@@ -394,6 +444,7 @@ def test_large_cohort_keeps_peers_and_next_issuer_without_requerying_rejects(tmp
     report = job.collect(tmp_path, db, "User test@offline.test", 1, ("history",))
     assert [len(batch) for batch in calls] == [40, 40, 22, 40, 40, 23]
     assert report["new"] == 164 and report["remaining"] == report["unreconciled"] == 41
+    assert report["rejection_reasons"] == {"RECIPIENT": 1, "EMPTY_SEARCH": 40}
     assert report["history_error"] == 1 and "provider_paused" not in report
     saved = json.loads((tmp_path / history.FILE).read_bytes())["data"]["issuers"]
     assert len(saved["X01"]["awards"]) == 103
@@ -439,7 +490,7 @@ def test_invalid_award_survives_slice_boundary_without_blocking_others(tmp_path,
     assert pause.load(work)["until"] == 0
 
 
-@pytest.mark.parametrize("failure", ["pagination", "refusal", "invalid_json", "empty"])
+@pytest.mark.parametrize("failure", ["pagination", "refusal", "invalid_json", "empty", "timeout"])
 def test_provider_failures_stop_all_requests_even_after_an_isolated_error(tmp_path, monkeypatch, failure, capsys):
     db, _ = fixture(tmp_path)
     calls = []
@@ -457,6 +508,8 @@ def test_provider_failures_stop_all_requests_even_after_an_isolated_error(tmp_pa
             raise requests.HTTPError(response=r)
         if failure == "invalid_json":
             return b"{"
+        if failure == "timeout":
+            raise requests.Timeout()
         return json.dumps(reply()).encode()
 
     monkeypatch.setattr(job, "_raw", fetch)
@@ -469,6 +522,11 @@ def test_provider_failures_stop_all_requests_even_after_an_isolated_error(tmp_pa
     minimum = 90000 if failure == "refusal" else pause.HOUR
     assert pause.load(tmp_path / "trump-evidence")["until"] >= datetime.now(timezone.utc).timestamp() + minimum - 10
     assert not (tmp_path / history.FILE).exists()
+    lines = diagnostics.diagnose(tmp_path, datetime.now(timezone.utc), details=True)
+    assert "USAspending en pause" in lines[0] and "0/3" in lines[1]
+    assert "TRANSACTION_ID" in lines[-3]
+    for line in lines[-2:]:
+        assert ("NO_ACTIONS" if failure == "empty" else "Sans trace de rejet") in line
 
 
 def test_split_page_preserves_progress_on_pause_then_recovers_only_due_awards(tmp_path):
@@ -501,15 +559,77 @@ def test_split_page_preserves_progress_on_pause_then_recovers_only_due_awards(tm
     now = datetime.now(timezone.utc)
     first = run(now)
     assert first["provider_paused"] == first["unreconciled"] == 1 and first["new"] == 19
+    diagnostic = checkpoint.directory / worker.REJECTIONS
+    assert diagnostic.stat().st_mode & 0o777 == 0o640
+    lines = diagnostics.diagnose(tmp_path, now, details=True)
+    assert any(award("A0")["id"] in line and "AMOUNT" in line for line in lines)
     assert run(now)["provider_paused"] == 1 and list(map(len, calls)) == [40, 20, 20]
     deadline = pause.load(checkpoint.directory)["until"]
     resumed = run(datetime.fromtimestamp(deadline, timezone.utc))
     assert resumed["remaining"] == resumed["deferred"] == 1 and resumed["new"] == 22
     assert set(calls[-1]) == {f"A{i}" for i in range(20, 42)}
     until, = worker._deferred(checkpoint.directory / worker.DEFERRED, deadline).values()
+    due = diagnostics.diagnose(tmp_path, datetime.fromtimestamp(until, timezone.utc))[-1]
+    assert "AMOUNT" in due and "report actif" not in due
     done = run(datetime.fromtimestamp(until, timezone.utc))
     assert done["reused"] == 41 and done["new"] == 1 and done["remaining"] == 0
     assert calls[-1] == ["A0"] and len(calls) == 5
+    assert worker._rejections(diagnostic) == {}
+
+
+def test_legacy_deadline_is_not_a_known_reason_and_diagnosis_is_read_only(tmp_path, monkeypatch, capsys):
+    _, doc = fixture(tmp_path)
+    issuer = doc["issuers"]["X00"]
+    token = worker._retry_key(issuer, issuer["contracts"]["events"][1])
+    work = tmp_path / "trump-evidence"
+    work.mkdir(exist_ok=True)
+    until = int(datetime.now(timezone.utc).timestamp()) + pause.HOUR
+    (work / worker.DEFERRED).write_text(json.dumps(evidence.seal({token: until})))
+    monkeypatch.setattr(requests.Session, "request", lambda *a, **k: pytest.fail("Network request"))
+    before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")}
+    diagnostics.main(["--directory", str(tmp_path), "--details"])
+    output = capsys.readouterr().out
+    assert "État de la pause globale inconnu" in output and "0/3 · manquants 3" in output
+    rows = [line for line in output.splitlines() if "CONT_AWD_" in line]
+    assert len(rows) == 3 and sum("Sans trace de rejet" in line for line in rows) == 2
+    assert "motif non enregistré" in rows[0] and "report actif" in rows[0]
+    assert {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")} == before
+    path = work / worker.REJECTIONS
+    path.write_text(json.dumps(evidence.seal({token: [until - 1, "TOTAL"]})))
+    assert "TOTAL" not in " ".join(diagnostics.diagnose(tmp_path, datetime.now(timezone.utc)))
+    path.write_text(json.dumps(evidence.seal({token: [until, "TOTAL"]})))
+    lines = diagnostics.diagnose(tmp_path, datetime.now(timezone.utc))
+    assert any("TOTAL" in line and "report actif" in line for line in lines)
+    assert "CONT_AWD_" not in " ".join(lines)
+    issuer["contracts"]["events"][1]["amount_usd"] = "900"
+    (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(doc)))
+    changed = " ".join(diagnostics.diagnose(tmp_path, datetime.now(timezone.utc)))
+    assert "TOTAL" not in changed and "report actif" not in changed
+
+
+def test_bad_diagnostics_never_change_backoff_or_publish_a_rejection(tmp_path, monkeypatch, capsys):
+    db, _ = fixture(tmp_path)
+    work = tmp_path / "trump-evidence"
+    work.mkdir(exist_ok=True)
+    path = work / worker.REJECTIONS
+    path.write_text(json.dumps(evidence.seal({"a" * 64: [123, "untrusted-value"]})))
+    with pytest.raises(SystemExit, match="Diagnostic interrompu"):
+        diagnostics.main(["--directory", str(tmp_path)])
+    calls = []
+
+    def fetch(*args, payload, **kw):
+        calls.append(payload["award_id"])
+        if payload["award_id"] == award()["id"]:
+            return json.dumps(reply(tx(amount="untrusted-value"))).encode()
+        return response(payload)
+
+    monkeypatch.setattr(job, "_raw", fetch)
+    report = job.collect(tmp_path, db, "User test@offline.test", 1, ("history",))
+    assert report["rejection_reasons"] == {"AMOUNT": 1} and report["diagnostic_error"] == 1
+    again = job.collect(tmp_path, db, "User test@offline.test", 1, ("history",))
+    assert again["reused"] == 2 and again["deferred"] == 1 and len(calls) == 3
+    assert "untrusted-value" not in capsys.readouterr().out
+    assert b"untrusted-value" not in (tmp_path / history.FILE).read_bytes()
 
 
 def test_invalid_local_number_is_never_sent_and_damaged_checkpoint_blocks_requests(tmp_path, monkeypatch):

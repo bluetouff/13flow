@@ -877,6 +877,26 @@ than two awards never expand into individual requests. Use
 `--history-only --min-reused-histories N` with the last verified total
 to prevent a restart with fewer reusable histories.
 
+For a read-only diagnosis on the server, run from `/opt/13flow`
+
+```bash
+sudo -u flowapp .venv/bin/python -B -m smartmoney.trump_history_diagnostics
+```
+
+Add `--details` for the signing date and full award ID of each missing history.
+The report groups gaps by issuer, window, year, last known rejection and active
+UTC deadline. It reads local snapshots only, even during a provider pause.
+An older deferral may have no recorded reason. A gap without a rejection record
+does not establish whether the award was requested. A provider interruption
+never counts as an award rejection.
+
+Each slice logs new counts by code in `rejection_reasons`. The private
+`trump-evidence/obligations-rejections-v1.json` retains the first validation
+failure from the last rejected attempt for the same issuer, cutoff and award.
+It stores no raw responses and supplies neither amounts nor retry permissions.
+Only a fully reconciled history closes a gap. A `diagnostic_error` means the
+private record could not be updated. Retry deadlines remain independent.
+
 An award needs an original transaction, unique modifications, a complete
 response and a sum that matches the award to the cent. Negative adjustments
 reduce obligations. The amounts are neither payments nor contract ceilings.

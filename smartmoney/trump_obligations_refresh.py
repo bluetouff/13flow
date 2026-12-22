@@ -5,7 +5,7 @@ import json
 import math
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -17,38 +17,41 @@ from .confluence_cache import database_stamp, read_cache, snapshot_stamp
 from .confluence_checkpoint import ConfluencePending, atomic_json
 from .trump import read_panel
 from .trump_anomaly import WEEKS
+from .trump_obligations import Reason, Rejected
 
 BATCH = 40
 DEFERRED = "obligations-deferred-v1.json"
+REJECTIONS = "obligations-rejections-v1.json"
 MAX_EMPTY_PAGES = 3
 MAX_EXACT_LOOKUPS = 2
 FIELDS = ["Award ID", "Mod", "Action Date", "Transaction Amount", "Recipient UEI"]
 AWARD_NUMBER = re.compile(r"[A-Z0-9-]{1,60}")
-INVALID_ROW = (ValueError, KeyError, TypeError, ArithmeticError, AttributeError)
-
-
-class Unreconciled(ValueError):
-    """A dated award changed or cannot be reconciled. Keep unrelated awards usable."""
-
-
-def _verified(award, through, actions):
-    try:
-        return history.verify(award, through, sorted(actions))
-    except ValueError as exc:
-        raise Unreconciled("Unverified award actions") from exc
 
 
 def _action(day, mod, value):
-    if isinstance(value, str):
-        value = evidence.decimal(value, signed=True)
+    if not isinstance(mod, str) or not history.MOD.fullmatch(mod):
+        raise Rejected(Reason.MODIFICATION)
+    try:
+        evidence.day(day)
+    except ValueError:
+        raise Rejected(Reason.DATE) from None
+    try:
+        if isinstance(value, str):
+            value = evidence.decimal(value, signed=True)
+    except ValueError:
+        raise Rejected(Reason.AMOUNT) from None
     if (type(value) not in (int, Decimal) or not Decimal(value).is_finite()
-            or not -16 <= Decimal(value).as_tuple().exponent <= 20 or not isinstance(mod, str)):
-        raise ValueError("Invalid obligation")
-    return [evidence.day(day), mod, format(Decimal(value), "f")]
+            or not -16 <= Decimal(value).as_tuple().exponent <= 20):
+        raise Rejected(Reason.AMOUNT)
+    return [day, mod, format(Decimal(value), "f")]
 
 
 class InvalidPage(ValueError):
     """A source-level failure, distinct from an individual award rejection."""
+
+
+class UnattributablePage(InvalidPage):
+    """A transaction has no usable full award ID."""
 
 
 def _page(doc, limit):
@@ -64,35 +67,36 @@ def _page(doc, limit):
 def single(federal, award, through):
     try:
         _, _, number, agency, parent, parent_agency = award["id"].split("_")
-    except ValueError as exc:
-        raise Unreconciled("Invalid award identity") from exc
+    except ValueError:
+        raise Rejected(Reason.AWARD_ID) from None
     if award["number"] != number:
-        raise Unreconciled("Invalid award identity")
+        raise Rejected(Reason.NUMBER_MISMATCH)
     limit = history.MAX_ACTIONS
     result = federal("transactions/", {"award_id": award["id"], "page": 1, "limit": limit})
     rows, more = _page(result, limit)
     if more:
-        raise Unreconciled("Incomplete federal transaction page")
+        raise Rejected(Reason.TOO_MANY)
     actions = []
-    try:
-        for row in rows:
-            day, mod, usd = _action(row["action_date"], row["modification_number"], row["federal_action_obligation"])
-            prefix = f"CONT_TX_{agency}_{parent_agency}_{number}_{mod}_{parent}_"
-            if not row["id"].startswith(prefix) or not re.fullmatch(r"[0-9]+", row["id"][len(prefix):]):
-                raise ValueError("Award transaction mismatch")
-            actions.append([day, mod, usd])
-    except INVALID_ROW as exc:
-        raise Unreconciled("Invalid award transaction") from exc
-    return _verified(award, through, actions)
+    for row in rows:
+        if not isinstance(row, dict):
+            raise Rejected(Reason.ROW)
+        day, mod, usd = _action(row.get("action_date"), row.get("modification_number"),
+                                row.get("federal_action_obligation"))
+        prefix = f"CONT_TX_{agency}_{parent_agency}_{number}_{mod}_{parent}_"
+        key = row.get("id")
+        if not isinstance(key, str) or not key.startswith(prefix) or not re.fullmatch(r"[0-9]+", key[len(prefix):]):
+            raise Rejected(Reason.TRANSACTION_ID)
+        actions.append([day, mod, usd])
+    return history.verify(award, through, sorted(actions))
 
 
-def _pages(federal, awards, through):
+def _pages(federal, awards, through, *, allow_fallback=True):
     # Keep each query to one complete page. Never stitch together ambiguous date ties.
     if len(awards) == 1:
         try:
             result = single(federal, awards[0], through)
-        except Unreconciled:
-            result = None
+        except Rejected as error:
+            result = error.reason
         yield {awards[0]["id"]: result}
         return
     wanted = {e["id"]: e for e in awards}
@@ -102,26 +106,37 @@ def _pages(federal, awards, through):
                "fields": FIELDS, "page": 1, "limit": 100, "sort": "Action Date", "order": "asc"}
     rows, more = _page(federal("search/spending_by_transaction/", payload), 100)
     grouped = defaultdict(list)
-    invalid = set()
+    invalid = {}
     for row in rows:
         key = row.get("generated_internal_id") if isinstance(row, dict) else None
         if not isinstance(key, str) or not evidence.AWARD.fullmatch(key):
-            raise InvalidPage("Unattributable award transaction")
+            raise UnattributablePage("Unattributable award transaction")
         if key not in wanted:  # A PIID alone need not uniquely identify the award.
             continue
         try:
-            if row["Award ID"] != wanted[key]["number"] or row["Recipient UEI"] != wanted[key]["uei"]:
-                raise ValueError("Award recipient mismatch")
-            grouped[key].append(_action(row["Action Date"], row["Mod"], row["Transaction Amount"]))
-        except INVALID_ROW:
+            if row.get("Award ID") in (None, ""):
+                raise Rejected(Reason.NUMBER_MISSING)
+            if row.get("Award ID") != wanted[key]["number"]:
+                raise Rejected(Reason.NUMBER_MISMATCH)
+            if row.get("Recipient UEI") in (None, ""):
+                raise Rejected(Reason.RECIPIENT_MISSING)
+            if row.get("Recipient UEI") != wanted[key]["uei"]:
+                raise Rejected(Reason.RECIPIENT)
+            grouped[key].append(_action(row.get("Action Date"), row.get("Mod"), row.get("Transaction Amount")))
+        except Rejected as error:
             # A matching amount on the other rows cannot validate a partial or misattributed history.
-            invalid.add(key)
+            invalid.setdefault(key, error.reason)
     if more:
+        # A later split must not erase a mismatch already seen for this exact ID.
+        if invalid:
+            yield invalid
         middle = len(awards) // 2
-        yield from _pages(federal, awards[:middle], through)
-        yield from _pages(federal, awards[middle:], through)
+        for half in (awards[:middle], awards[middle:]):
+            clean = [e for e in half if e["id"] not in invalid]
+            if clean:
+                yield from _pages(federal, clean, through, allow_fallback=len(half) <= MAX_EXACT_LOOKUPS)
         return
-    if not grouped and not invalid and len(awards) <= MAX_EXACT_LOOKUPS:
+    if allow_fallback and not grouped and not invalid and len(awards) <= MAX_EXACT_LOOKUPS:
         # Keep the exact-ID fallback for small searches only. Never turn
         # an empty 40-award search into 40 individual requests.
         yield {}
@@ -131,25 +146,39 @@ def _pages(federal, awards, through):
     results = {}
     for key, award in wanted.items():
         try:
-            results[key] = None if key in invalid else _verified(award, through, grouped[key])
-        except Unreconciled:
-            results[key] = None
+            if key in invalid:
+                results[key] = invalid[key]
+            elif key not in grouped:
+                results[key] = Reason.NO_MATCH if rows else Reason.EMPTY_SEARCH
+            else:
+                results[key] = history.verify(award, through, sorted(grouped[key]))
+        except Rejected as error:
+            results[key] = error.reason
     yield results
 
 
-def _batch(federal, awards, through, *, check_page=None):
+def _batch(federal, awards, through, *, check_page=None, reasons=None):
+    if reasons is None:
+        reasons = {}
     valid = []
     for award in awards:
         if AWARD_NUMBER.fullmatch(award["number"]):
             valid.append(award)
         else:
+            reasons[award["id"]] = Reason.AWARD_NUMBER
             yield award["id"], None
     if not valid:
         return
     for page in _pages(federal, valid, through):
-        yield from page.items()
+        checked = {}
+        for key, result in page.items():
+            if isinstance(result, Reason):
+                reasons[key] = result
+                result = None
+            checked[key] = result
+            yield key, result
         if check_page is not None:
-            check_page(page)
+            check_page(checked)
 
 
 def _targets(issuers, panel):
@@ -200,6 +229,42 @@ def _retry_key(issuer, event):
     return evidence.seal([issuer["cik"], issuer["contracts"]["through"], event])["sha256"]
 
 
+def _rejections(path):
+    """Last observed reason by exact retry key. Never a source of retry deadlines."""
+    try:
+        stamp = snapshot_stamp(path)
+    except FileNotFoundError:
+        return {}
+    doc = read_cache(path, stamp=stamp)
+    entries = doc["data"]
+    if not isinstance(entries, dict) or doc != evidence.seal(entries):
+        raise ValueError("Invalid history diagnostics")
+    for key, entry in entries.items():
+        if (not re.fullmatch(r"[a-f0-9]{64}", key) or not isinstance(entry, list) or len(entry) != 2
+                or type(entry[0]) is not int or not 0 < entry[0] <= pause.LAST_SECOND
+                or not isinstance(entry[1], str) or entry[1] not in Reason.__members__):
+            raise ValueError("Invalid history diagnostic entry")
+    return entries
+
+
+def _record_rejections(path, tasks, issuers, histories, deferred, rejected):
+    previous = _rejections(path)
+    if not previous and not rejected:
+        return
+    records = {}
+    for (_, ticker), events in tasks:
+        for event in events:
+            if event["id"] in histories.get(ticker, {}):
+                continue
+            key = _retry_key(issuers[ticker], event)
+            if key in rejected:
+                records[key] = [deferred[key], rejected[key].name]
+            elif key in previous:
+                records[key] = previous[key]
+    if records != previous:
+        atomic_json(path, evidence.seal(records))
+
+
 def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, excluded=None, min_reused=0):
     started = time.monotonic()
     work = checkpoint.directory
@@ -224,7 +289,7 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
     # Process-local exclusions survive slice boundaries. A separate private
     # deadline also protects restarts with the same issuer, cutoff and award.
     deferred = _deferred(work / DEFERRED, clock.timestamp())
-    newly_rejected = set()
+    newly_rejected = {}
     skipped = 0
     if excluded is None:
         excluded = set()
@@ -284,9 +349,10 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
             for i in range(0, len(events), size):
                 batch = events[i:i + size]
                 by_id = {e["id"]: e for e in batch}
-                for key, actions in _batch(federal, batch, through, check_page=check_page):
+                reasons = {}
+                for key, actions in _batch(federal, batch, through, check_page=check_page, reasons=reasons):
                     if actions is None:
-                        newly_rejected.add(_retry_key(issuer, by_id[key]))
+                        newly_rejected[_retry_key(issuer, by_id[key])] = reasons[key]
                         excluded.add((scope, ticker, key))
                         rejected += 1
                         continue
@@ -300,8 +366,12 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
     except (provider_pause, InvalidPage) as error:
         if isinstance(error, InvalidPage):
             status = retry_after = None
-            reason = ("Réponses successives sans historique vérifiable." if empty_pages >= MAX_EMPTY_PAGES
-                      else "Page de transactions incohérente.")
+            if isinstance(error, UnattributablePage):
+                reason = "Transaction sans identifiant de contrat exploitable."
+            elif empty_pages >= MAX_EMPTY_PAGES:
+                reason = "Réponses successives sans historique vérifiable."
+            else:
+                reason = "Pagination des transactions incohérente."
             message = f"Pause locale · {reason}"
         else:
             status, retry_after, message = error.status, error.retry_after, str(error)
@@ -317,6 +387,7 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
     if rejected:
         report["unreconciled"] = rejected
     if newly_rejected:
+        report["rejection_reasons"] = dict(Counter(reason.name for reason in newly_rejected.values()))
         until = math.ceil(clock.timestamp() + time.monotonic() - started) + pause.DAY
         deferred.update(dict.fromkeys(newly_rejected, until))
         atomic_json(work / DEFERRED, evidence.seal(deferred))
@@ -333,6 +404,13 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
                 or database_stamp(db_path) != db_stamp or snapshot_stamp(source_path) != stamp):
             raise ValueError("Evidence changed during reconstruction")
         atomic_json(path, snapshot)
+    if newly_rejected or report["new"]:
+        # A damaged diagnostic file cannot disable backoff or discard verified work.
+        try:
+            _record_rejections(work / REJECTIONS, tasks, issuers, histories, deferred, newly_rejected)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            report["diagnostic_error"] = 1
+            print("Motifs de rejet non enregistrés. Vérifier le fichier privé.", flush=True)
     report["remaining"] = remaining - report["new"]
     if report["remaining"] and not (report.get("provider_paused") or report.get("collection_paused")):
         report["history_error"] = 1

@@ -5,6 +5,7 @@ import re
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
+from enum import Enum
 from pathlib import Path
 
 from . import trump_evidence as evidence
@@ -15,28 +16,86 @@ MAX_ACTIONS = 5000
 MOD = re.compile(r"[A-Z0-9._-]{1,60}")
 
 
+class Reason(Enum):
+    """Stable names for the private collector. Never include upstream values."""
+    AWARD_NUMBER = "Numéro de contrat incompatible avec la recherche"
+    AWARD_ID = "Identifiant du contrat mal formé"
+    NUMBER_MISSING = "Numéro de contrat absent de la transaction"
+    NUMBER_MISMATCH = "Numéro différent de celui du contrat"
+    RECIPIENT_MISSING = "Identifiant du bénéficiaire absent"
+    RECIPIENT = "Identifiant du bénéficiaire différent de celui du contrat"
+    TRANSACTION_ID = "Identifiant de transaction absent ou incompatible"
+    EMPTY_SEARCH = "Recherche groupée sans résultat"
+    NO_MATCH = "Aucun identifiant correspondant dans la recherche groupée"
+    NO_ACTIONS = "Aucune transaction pour cet identifiant exact"
+    TOO_MANY = "Historique au-delà de la limite de transactions"
+    ROW = "Structure de transaction invalide"
+    DATE = "Date de transaction absente ou invalide"
+    BEFORE_SIGNING = "Transaction antérieure à la signature"
+    AFTER_CUTOFF = "Transaction postérieure à la date du relevé"
+    OUT_OF_ORDER = "Transactions dans un ordre incohérent"
+    ORIGINAL_DATE = "Date de la transaction initiale différente de la signature"
+    NO_ORIGINAL = "Transaction initiale absente ou mal placée"
+    MULTIPLE_ORIGINALS = "Plusieurs transactions initiales"
+    MODIFICATION = "Numéro d’avenant absent ou invalide"
+    DUPLICATE = "Numéro d’avenant répété"
+    AMOUNT = "Montant de transaction absent ou invalide"
+    PRECISION = "Montant non exprimable au centime"
+    TOTAL = "Somme des engagements différente du montant du contrat"
+
+
+class Rejected(ValueError):
+    def __init__(self, reason: Reason):
+        self.reason = reason
+        super().__init__("Unverified award history")
+
+
 def verify(event, through, actions):
     """Require one original action, dated amendments and the exact net obligation."""
-    if not isinstance(actions, list) or not 1 <= len(actions) <= MAX_ACTIONS:
-        raise ValueError("Incomplete award history")
+    if not isinstance(actions, list):
+        raise Rejected(Reason.ROW)
+    if not actions:
+        raise Rejected(Reason.NO_ACTIONS)
+    if len(actions) > MAX_ACTIONS:
+        raise Rejected(Reason.TOO_MANY)
     seen = set()
     with localcontext() as ctx:
         ctx.prec = 60
         total = Decimal(0)
         for i, action in enumerate(actions):
             if not isinstance(action, list) or len(action) != 3:
-                raise ValueError("Invalid award action")
+                raise Rejected(Reason.ROW)
             day, mod, value = action
-            usd = evidence.decimal(value, signed=True)
-            if (not MOD.fullmatch(mod) or mod in seen or (not mod.strip("0")) != (i == 0)
-                    or not event["date"] <= evidence.day(day) <= through
-                    or (day < actions[i - 1][0] if i else day != event["date"])
-                    or usd != usd.quantize(Decimal("0.01"))):
-                raise ValueError("Ambiguous award history")
+            if not isinstance(mod, str) or not MOD.fullmatch(mod):
+                raise Rejected(Reason.MODIFICATION)
+            if not i and mod.strip("0"):
+                raise Rejected(Reason.NO_ORIGINAL)
+            if i and not mod.strip("0"):
+                raise Rejected(Reason.MULTIPLE_ORIGINALS)
+            if mod in seen:
+                raise Rejected(Reason.DUPLICATE)
+            try:
+                evidence.day(day)
+            except ValueError:
+                raise Rejected(Reason.DATE) from None
+            if day < event["date"]:
+                raise Rejected(Reason.BEFORE_SIGNING)
+            if day > through:
+                raise Rejected(Reason.AFTER_CUTOFF)
+            if not i and day != event["date"]:
+                raise Rejected(Reason.ORIGINAL_DATE)
+            if i and day < actions[i - 1][0]:
+                raise Rejected(Reason.OUT_OF_ORDER)
+            try:
+                usd = evidence.decimal(value, signed=True)
+            except ValueError:
+                raise Rejected(Reason.AMOUNT) from None
+            if usd != usd.quantize(Decimal("0.01")):
+                raise Rejected(Reason.PRECISION)
             seen.add(mod)
             total += usd
         if total != Decimal(event["amount_usd"]):
-            raise ValueError("Federal obligations do not reconcile")
+            raise Rejected(Reason.TOTAL)
     return actions
 
 

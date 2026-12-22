@@ -45,6 +45,11 @@ def load(work, *, legacy_snapshot=None):
         state = {"until": until, "strikes": int(bool(until)), "recent": []}
         atomic_json(path, state)
         return state
+    return read(path, stamp)
+
+
+def read(path, stamp):
+    """Validate an existing checkpoint without initializing one."""
     if stamp[2] > 8192:
         raise ValueError("Oversized USAspending checkpoint")
     state = read_cache(path, stamp=stamp)
