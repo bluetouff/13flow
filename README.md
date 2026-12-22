@@ -897,6 +897,18 @@ It stores no raw responses and supplies neither amounts nor retry permissions.
 Only a fully reconciled history closes a gap. A `diagnostic_error` means the
 private record could not be updated. Retry deadlines remain independent.
 
+After both cooldowns, each slice can prioritize up to two Defense Department
+awards previously rejected for multiple initial transactions. Under
+[DFARS PGI 204.606](https://www.acquisition.gov/dfarspgi/pgi-204.606-reporting-data.),
+the same award can have distinct reports numbered 14 and 16. The collector
+combines these reports for an action only when the initial pair shares the
+award signature date, transaction IDs and modification dates are consistent,
+and the complete total reconciles to the cent. One corroborating search must
+match all rows and confirm the same full award ID and beneficiary UEI.
+A recorded UEI conflict still needs transaction results that contain the UEI.
+Both checks use the existing rate limiter and stop immediately on a provider
+pause.
+
 An award needs an original transaction, unique modifications, a complete
 response and a sum that matches the award to the cent. Negative adjustments
 reduce obligations. The amounts are neither payments nor contract ceilings.

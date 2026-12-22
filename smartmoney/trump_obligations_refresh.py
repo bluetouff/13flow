@@ -7,7 +7,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import requests
@@ -24,6 +24,11 @@ DEFERRED = "obligations-deferred-v1.json"
 REJECTIONS = "obligations-rejections-v1.json"
 MAX_EMPTY_PAGES = 3
 MAX_EXACT_LOOKUPS = 2
+MAX_SPLIT_CHECKS = 2
+# DFARS PGI 204.606 assigns 14 to FMS and 16 to non-FMS on split DoD awards.
+DOD = "9700"
+DOD_SPLIT_TRANSACTIONS = {"14", "16"}
+RECIPIENT_CHECKS = {Reason.RECIPIENT.name, Reason.RECIPIENT_MISSING.name, Reason.RECIPIENT_UNCONFIRMED.name}
 FIELDS = ["Award ID", "Mod", "Action Date", "Transaction Amount", "Recipient UEI"]
 AWARD_NUMBER = re.compile(r"[A-Z0-9-]{1,60}")
 
@@ -64,7 +69,35 @@ def _page(doc, limit):
     return rows, meta["hasNext"]
 
 
-def single(federal, award, through):
+def _action_order(action):
+    day, mod, _ = action
+    return day, bool(mod.strip("0")), mod
+
+
+def _split_actions(award, through, records):
+    """Reconstruct only the split expressly described by DFARS PGI 204.606."""
+    parts = defaultdict(dict)
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for (day, mod, value), transaction in records:
+            if transaction not in DOD_SPLIT_TRANSACTIONS or transaction in parts[day, mod]:
+                raise Rejected(Reason.MULTIPLE_ORIGINALS)
+            try:
+                usd = evidence.decimal(value, signed=True)
+            except ValueError:
+                raise Rejected(Reason.AMOUNT) from None
+            if usd != usd.quantize(Decimal("0.01")):
+                raise Rejected(Reason.PRECISION)
+            parts[day, mod][transaction] = usd
+        bases = [(day, amounts) for (day, mod), amounts in parts.items() if not mod.strip("0")]
+        if (len(bases) != 1 or bases[0][0] != award["date"]
+                or set(bases[0][1]) != DOD_SPLIT_TRANSACTIONS):
+            raise Rejected(Reason.MULTIPLE_ORIGINALS)
+        actions = [[day, mod, format(sum(amounts.values()), "f")] for (day, mod), amounts in parts.items()]
+    return history.verify(award, through, sorted(actions, key=_action_order))
+
+
+def single(federal, award, through, *, confirm_split=False):
     try:
         _, _, number, agency, parent, parent_agency = award["id"].split("_")
     except ValueError:
@@ -76,7 +109,7 @@ def single(federal, award, through):
     rows, more = _page(result, limit)
     if more:
         raise Rejected(Reason.TOO_MANY)
-    actions = []
+    records = []
     for row in rows:
         if not isinstance(row, dict):
             raise Rejected(Reason.ROW)
@@ -86,22 +119,36 @@ def single(federal, award, through):
         key = row.get("id")
         if not isinstance(key, str) or not key.startswith(prefix) or not re.fullmatch(r"[0-9]+", key[len(prefix):]):
             raise Rejected(Reason.TRANSACTION_ID)
-        actions.append([day, mod, usd])
-    return history.verify(award, through, sorted(actions))
+        records.append(([day, mod, usd], key[len(prefix):]))
+    actions = sorted((action for action, _ in records), key=_action_order)
+    try:
+        verified = history.verify(award, through, actions)
+    except Rejected as error:
+        if not (confirm_split and agency == DOD and error.reason is Reason.MULTIPLE_ORIGINALS):
+            raise
+        verified = _split_actions(award, through, records)
+    if not confirm_split:
+        return verified
+    # The exact-ID endpoint has transaction IDs but no UEIs. The search must
+    # return all the same rows, bound to the full award ID and expected UEI.
+    grouped, invalid, more, _ = _search(federal, [award], through, exact=True)
+    if award["id"] in invalid:
+        raise Rejected(invalid[award["id"]])
+    matched = grouped[award["id"]]
+    if more or _action_counts(actions) != _action_counts(matched):
+        raise Rejected(Reason.SPLIT_UNCONFIRMED)
+    return verified
 
 
-def _pages(federal, awards, through, *, allow_fallback=True):
-    # Keep each query to one complete page. Never stitch together ambiguous date ties.
-    if len(awards) == 1:
-        try:
-            result = single(federal, awards[0], through)
-        except Rejected as error:
-            result = error.reason
-        yield {awards[0]["id"]: result}
-        return
+def _action_counts(actions):
+    return Counter((day, mod, Decimal(usd)) for day, mod, usd in actions)
+
+
+def _search(federal, awards, through, *, exact=False):
     wanted = {e["id"]: e for e in awards}
+    numbers = {e["number"] for e in awards}
     payload = {"filters": {"award_type_codes": ["A", "B", "C", "D"],
-                           "award_ids": sorted({e["number"] for e in awards}),
+                           "award_ids": sorted(f'"{number}"' if exact else number for number in numbers),
                            "time_period": [{"start_date": min(e["date"] for e in awards), "end_date": through}]},
                "fields": FIELDS, "page": 1, "limit": 100, "sort": "Action Date", "order": "asc"}
     rows, more = _page(federal("search/spending_by_transaction/", payload), 100)
@@ -126,38 +173,61 @@ def _pages(federal, awards, through, *, allow_fallback=True):
         except Rejected as error:
             # A matching amount on the other rows cannot validate a partial or misattributed history.
             invalid.setdefault(key, error.reason)
+    return grouped, invalid, more, bool(rows)
+
+
+def _pages(federal, awards, through, *, allow_fallback=True, confirm_split=False, recipient_checks=frozenset()):
+    # Keep each query to one complete page. Never stitch together ambiguous date ties.
+    if len(awards) == 1 and awards[0]["id"] not in recipient_checks:
+        try:
+            result = single(federal, awards[0], through, confirm_split=confirm_split)
+        except Rejected as error:
+            result = error.reason
+        yield {awards[0]["id"]: result}
+        return
+    grouped, invalid, more, has_rows = _search(federal, awards, through, exact=len(awards) == 1)
     if more:
         # A later split must not erase a mismatch already seen for this exact ID.
         if invalid:
             yield invalid
+        if len(awards) == 1:
+            if not invalid:
+                yield {awards[0]["id"]: Reason.RECIPIENT_UNCONFIRMED}
+            return
         middle = len(awards) // 2
         for half in (awards[:middle], awards[middle:]):
             clean = [e for e in half if e["id"] not in invalid]
             if clean:
-                yield from _pages(federal, clean, through, allow_fallback=len(half) <= MAX_EXACT_LOOKUPS)
+                yield from _pages(federal, clean, through, allow_fallback=len(half) <= MAX_EXACT_LOOKUPS,
+                                  recipient_checks=recipient_checks)
         return
-    if allow_fallback and not grouped and not invalid and len(awards) <= MAX_EXACT_LOOKUPS:
+    if allow_fallback and not grouped and not invalid and 1 < len(awards) <= MAX_EXACT_LOOKUPS:
         # Keep the exact-ID fallback for small searches only. Never turn
         # an empty 40-award search into 40 individual requests.
         yield {}
         for award in awards:
-            yield from _pages(federal, [award], through)
+            yield from _pages(federal, [award], through, recipient_checks=recipient_checks)
         return
     results = {}
-    for key, award in wanted.items():
+    for award in awards:
+        key = award["id"]
         try:
             if key in invalid:
                 results[key] = invalid[key]
             elif key not in grouped:
-                results[key] = Reason.NO_MATCH if rows else Reason.EMPTY_SEARCH
+                if key in recipient_checks:
+                    results[key] = Reason.RECIPIENT_UNCONFIRMED
+                else:
+                    results[key] = Reason.NO_MATCH if has_rows else Reason.EMPTY_SEARCH
             else:
-                results[key] = history.verify(award, through, sorted(grouped[key]))
+                results[key] = history.verify(award, through, sorted(grouped[key], key=_action_order))
         except Rejected as error:
             results[key] = error.reason
     yield results
 
 
-def _batch(federal, awards, through, *, check_page=None, reasons=None):
+def _batch(federal, awards, through, *, check_page=None, reasons=None, confirm_split=False,
+           recipient_checks=frozenset()):
     if reasons is None:
         reasons = {}
     valid = []
@@ -169,7 +239,7 @@ def _batch(federal, awards, through, *, check_page=None, reasons=None):
             yield award["id"], None
     if not valid:
         return
-    for page in _pages(federal, valid, through):
+    for page in _pages(federal, valid, through, confirm_split=confirm_split, recipient_checks=recipient_checks):
         checked = {}
         for key, result in page.items():
             if isinstance(result, Reason):
@@ -265,6 +335,25 @@ def _record_rejections(path, tasks, issuers, histories, deferred, rejected):
         atomic_json(path, evidence.seal(records))
 
 
+def _prioritize_split_checks(pending, issuers, previous, deadlines, now):
+    """Reserve at most two targeted confirmations from the last recorded rejections."""
+    split_checks, regular = [], []
+    for tail, ticker, events, size in pending:
+        ordinary = []
+        for event in events:
+            parts = event["id"].split("_")
+            if len(split_checks) < MAX_SPLIT_CHECKS and len(parts) == 6 and parts[3] == DOD:
+                key = _retry_key(issuers[ticker], event)
+                record = previous.get(key)
+                if (record and record[0] <= now and deadlines.get(key, record[0]) == record[0]
+                        and record[1] == Reason.MULTIPLE_ORIGINALS.name):
+                    split_checks.append((tail, ticker, [event], 1, True))
+                    continue
+            ordinary.append(event)
+        regular.append((tail, ticker, ordinary, size, False))
+    return split_checks + regular
+
+
 def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, excluded=None, min_reused=0):
     started = time.monotonic()
     work = checkpoint.directory
@@ -288,7 +377,8 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
     total = sum(len(events) for _, events in tasks)
     # Process-local exclusions survive slice boundaries. A separate private
     # deadline also protects restarts with the same issuer, cutoff and award.
-    deferred = _deferred(work / DEFERRED, clock.timestamp())
+    deadlines = _deferred(work / DEFERRED, -1)
+    deferred = {key: until for key, until in deadlines.items() if until > clock.timestamp()}
     newly_rejected = {}
     skipped = 0
     if excluded is None:
@@ -329,6 +419,14 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
     if clock.timestamp() < state["until"]:
         print(pause.notice(state["until"]), flush=True)
         return {**report, "provider_paused": 1}
+    try:
+        previous = _rejections(work / REJECTIONS)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        previous = {}
+    if previous:
+        pending = _prioritize_split_checks(pending, issuers, previous, deadlines, clock.timestamp())
+    else:
+        pending = [(*item, False) for item in pending]
     empty_pages = 0
 
     def check_page(page):
@@ -339,7 +437,7 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
 
     size_estimate = len(json.dumps(histories))
     try:
-        for _, ticker, events, size in pending:
+        for _, ticker, events, size, confirm_split in pending:
             if not events:
                 continue
             issuer = issuers[ticker]
@@ -350,7 +448,15 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
                 batch = events[i:i + size]
                 by_id = {e["id"]: e for e in batch}
                 reasons = {}
-                for key, actions in _batch(federal, batch, through, check_page=check_page, reasons=reasons):
+                recipient_checks = set()
+                if previous:
+                    for event in batch:
+                        record = previous.get(_retry_key(issuer, event))
+                        if record and record[1] in RECIPIENT_CHECKS:
+                            recipient_checks.add(event["id"])
+                for key, actions in _batch(federal, batch, through, check_page=check_page,
+                                           reasons=reasons, confirm_split=confirm_split,
+                                           recipient_checks=recipient_checks):
                     if actions is None:
                         newly_rejected[_retry_key(issuer, by_id[key])] = reasons[key]
                         excluded.add((scope, ticker, key))

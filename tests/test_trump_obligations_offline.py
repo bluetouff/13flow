@@ -112,6 +112,123 @@ def test_exact_rejection_codes(rows, code):
     assert exc.value.reason.name == code
 
 
+def test_base_sorts_before_a_same_day_amendment_even_with_leading_zeros():
+    rows = reply(tx(mod="00A", amount=1), tx(mod="0000", amount="9.01"))
+    actions = worker.single(lambda *args: rows, award(), TODAY)
+    assert actions == [[day(1), "0000", "9.01"], [day(1), "00A", "1"]]
+
+
+def dod_split():
+    contract = {**award(), "id": "CONT_AWD_A1_9700_-NONE-_-NONE-"}
+    rows = []
+    search = []
+    for mod, part, amount, when in [
+        ("0", "14", "6.03", day(1)), ("0", "16", "4", day(1)),
+        ("P1", "14", "-1", day(2)), ("P1", "16", "0.98", day(2)),
+    ]:
+        rows.append(dict(tx(mod=mod, amount=amount, when=when), id=f"CONT_TX_9700_-NONE-_A1_{mod}_-NONE-_{part}"))
+        search.append(dict(row(contract), Mod=mod, **{"Action Date": when, "Transaction Amount": amount}))
+    return contract, rows, search
+
+
+@pytest.mark.parametrize("problem,reason,count", [
+    (None, None, 2),
+    ("duplicate", "MULTIPLE_ORIGINALS", 1),
+    ("unknown number", "MULTIPLE_ORIGINALS", 1),
+    ("different date", "MULTIPLE_ORIGINALS", 1),
+    ("total", "TOTAL", 1),
+    ("subcent component", "PRECISION", 1),
+    ("wrong recipient", "RECIPIENT", 2),
+    ("missing part", "SPLIT_UNCONFIRMED", 2),
+    ("incomplete", "SPLIT_UNCONFIRMED", 2),
+    ("same total different parts", "SPLIT_UNCONFIRMED", 2),
+])
+def test_split_requires_two_numbered_reports_and_matching_search(problem, reason, count):
+    contract, exact, search = dod_split()
+    if problem == "duplicate":
+        exact[1]["id"] = exact[0]["id"]
+    if problem == "unknown number":
+        exact[1]["id"] = exact[1]["id"].removesuffix("16") + "0"
+    if problem == "different date":
+        exact[1]["action_date"] = day(2)
+    if problem == "total":
+        exact[1]["federal_action_obligation"] = "9"
+    if problem == "subcent component":
+        exact[1]["federal_action_obligation"] = "4.002"
+    if problem == "wrong recipient":
+        search[1]["Recipient UEI"] = "XXXXXXXXXXXX"
+    if problem == "missing part":
+        search.pop(1)
+    if problem == "same total different parts":
+        search[0]["Transaction Amount"], search[1]["Transaction Amount"] = "6.02", "4.01"
+    calls = []
+
+    def fetch(path, payload):
+        calls.append(path)
+        if path == "transactions/":
+            assert payload["award_id"] == contract["id"]
+            return reply(*exact)
+        assert payload["filters"]["award_ids"] == ['"A1"']
+        if problem == "incomplete":
+            other = row(award("OTHER"))
+            return reply(*search, *([other] * 96), more=True)
+        return reply(*search)
+
+    reasons = {}
+    found = dict(worker._batch(fetch, [contract], TODAY, confirm_split=True, reasons=reasons))[contract["id"]]
+    assert len(calls) == count
+    if reason:
+        assert not found and reasons == {contract["id"]: history.Reason[reason]}
+    else:
+        assert found == [[day(1), "0", "10.03"], [day(2), "P1", "-0.02"]]
+        assert history.at(found, day(1)) == Decimal("10.03")
+
+
+@pytest.mark.parametrize("recipient_rows,reason", [
+    ("same", None), ("different", "RECIPIENT"), ("absent", "RECIPIENT_MISSING"),
+    ("no rows", "RECIPIENT_UNCONFIRMED"), ("incomplete", "RECIPIENT_UNCONFIRMED"),
+])
+def test_recipient_conflict_retry_keeps_full_id_and_uei_checks(recipient_rows, reason):
+    a = award()
+    calls = []
+
+    def fetch(path, payload):
+        assert path == "search/spending_by_transaction/"
+        assert payload["filters"]["award_ids"] == ['"A1"']
+        calls.append(path)
+        foreign = row(award("OTHER"))
+        match = row(a)
+        if recipient_rows == "different":
+            match["Recipient UEI"] = foreign["Recipient UEI"] = "XXXXXXXXXXXX"
+        elif recipient_rows == "absent":
+            match.pop("Recipient UEI")
+        elif recipient_rows == "no rows":
+            return reply(foreign)
+        elif recipient_rows == "incomplete":
+            return reply(match, *([foreign] * 99), more=True)
+        return reply(foreign, match)
+
+    reasons = {}
+    found = dict(worker._batch(fetch, [a], TODAY, recipient_checks={a["id"]}, reasons=reasons))
+    assert len(calls) == 1
+    assert bool(found[a["id"]]) == (reason is None)
+    assert reasons == ({a["id"]: history.Reason[reason]} if reason else {})
+
+
+def test_split_confirmation_budget_preserves_remaining_contracts():
+    a, _, _ = dod_split()
+    events = [dict(a, number=f"A{i}", id=a["id"].replace("_A1_", f"_A{i}_")) for i in range(1, 5)]
+    issuer = {"cik": CIK, "contracts": {"through": TODAY}}
+    previous = {worker._retry_key(issuer, event): [10, "MULTIPLE_ORIGINALS"] for event in events}
+    pending = [(False, "X00", events, worker.BATCH)]
+    checks = worker._prioritize_split_checks(pending, {"X00": issuer}, previous, {}, 20)
+    assert checks == [
+        (False, "X00", events[:1], 1, True),
+        (False, "X00", events[1:2], 1, True),
+        (False, "X00", events[2:], worker.BATCH, False),
+    ]
+
+
 def test_batches_use_full_award_id_and_recipient_and_split_instead_of_skipping_pages():
     def row(e):
         return {"generated_internal_id": e["id"], "Award ID": e["number"], "Mod": "0",
@@ -147,6 +264,51 @@ def fixture(tmp_path):
         e.update(id=award(f"A{i}")["id"], number=f"A{i}", amount_usd=str(100 + i))
     (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(doc)))
     return db, doc
+
+
+@pytest.mark.parametrize("state", ["due", "deferred", "paused", "refused", "stale"])
+def test_scoped_split_recovery_respects_both_pauses_and_reuses_history(tmp_path, state):
+    db, doc = fixture(tmp_path)
+    issuer = doc["issuers"]["X00"]
+    a, exact, search = dod_split()
+    events = issuer["contracts"]["events"]
+    events[1].update(a)
+    (tmp_path / evidence.FILE).write_text(json.dumps(evidence.seal(doc)))
+    saved = {e["id"]: [[e["date"], "0", e["amount_usd"]]] for e in (events[0], events[2])}
+    now = datetime.now(timezone.utc)
+    snapshot = dict(doc, as_of=now.date().isoformat(),
+                    issuers={"X00": {"source": history.source_key(issuer), "awards": saved}})
+    (tmp_path / history.FILE).write_text(json.dumps(evidence.seal(snapshot)))
+    checkpoint = ConfluenceCheckpoint(tmp_path / "trump-evidence")
+    key = worker._retry_key(issuer, events[1])
+    deadline = int(now.timestamp()) + (60 if state == "deferred" else -60)
+    (checkpoint.directory / worker.DEFERRED).write_text(json.dumps(evidence.seal({key: deadline})))
+    recorded = deadline - int(state == "stale")
+    (checkpoint.directory / worker.REJECTIONS).write_text(json.dumps(evidence.seal({key: [recorded, "MULTIPLE_ORIGINALS"]})))
+    if state == "paused":
+        pause.defer(checkpoint.directory, pause.load(checkpoint.directory), issuer["cik"], 429, "90000",
+                    int(now.timestamp()))
+    calls = []
+
+    def fetch(path, payload):
+        calls.append(path)
+        if path == "transactions/":
+            assert payload["award_id"] == a["id"]
+            return reply(*exact)
+        if state == "refused":
+            raise job.ProviderPause("USAspending", 429, "90000")
+        return reply(*search)
+
+    report = worker.refresh(tmp_path, db, checkpoint, fetch, now, job.ProviderPause, min_reused=2)
+    assert report["reused"] == 2
+    expected_calls = {
+        "due": 2, "deferred": 0, "paused": 0, "refused": 2, "stale": 1,
+    }
+    assert len(calls) == expected_calls[state] and report["new"] == int(state == "due")
+    if state == "refused":
+        assert report["provider_paused"] == 1
+        assert pause.load(checkpoint.directory)["until"] >= now.timestamp() + 89999
+        assert (tmp_path / history.FILE).read_text() == json.dumps(evidence.seal(snapshot))
 
 
 def response(payload):
