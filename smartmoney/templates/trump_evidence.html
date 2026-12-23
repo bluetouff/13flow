@@ -110,11 +110,25 @@
   {% if data and data.cases is defined %}
     {% include 'trump_nearby.html' %}
   {% else %}
-  <div class="evidence-head" id="evidence-intro" tabindex="-1">
-    <a class="evidence-back" href="{{ evidence_link(page=from_page) if query else path ~ '#gaps' }}">← {{ ('Retour au classement' if fr else 'Back to the ranking') if query else ('Portefeuilles 13F' if fr else '13F holdings') }}</a>
-    <h2 id="evidence-title">{% if query and data and data.rows %}{{ data.rows[0].ticker }}{% if data.rows[0].issuer %} · {{ data.rows[0].issuer }}{% endif %}{% else %}{{ 'Les 100 plus grands écarts' if fr else 'The 100 largest gaps' }}{% endif %}</h2>
+  <div class="evidence-head"{% if query %} id="evidence-intro" tabindex="-1"{% endif %}>
+    {% if query %}
+    <a class="evidence-back" href="{{ evidence_link(page=from_page) }}">← {{ 'Retour au classement' if fr else 'Back to the ranking' }}</a>
+    {% elif data %}
+    <div class="anomaly-heading">
+      <span>{{ quarter(data.periods[1]) }} → {{ quarter(data.periods[0]) }}</span>
+      <a href="#evidence-results">{{ 'Voir le tableau' if fr else 'View table' }} ↓</a>
+    </div>
+    {% endif %}
+    <h2 id="evidence-title">
+      {% if query and data and data.rows %}{{ data.rows[0].ticker }}{% if data.rows[0].issuer %} · {{ data.rows[0].issuer }}{% endif %}
+      {% elif sort == 'anomaly' %}{{ 'Les choix de portefeuille les plus atypiques' if fr else 'The most unusual portfolio changes' }}
+      {% elif sort == 'cross' %}{{ 'Portefeuilles, contrats et achats des dirigeants' if fr else 'Holdings, contracts and officer purchases' }}
+      {% else %}{{ 'Les 100 plus grands écarts' if fr else 'The 100 largest gaps' }}{% endif %}
+    </h2>
     {% if data and data.purchase_day %}
     <p>{{ 'Achats déclarés ce jour-là et contrats fédéraux signés dans les sept jours avant ou après, du plus récent au plus ancien.' if fr else 'Purchases made that day and federal awards signed within seven days either side, newest first.' }}</p>
+    {% elif data and not query %}
+    <p>{% if fr %}Voici les {{ data.total }} titres pour lesquels les fonds liés à Trump se distinguent le plus des autres, qu’ils renforcent ou réduisent leur position.{% else %}These {{ data.total }} securities show the largest differences between Trump-linked funds and other investors as they increased or reduced their positions.{% endif %}</p>
     {% elif data %}
     <p>{{ quarter(data.periods[1]) }} → {{ quarter(data.periods[0]) }} · {{ 'Écart absolu de solde 13F, sélection contre les autres fonds' if fr else 'Absolute gap in net 13F activity, selection vs. other filers' }}.</p>
     <p>{{ 'Contrats signés et achats effectués depuis le' if fr else 'Awards signed and purchases made since' }} {{ date_label(data.since) }}.</p>
@@ -123,24 +137,17 @@
   {% if not data %}
     <p class="comparison-caption">{{ 'Le classement 13F est indisponible.' if fr else 'The 13F ranking is unavailable.' }}</p>
   {% elif not query %}
-    <div class="evidence-metrics">
-      {% for key, label in [('contracts', contracts), ('purchases', purchases)] %}
-      <div>
-        <span>{{ label }}</span>
-        <strong>{{ data.coverage[key].with_events }} <small>{{ ('titres avec contrat' if fr else 'securities with awards') if key == 'contracts' else ('titres avec achat déclaré' if fr else 'securities with reported purchases') }}</small></strong>
-        <small>{{ data.coverage[key].checked }} / {{ data.in_scope }} {{ 'titres vérifiés, hors fonds' if fr else 'securities checked, excluding funds' }}</small>
-      </div>
-      {% endfor %}
-    </div>
     <section class="anomaly" aria-labelledby="score-title" data-scored="{{ data.scored }}" data-method="{{ data.anomaly_method or '' }}" data-cross="{{ data.cross_coverage.available }}">
       <div class="anomaly-heading">
         <h3 id="score-title">{{ cross_title if sort == 'cross' else anomaly_title }}</h3>
         <span>{{ data.cross_coverage.available if sort == 'cross' else data.scored }} / {{ data.total }} {{ 'titres évalués' if fr else 'securities scored' }}</span>
       </div>
-      {% if paired %}
-      <p>{{ 'Deux trimestres comparables. Le score mesure l’écart de mouvements et de poids par rapport aux autres sociétés du secteur. Il faut cinq trimestres pour mesurer une rupture historique.' if fr else 'Two comparable quarter ends. The score compares activity and weight gaps with industry peers. A historical comparison requires five quarter ends.' }}</p>
+      {% if sort == 'cross' %}
+      <p>{{ 'Le score tient compte des choix des fonds, des contrats fédéraux et des dates d’achat des dirigeants. Si des données manquent, le classement retient le bas de la fourchette.' if fr else 'The score combines fund activity, federal contracts and officer purchase dates. When data is missing, we rank by the lower end of the range.' }}</p>
+      {% elif paired %}
+      <p>{{ 'Le score est provisoire. Seuls deux trimestres sont comparables. On mesure les écarts par rapport aux autres titres du secteur.' if fr else 'This score is provisional. Only two quarters are comparable, so we measure gaps against other securities in the same industry.' }}</p>
       {% elif data.leaders %}
-      <p>{{ 'Les écarts les plus inhabituels au regard des trois variations trimestrielles précédentes et des autres sociétés du secteur.' if fr else 'The most unusual gaps compared with the previous three quarterly changes and other companies in the same industry.' }}</p>
+      <p>{{ 'Le score augmente quand l’écart sort de l’ordinaire par rapport aux trois trimestres précédents et aux autres sociétés du secteur.' if fr else 'A higher score means a more unusual gap relative to the three previous quarterly changes and industry peers.' }}</p>
       {% endif %}
       {% if data.leaders %}
       <div class="anomaly-leaders">
@@ -170,18 +177,29 @@
       {% endif %}
       <div class="anomaly-heading">
         <small>{{ 'Priorité de vérification sur 100. Un score élevé ne démontre aucune infraction.' if fr else 'Review priority out of 100. A high score cannot establish wrongdoing.' }}</small>
-        {% if data.scored %}<a class="pill" href="{{ evidence_link(sort_by='anomaly', order='asc' if sort == 'anomaly' and direction == 'desc' else 'desc') }}"{% if sort == 'anomaly' %} aria-current="true"{% endif %}>{{ 'Trier par score 13F' if fr else 'Sort by 13F score' }} {{ '↑' if sort == 'anomaly' and direction == 'desc' else '↓' }}</a>{% endif %}
+        <div class="actions">
+          {% if data.scored %}<a class="pill" href="{{ evidence_link(sort_by='anomaly', order='asc' if sort == 'anomaly' and direction == 'desc' else 'desc') }}"{% if sort == 'anomaly' %} aria-current="true"{% endif %}>{{ 'Trier par score 13F' if fr else 'Sort by 13F score' }} {{ '↑' if sort == 'anomaly' and direction == 'desc' else '↓' }}</a>{% endif %}
+          {% if data.cross_coverage.available %}<a class="pill" href="{{ evidence_link(sort_by='cross', order='asc' if sort == 'cross' and direction == 'desc' else 'desc') }}"{% if sort == 'cross' %} aria-current="true"{% endif %}>{{ 'Trier par score croisé' if fr else 'Sort by combined score' }} {{ '↑' if sort == 'cross' and direction == 'desc' else '↓' }}</a>{% endif %}
+        </div>
       </div>
-      <div class="anomaly-heading cross-summary">
-        <strong>{{ cross_title }} · {{ data.cross_coverage.available }} / {{ data.total }}</strong>
-        {% if data.cross_coverage.available %}<a class="pill" href="{{ evidence_link(sort_by='cross', order='asc' if sort == 'cross' and direction == 'desc' else 'desc', target='score-title') }}"{% if sort == 'cross' %} aria-current="true"{% endif %}>{{ 'Trier par score croisé' if fr else 'Sort by combined score' }} {{ '↑' if sort == 'cross' and direction == 'desc' else '↓' }}</a>{% endif %}
-      </div>
-      <p>{{ '70 points pour le mouvement 13F, 10 pour la hausse des contrats sur un an, 10 pour leur poids dans les ventes annuelles et 10 pour le calendrier des achats des dirigeants.' if fr else '70 points for 13F activity, 10 for year-over-year award growth, 10 for awards relative to annual sales and 10 for officer purchase timing.' }}</p>
-      <small>{{ 'Scores sans incertitude sur le barème' if fr else 'Scores with all points resolved' }} · {{ data.cross_coverage.exact }} / {{ data.cross_coverage.available }}.
-        {{ 'Le tri utilise la borne basse des fourchettes.' if fr else 'Sorting uses the lower bound of each range.' }}</small>
-      <p>{{ 'Engagements à la clôture du' if fr else 'Obligations at quarter end' }} {{ date_label(data.periods[0]) }} · <b>{{ count(data.history_coverage.verified) }} / {{ count(data.history_coverage.count) }}</b> {{ 'contrats du trimestre reconstitués pour les titres évalués. Les avenants ultérieurs restent hors score.' if fr else 'quarterly award histories verified for scored securities. Later amendments are excluded from scoring.' }}</p>
+      <details class="anomaly-method">
+        <summary>{{ cross_title }} · {{ data.cross_coverage.available }} / {{ data.total }} · {{ 'Données disponibles et barème' if fr else 'Coverage and weights' }}</summary>
+        <p>{{ '70 points pour le mouvement 13F, 10 pour la hausse des contrats sur un an, 10 pour leur poids dans les ventes annuelles et 10 pour le calendrier des achats des dirigeants.' if fr else '70 points for 13F activity, 10 for year-over-year award growth, 10 for awards relative to annual sales and 10 for officer purchase timing.' }}</p>
+        <small>{{ 'Scores sans incertitude sur le barème' if fr else 'Scores with all points resolved' }} · {{ data.cross_coverage.exact }} / {{ data.cross_coverage.available }}.
+          {{ 'Le tri utilise la borne basse des fourchettes.' if fr else 'Sorting uses the lower bound of each range.' }}</small>
+        <p>{{ 'Engagements à la clôture du' if fr else 'Obligations at quarter end' }} {{ date_label(data.periods[0]) }} · <b>{{ count(data.history_coverage.verified) }} / {{ count(data.history_coverage.count) }}</b> {{ 'contrats du trimestre reconstitués pour les titres évalués. Les avenants ultérieurs restent hors score.' if fr else 'quarterly award histories verified for scored securities. Later amendments are excluded from scoring.' }}</p>
+      </details>
       {% include 'trump_score_method.html' %}
     </section>
+    <div class="evidence-metrics">
+      {% for key, label in [('contracts', contracts), ('purchases', purchases)] %}
+      <div>
+        <span>{{ label }}</span>
+        <strong>{{ data.coverage[key].with_events }} <small>{{ ('titres avec contrat' if fr else 'securities with awards') if key == 'contracts' else ('titres avec achat déclaré' if fr else 'securities with reported purchases') }}</small></strong>
+        <small>{{ data.coverage[key].checked }} / {{ data.in_scope }} {{ 'titres vérifiés, hors fonds' if fr else 'securities checked, excluding funds' }} · {{ 'depuis le' if fr else 'since' }} {{ date_label(data.since) }}</small>
+      </div>
+      {% endfor %}
+    </div>
     <div class="evidence-controls" id="evidence-results" tabindex="-1">
       <nav class="compare-switch" aria-label="{{ 'Filtrer les titres' if fr else 'Filter securities' }}">
         <a href="{{ evidence_link(close=false) }}"{% if not nearby %} aria-current="true"{% endif %}>{{ 'Tous les titres' if fr else 'All securities' }}</a>

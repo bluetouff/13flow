@@ -10238,7 +10238,8 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
 
     @app.get("/assets/ui/<filename>")
     def ui_asset(filename):
-        if filename not in {"site.css", "site.js", "cockpit.css", "confluence.js", "mark.svg", "flow.svg"}:
+        if filename not in {"site.css", "site.js", "cockpit.css", "confluence.js", "mark.svg", "flow.svg",
+                            "trump-tracker.webp"}:
             abort(404)
         return send_from_directory(os.path.join(APP_ROOT, "assets", "ui"), filename)
 
@@ -10265,6 +10266,8 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
         return _overview("en")
 
     def _overview(lang: str):
+        from .trump_profiles import PROFILES
+
         live = live_status_payload()
         status = "LIVE EDGAR" if live["public_state"] == "LIVE" and not live["uses_synthetic_data"] else live["public_state"]
         # Match the existing status cache policy. Do not fetch quotes, insiders
@@ -10276,7 +10279,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             key=lambda f: -f["aum"],
         )
         body = render_template(
-            "overview.html", fr=lang == "fr", live=live, status=status, trump_title=TRUMP_TITLE[lang],
+            "overview.html", fr=lang == "fr", live=live, status=status, tracker_count=len(PROFILES),
             funds=ranked[:6], sec_url=sec_accession_url, usd=_fmt_usd_html,
             sparkline=_fund_trace, quarter=_quarter_label(latest, lang),
         )

@@ -118,7 +118,20 @@ def test_watch_title_and_form4_scope(tmp_path, monkeypatch):
         assert '<a href="/signals">Confluence</a>' in intro and 'Form 4' in intro and '13F' in intro
         for path in (("/fr",) if lang == "fr" else ("/", "/funds")):
             page_html = unescape(api.get(path).text)
-            assert f"<strong>{title}</strong>" in page_html and f"<span>{title}</span>" in page_html
+            assert f"<span>{title}</span>" in page_html
+            assert page_html.count(f'href="{route[lang]}" class="tracker-nav"') == 2
+            if path == "/funds":
+                assert f"<strong>{title}</strong>" in page_html
+                continue
+            feature = page_html.split('class="tracker-feature"')[1].split('</section>')[0]
+            assert f'href="{route[lang]}"' in feature and str(len(PROFILES)) in feature
+            assert f'href="{route[lang]}?section=profiles#profiles"' in feature
+            for params in ("sort=anomaly&direction=desc", "nearby=1"):
+                destination = f'{route[lang]}?level=divergences&{params}'
+                assert f'href="{destination}#evidence-intro"' in feature
+                # Direct links must still land on the unavailable state without a Watch panel.
+                body = api.get(destination).text
+                assert 'data-panel="unavailable"' in body and body.count('id="evidence-intro"') == 1
 
 
 def test_pages_api_and_isolation(tmp_path, monkeypatch):

@@ -49,7 +49,7 @@
 <div class="trump-watch">
   <header class="comparison-intro">
     <div>
-      <div class="eyebrow">13FLOW &nbsp; / &nbsp; SEC EDGAR &nbsp; / &nbsp; 13F + FORM 4</div>
+      <div class="eyebrow tracker-label">{{ icon('radar') }} Trump Tracker</div>
       <h1>{{ title }}</h1>
       {% if fr %}
       <p>37 fonds, banques et sociétés de gestion liés à l’administration Trump, à la famille Trump ou à ses soutiens. Chaque fiche précise la nature du lien et ses sources.</p>
@@ -70,8 +70,23 @@
       ('issuers', 'signals', 'Sociétés détenues' if fr else 'Held companies', 'Form 4 · 90 j' if fr else 'Form 4 · 90d'),
       ('people', 'person', 'Dirigeants' if fr else 'People', 'Form 4 · 365 j' if fr else 'Form 4 · 365d'),
       ('markets', 'bars', 'Marchés' if fr else 'Markets', 'CFTC · TFF')] %}
-    <a href="{{ path }}?level={{ key }}#cockpit"{% if level == key %} aria-current="page"{% endif %}>
+    <a href="{{ path }}?level={{ key }}#cockpit"{% if level == key and not profiles_view %} aria-current="page"{% endif %}>
       {{ icon(glyph) }}<span><small>{{ caption }}</small>{{ label }}</span><b>0{{ loop.index }}</b>
+    </a>
+    {% endfor %}
+  </nav>
+  {% set ranking = none %}
+  {% if level == 'divergences' and not query %}
+    {% set ranking = 'nearby' if nearby else sort if sort in ('anomaly', 'cross') else 'rank' %}
+  {% endif %}
+  <nav class="tracker-rankings"{% if ranking %} id="evidence-intro" tabindex="-1"{% endif %} aria-label="{{ 'Classements du Trump Tracker' if fr else 'Trump Tracker rankings' }}">
+    {% for key, glyph, label, suffix in [
+      ('anomaly', 'radar', 'Anomalies 13F' if fr else '13F anomalies', '&sort=anomaly&direction=desc'),
+      ('nearby', 'calendar', 'Achats à ±7 j' if fr else 'Buys ±7 days', '&nearby=1'),
+      ('cross', 'signals', 'Score croisé' if fr else 'Combined score', '&sort=cross&direction=desc'),
+      ('rank', 'bars', 'Les 100 écarts' if fr else 'Top 100 gaps', '')] %}
+    <a href="{{ path }}?level=divergences{{ suffix }}#evidence-intro"{% if ranking == key %} aria-current="page"{% endif %}>
+      {{ icon(glyph) }} {{ label }}
     </a>
     {% endfor %}
   </nav>
@@ -84,11 +99,6 @@
   {% elif level != 'holdings' %}
     {% include 'trump_activity.html' %}
   {% elif data %}
-  <a class="sheet evidence-entry" href="{{ path }}?level=divergences#evidence-intro">
-    <span><strong>{{ 'Les 100 plus grands écarts' if fr else 'The 100 largest gaps' }}</strong>
-    <small>{{ 'Score d’anomalie 13F · Contrats fédéraux et achats des dirigeants depuis le 20 janvier 2025' if fr else '13F anomaly score · Federal contracts and executive purchases since January 20, 2025' }}</small></span>
-    {{ icon('arrow') }}
-  </a>
   {% include 'trump_summary.html' %}
   <section class="sheet comparison" id="moves" data-panel="ready" aria-label="{{ 'Écarts par titre' if fr else 'Gaps by security' }}">
     <div class="sheet-h gap-detail-title">

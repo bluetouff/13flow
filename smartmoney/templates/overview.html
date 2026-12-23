@@ -6,6 +6,29 @@
 {% set cov = live.coverage.overall_value_share %}
 {% set coverage = '%.1f'|format(100 * cov) ~ '%' if cov is not none else '—' %}
 {% set quality = live.quality_summary %}
+<section class="tracker-feature" aria-labelledby="tracker-title">
+  <a class="tracker-profiles" href="{{ base }}/trump?section=profiles#profiles">
+    {{ icon('radar') }} {{ tracker_count }} {{ 'déclarants' if fr else 'filers' }}
+  </a>
+  <h2 id="tracker-title"><a href="{{ base }}/trump">Trump <span>Tracker {{ icon('outside') }}</span></a></h2>
+  <div class="tracker-links">
+    <a class="button" href="{{ base }}/trump?level=divergences&amp;sort=anomaly&amp;direction=desc#evidence-intro">
+      {{ icon('signals') }}
+      <span>{{ 'Voir les anomalies 13F' if fr else 'View 13F anomalies' }}
+        <small>{{ 'Sur quels titres les fonds liés à Trump se distinguent-ils ?' if fr else 'Where do Trump-linked funds diverge from their peers?' }}</small>
+      </span>
+      {{ icon('arrow') }}
+    </a>
+    <a class="button" href="{{ base }}/trump?level=divergences&amp;nearby=1#evidence-intro">
+      {{ icon('calendar') }}
+      <span>{{ 'Achats et contrats ±7 j' if fr else 'Purchases and contracts ±7 days' }}
+        <small>{{ 'Quels dirigeants achètent avant ou après un contrat fédéral ?' if fr else 'Which officers buy shares within a week of a federal contract signing?' }}</small>
+      </span>
+      {{ icon('arrow') }}
+    </a>
+  </div>
+</section>
+
 <section class="overview" aria-labelledby="headline">
   <div class="lead">
     <div class="stamp">
@@ -31,11 +54,6 @@
   </div>
 </section>
 
-<a class="focus-link sheet" href="{{ base }}/trump">
-  {{ icon('bars') }} <strong>{{ trump_title }}</strong>
-  <span>{{ '37 déclarants suivis · Comparer les portefeuilles trimestriels' if fr else '37 tracked filers · Compare quarterly portfolios' }}</span>
-  {{ icon('arrow') }}
-</a>
 <div class="data-grid">
   <section class="sheet leaders">
     <div class="sheet-h">

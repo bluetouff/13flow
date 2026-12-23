@@ -63,6 +63,10 @@ def test_research_ui_without_data_remains_navigable(tmp_path, monkeypatch):
     assert 'id="srcBadge" class="badge live"' not in app
     for name in ("site.js", "site.css", "cockpit.css", "confluence.js", "flow.svg", "mark.svg"):
         assert client.get("/assets/ui/" + name).status_code == 200
+    portrait = client.get("/assets/ui/trump-tracker.webp")
+    assert portrait.status_code == 200 and portrait.mimetype == "image/webp"
+    assert portrait.data[8:12] == b"WEBP"
+    assert client.get("/assets/ui/other.webp").status_code == 404
     assert client.get("/assets/ui/dashboard.html").status_code == 404
     flows = client.get("/api/consensus/cockpit").json
     assert flows["date"] is None and flows["funds_tracked"] == 0

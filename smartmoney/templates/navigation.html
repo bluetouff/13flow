@@ -4,8 +4,11 @@
   {% for href, en, label in [
     ('/', 'Overview', 'Accueil'), ('/app', 'Cockpit', 'Cockpit'),
     ('/funds', 'Funds', 'Fonds'), ('/stocks', 'Stocks', 'Titres'),
-    ('/signals', 'Signals', 'Signaux'), ('/developers', 'API', 'API')] %}
-    <a href="{{ local_path(href) }}"{% if page == href or page.startswith(href + '/') %} aria-current="page"{% endif %}>{{ label if fr else en }}</a>
+    ('/signals', 'Signals', 'Signaux'), ('/developers', 'API', 'API'),
+    ('/trump', 'Trump Tracker', 'Trump Tracker')] %}
+    <a href="{{ local_path(href) }}"{% if href == '/trump' %} class="tracker-nav"{% endif %}{% if page == href or page.startswith(href + '/') %} aria-current="page"{% endif %}>
+      {%- if href == '/trump' %}{{ icon('radar') }}{% endif %}{{ label if fr else en -}}
+    </a>
   {% endfor %}
 {% endmacro %}
 <header class="site-header">
@@ -18,8 +21,8 @@
     <div id="primary-links" class="navlinks">{{ primary_links() }}</div>
     <div class="tools">
       <button type="button" class="search-trigger" aria-haspopup="dialog" aria-controls="finder"
-              aria-keyshortcuts="Control+K Meta+K" data-js>
-        {{ icon('search') }}<span>{{ 'Rechercher un fonds ou un symbole' if fr else 'Search funds or tickers' }}</span><kbd aria-hidden="true">Ctrl K</kbd>
+              aria-keyshortcuts="Control+K Meta+K" aria-label="{{ 'Rechercher un fonds ou un symbole' if fr else 'Search funds or tickers' }}" data-js>
+        {{ icon('search') }}<span>{{ 'Fonds ou symbole' if fr else 'Fund or ticker' }}</span><kbd aria-hidden="true">Ctrl K</kbd>
       </button>
       {% set support_label = 'Soutenir' if fr else 'Support' %}
       <a class="support-link" href="{{ 'https://l0g.fr/soutenir/' if fr else 'https://l0g.fr/en/support/' }}"

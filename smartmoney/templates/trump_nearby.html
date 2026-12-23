@@ -40,21 +40,11 @@
     'Certaines dates ou entreprises bénéficiaires restent à vérifier. Seuls les événements connus figurent ici.',
     'Some dates or recipients need verification. Only known events appear here.')
 } %}
-<div id="evidence-intro" tabindex="-1">
   <div class="nearby-intro" id="evidence-results" tabindex="-1">
-    <div class="evidence-controls">
-      <nav class="compare-switch" aria-label="{{ 'Filtrer les titres' if fr else 'Filter securities' }}">
-        <a href="{{ evidence_link(close=false) }}">{{ 'Tous les titres' if fr else 'All securities' }}</a>
-        <a href="{{ evidence_link() }}" aria-current="true">{{ 'Achats à ±7 j' if fr else 'Purchases ±7 days' }}</a>
-      </nav>
-      {% if data.matched %}<a class="nearby-table" href="{{ evidence_link(sort_by='ticker', order='asc') }}">{{ icon('bars') }} {{ 'Totaux' if fr else 'Totals' }}<span class="sr">{{ ' par société' if fr else ' by company' }}</span></a>{% endif %}
-      {{ pager('Pages des achats' if fr else 'Purchase pages') }}
-    </div>
     <div class="nearby-summary">
       <div>
-        <h2 id="evidence-title">{{ 'Qui a acheté avant un contrat fédéral ?' if fr else 'Who bought before a federal contract?' }}</h2>
-        <p>{{ 'Un dirigeant achète des titres de sa société. L’État américain a-t-il signé un contrat avec elle ou une filiale dans les 7 jours avant ou après ?' if fr else 'An officer buys securities in their company. Within seven days before or after, the company or a subsidiary signs a US federal contract.' }}</p>
-        <p>{{ 'Si une grosse commande inhabituelle suit l’achat, que savait déjà le public ? La date seule ne prouve rien.' if fr else 'If an unusually large order follows, what was already public at the time of the purchase? Timing alone proves nothing.' }}</p>
+        <h2 id="evidence-title">{{ 'Achats autour d’un contrat fédéral' if fr else 'Purchases around a federal contract' }}</h2>
+        <p>{{ 'Un dirigeant a-t-il acheté des titres dans les 7 jours avant ou après la signature d’un contrat par sa société ou une filiale ? La date seule ne prouve rien.' if fr else 'Did an officer buy shares within 7 days before or after their company or a subsidiary signed a federal contract? Timing alone proves nothing.' }}</p>
       </div>
       {% if data.covered %}
       <div class="nearby-counts">
@@ -65,10 +55,13 @@
       {% endif %}
     </div>
     <div class="nearby-scope">
-      <a href="{{ path }}?level=markets#cockpit">{{ 'Baromètre CFTC · hors score' if fr else 'CFTC positioning · outside scoring' }} ↗</a>
+      {% if data.matched %}<a class="nearby-table" href="{{ evidence_link(sort_by='ticker', order='asc') }}">{{ icon('bars') }} {{ 'Totaux par société' if fr else 'Totals by company' }}</a>{% endif %}
       <details class="nearby-coverage">
-        <summary>{{ 'Données croisées pour' if fr else 'Both sources cover' }} <b>{{ data.covered }} / {{ data.in_scope }}</b> {{ 'titres hors fonds' if fr else 'non-fund securities' }}</summary>
+        <summary>{{ 'Données croisées' if fr else 'Both sources' }} · <b>{{ data.covered }} / {{ data.in_scope }}</b> {{ 'titres hors fonds' if fr else 'non-fund securities' }}</summary>
         {% if data.in_scope %}<meter min="0" max="{{ data.in_scope }}" value="{{ data.covered }}" aria-label="{{ 'Couverture des deux sources' if fr else 'Coverage of both sources' }}"></meter>{% endif %}
+        {% if data.buyers %}
+        <p>{{ 'Parmi les titres avec achat' if fr else 'Among securities with purchases' }} <b>{{ data.buyers - data.pending|length }} / {{ data.buyers }}</b></p>
+        {% endif %}
         {% if fr %}
         <p>Sur les {{ data.total }} titres du classement, {{ data.total - data.in_scope }} parts de fonds sont hors périmètre. On compare les achats des dirigeants aux contrats fédéraux des entreprises et de leurs filiales identifiées.</p>
         {% if data.empty %}<p>Pour {{ data.empty }} des {{ data.covered }} titres vérifiés, la recherche n’a trouvé aucun contrat dans ce périmètre.</p>{% endif %}
@@ -87,12 +80,10 @@
         </div>
         {% endif %}
       </details>
-      {% if data.buyers %}
-      <span>{{ 'Parmi les titres avec achat' if fr else 'Among securities with purchases' }} <b>{{ data.buyers - data.pending|length }} / {{ data.buyers }}</b></span>
-      {% endif %}
       <details>
         <summary>{{ 'Comment lire ce classement ?' if fr else 'How does the ranking work?' }}</summary>
         {% if fr %}
+        <p>Si une grosse commande inhabituelle suit l’achat, que savait déjà le public ?</p>
         <p>Entre {{ quarter(data.periods[1]) }} et {{ quarter(data.periods[0]) }}, on compare {{ data.selected }} gestionnaires de la sélection Trump à {{ data.others }} autres. Pour chaque titre, on mesure dans chaque groupe la part de ceux qui augmentent leur position moins la part de ceux qui la réduisent. On garde les {{ data.total }} plus grands écarts dans les deux sens. Les déclarations trimestrielles 13F ne datent pas les ordres des fonds.</p>
         <p>On rapproche les achats déclarés depuis le {{ date_label(data.since) }} par les dirigeants des sociétés cotées (Form 4) et les signatures recensées par USAspending, même hors de ce trimestre. Chaque fiche regroupe les achats des dirigeants d’une même société à une même date. Deux fiches peuvent montrer le même contrat. Les montants des contrats indiquent les sommes nettes que l’État s’engage à verser. On arrête chaque montant à la fin de sa fenêtre, y compris pour les 26 semaines de référence. Les avenants ultérieurs figurent à part. Les fiches arrondissent les montants. La chronologie donne les chiffres détaillés.</p>
         <p><b>Fréquence.</b> On teste 130 autres dates, du lundi au vendredi, sur 26 semaines. Pour chacune, on cherche un contrat dans les sept jours avant ou après. La dernière date testée précède l’achat d’au moins 15 jours. Plus la barre est remplie, plus la coïncidence est banale.</p>
@@ -101,6 +92,7 @@
         <p>Seuls les achats d’actions ordinaires chiffrés, avec la case de plan de transaction non cochée, contribuent à la priorité. Si un dépôt reste à vérifier ou si une information manque, le dossier ne passe pas en priorité. Viennent ensuite les cas à confirmer, courants, insuffisamment documentés, exclus, puis les achats sans signature ultérieure.</p>
         <p>Dans chaque groupe, les rapprochements les plus rares passent en premier, puis ceux qui dépassent le plus de semaines positives en proportion. À égalité, on privilégie le nombre de dirigeants distincts puis le montant de leurs achats retenus. Ces seuils sont des choix de méthode. Ils ne mesurent pas la probabilité d’un délit.</p>
         {% else %}
+        <p>If an unusually large order follows, what was already public at the time of the purchase?</p>
         <p>From {{ quarter(data.periods[1]) }} to {{ quarter(data.periods[0]) }}, we compare {{ data.selected }} managers in the Trump selection with {{ data.others }} others. For each security we subtract the share of managers reducing their position from the share increasing it. We keep the {{ data.total }} largest differences in either direction. Quarterly 13F reports cannot date trades.</p>
         <p>Starting on {{ date_label(data.since) }}, we compare issuer officers’ Form 4 purchases with USAspending awards, even outside that quarter. Each entry groups purchases for one company on one date. The same award can appear in more than one entry. Each window, including each of the 26 reference weeks, uses obligations through its last day. Later amendments appear separately. Cards show rounded amounts. The timeline gives the full figures.</p>
         <p><b>Frequency.</b> Over 26 weeks, how many Monday to Friday dates also had an award within seven days? The 130 dates end at least 15 days before the purchase. A longer bar means the timing is more common.</p>
@@ -109,9 +101,10 @@
         <p>Within each group we sort by rarity, then by the proportion of positive weeks beaten. Ties favour more distinct officers, then larger qualifying purchases. This is a review order, not a probability of wrongdoing.</p>
         {% endif %}
       </details>
+      <a href="{{ path }}?level=markets#cockpit">{{ 'Baromètre CFTC · hors score' if fr else 'CFTC positioning · outside scoring' }} ↗</a>
     </div>
+    {{ pager('Pages des achats' if fr else 'Purchase pages') }}
   </div>
-</div>
 {% if not data.cases %}
   <p class="comparison-caption">{{ ('Aucun rapprochement dans les relevés disponibles.' if fr else 'No matches in the available records.') if data.covered else ('Données insuffisantes pour comparer les deux sources.' if fr else 'Insufficient data to compare both sources.') }}</p>
 {% endif %}

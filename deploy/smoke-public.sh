@@ -416,6 +416,24 @@ for item in "${fr_pages[@]}"; do
   fi
 done
 
+for prefix in "" /fr; do
+  home="$root"
+  [[ -z "$prefix" ]] || home="$tmpdir/_fr.html"
+  if grep -Fq 'class="tracker-feature"' "$home" \
+      && grep -Fq "href=\"$prefix/trump?level=divergences&amp;sort=anomaly&amp;direction=desc#evidence-intro\"" "$home" \
+      && grep -Fq "href=\"$prefix/trump?level=divergences&amp;nearby=1#evidence-intro\"" "$home"; then
+    ok "${prefix:-/} Trump Tracker shortcuts"
+  else
+    bad "${prefix:-/} Trump Tracker shortcuts" "missing direct ranking links"
+  fi
+done
+if curl -fsS --max-time 15 --max-filesize 1000000 "$SITE/assets/ui/trump-tracker.webp" \
+    | python3 -c 'import sys; b = sys.stdin.buffer.read(); sys.exit(not (b[:4] == b"RIFF" and b[8:12] == b"WEBP" and len(b) == 8 + int.from_bytes(b[4:8], "little")))'; then
+  ok "Trump Tracker portrait"
+else
+  bad "Trump Tracker portrait" "missing or incomplete WebP"
+fi
+
 pro_onboarding_page="$tmpdir/pro-onboarding.html"
 if fetch "/pro/onboarding" "$pro_onboarding_page"; then
   grep -q "Integration Diagnostic" "$pro_onboarding_page" \

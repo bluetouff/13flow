@@ -1,4 +1,4 @@
-"""Offline regression for comparison navigation, when Playwright and Chromium are available."""
+"""Offline regressions for comparison navigation with local Playwright browsers."""
 from copy import deepcopy
 from datetime import date
 import json
@@ -12,6 +12,85 @@ from smartmoney.watch_store import refresh
 from tests.test_trump_evidence_offline import _snapshot
 from tests.test_trump_offline import seed
 from tests.test_watch_panel_offline import client
+
+
+@pytest.mark.parametrize("engine,prefix,width,height,js_enabled", [
+    ("chromium", "/fr", 390, 844, True), ("chromium", "", 1440, 900, True),
+    ("chromium", "", 768, 1024, True), ("chromium", "/fr", 320, 640, False), ("webkit", "/fr", 390, 844, True),
+])
+def test_tracker_home_shortcuts_and_rankings(tmp_path, monkeypatch, engine, prefix, width, height, js_enabled):
+    from tests.test_trump_context_offline import install, prepared
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    install(tmp_path, prepared(tmp_path))
+    api = client(tmp_path, monkeypatch)
+    home, path = prefix or "/", prefix + "/trump"
+    documents = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.netloc != "test.invalid" or not (url.path in (home, path) or url.path.startswith("/assets/")):
+            return route.abort()
+        if route.request.is_navigation_request():
+            documents.append(url.path)
+        reply = api.get(url.path + ("?" + url.query if url.query else ""))
+        route.fulfill(status=reply.status_code, content_type=reply.content_type, body=reply.data)
+
+    with playwright.sync_playwright() as pw:
+        browser_type = getattr(pw, engine)
+        if not Path(browser_type.executable_path).is_file():
+            pytest.skip(f"No local {engine} installation for Playwright")
+        browser = browser_type.launch()
+        page = browser.new_page(viewport={"width": width, "height": height}, java_script_enabled=js_enabled)
+        page.set_default_timeout(5000)
+        page.route("**/*", serve)
+
+        def check_landing(selector):
+            page.wait_for_selector(selector)
+            page.evaluate("document.fonts.ready")
+            page.wait_for_function('!document.querySelector(".trump-watch[aria-busy]")')
+            assert page.locator("#evidence-intro").count() == 1
+            assert page.locator(".tracker-rankings [aria-current]").count() == 1
+            assert page.locator(".site-header").bounding_box()["height"] <= page.locator("#evidence-intro").bounding_box()["y"]
+            assert page.locator(selector).first.bounding_box()["y"] < height
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        for param, selector in (("sort=anomaly", ".anomaly-leaders a"), ("nearby=1", ".nearby-case h3")):
+            page.goto("https://test.invalid" + home)
+            page.evaluate("document.fonts.ready")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.locator(".topnav").evaluate("nav => nav.scrollWidth <= nav.clientWidth")
+            assert page.locator(".tracker-feature").bounding_box()["y"] < page.locator(".overview").bounding_box()["y"]
+            assert page.locator(".tracker-links small:visible").count() == 2
+            # A stretched fund row link used to cover the tracker in WebKit.
+            assert page.locator(".tracker-feature a").evaluate_all("""links => links.every(a => {
+                const r = a.getClientRects()[0];
+                return a.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            })""")
+            if page.locator(".mobile-nav summary").is_visible():
+                page.locator(".mobile-nav summary").click()
+                assert page.locator(".tracker-nav:visible").get_attribute("href") == path
+                page.locator(".mobile-nav summary").click()
+            else:
+                assert page.locator(".tracker-nav:visible").get_attribute("href") == path
+            link = page.locator(f'.tracker-links a[href*="{param}"]')
+            rect = link.bounding_box()
+            assert rect["y"] + rect["height"] <= height
+            link.click()
+            check_landing(selector)
+            assert param in page.url and "X00" in page.locator(selector).first.inner_text()
+        assert documents == [home, path, home, path]
+        page.locator('.tracker-rankings a[href*="sort=cross"]').click()
+        check_landing('.anomaly-leaders a[href*="sort=cross"]')
+        page.locator('.tracker-rankings a[href*="sort=anomaly"]').click()
+        check_landing('.anomaly-leaders a[href*="sort=anomaly"]')
+        page.locator('.evidence-head a[href="#evidence-results"]').click()
+        page.wait_for_url("**#evidence-results")
+        first = page.locator(".evidence-table tbody tr").first
+        assert "X00" in first.inner_text()
+        assert page.locator(".site-header").bounding_box()["height"] <= first.bounding_box()["y"] < height
+        assert len(documents) == (4 if js_enabled else 6)
+        browser.close()
 
 
 @pytest.mark.parametrize("prefix,js_enabled,width", [("/fr", True, 390), ("", False, 320)])
