@@ -143,7 +143,14 @@ def app(env, start_response):
                                "unix:" + str(sock), "wsgi:app"], cwd=tmp_path, env=env) as proc:
             watcher = threading.Thread(target=observe)
             try:
-                rolling.await_ready(request, lambda: proc.poll() is None, 6)
+                # The first response can arrive before Gunicorn has forked
+                # both workers. Measure reloads from a fully started server.
+                def ready():
+                    request()
+                    if len(workers("sample", execute)[1]) != 2:
+                        raise RuntimeError("Waiting for both test workers")
+
+                rolling.await_ready(ready, lambda: proc.poll() is None, 6)
                 watcher.start()
                 (tmp_path / "gunicorn.conf.py").write_text(config)
                 for revision, label in ((NEW, "new"), (OLD, "old")):

@@ -330,9 +330,11 @@ sudo systemctl start 13flow-refresh.service          # une passe maintenant
 journalctl -u 13flow-refresh.service --no-pager      # vérifier l'ingestion
 ```
 
-`refresh-data.sh` ingère puis fait un `PRAGMA wal_checkpoint(TRUNCATE)` : la base servie est un
-fichier autonome, lisible en `mode=ro`. Les workers prennent les nouvelles données à la
-connexion suivante (`sudo systemctl reload 13flow` optionnel).
+`refresh-data.sh` valide les écritures puis vérifie la fin du journal WAL
+et le retour en mode SQLite `DELETE`. Si une autre connexion retient le journal,
+la fermeture réessaie pendant 30 secondes au maximum. Cette attente ne rejoue
+aucune écriture et ne sollicite aucun fournisseur. La base publiée reste un
+fichier autonome lisible en `mode=ro` dès la connexion suivante.
 
 La même passe recalcule les caches Confluence 30/90/180 jours, avec une limite d'une
 heure et les limites de débit EDGAR existantes. L'unité autorise deux heures pour la
@@ -468,7 +470,7 @@ Dtails complets dans [`../SECURITY.md`](../SECURITY.md).
 | Site OK mais reste en SAMPLE | l'API n'est pas jointe derrière `/` ; vérifiez le proxy (étape 9) et `curl localhost:8000/api/config`. |
 | `PermissionError: … .smartmoney_resolution_cache.json` | l'ingestion écrit son cache dans le cwd (souvent `/opt/13flow`, RO). Exportez `SMARTMONEY_CACHE_DIR=/var/lib/13flow` (déjà dans le fichier d'env / le service refresh). |
 | `[ERROR] Control server error: Permission denied: '/home/flowapp'` | cosmétique (le service tourne quand même). Le `13flow.service` fourni définit déjà `HOME=/run/13flow` via `RuntimeDirectory` pour le supprimer ; si vous aviez une ancienne version, ajoutez `RuntimeDirectory=13flow` + `Environment=HOME=%t/13flow` puis `daemon-reload` + `restart`. |
-| `database is locked` à l'ingestion | une ingestion tourne déjà / WAL non checkpointé ; relancez `13flow-refresh.service`. |
+| `database is locked` ou `SQLite snapshot still busy after commit` | Vérifiez l’étape dans le journal du service, les connexions actives et l’intégrité de la base. Après un échec en fermeture, le lot peut déjà être enregistré. Comparez le journal des dépôts et le panel Watch avant toute reprise. Ne supprimez jamais les fichiers WAL ou SHM à la main. |
 
 > Core V1 ne contient pas de build comptes/Stripe. Garder l acces payant dans le service
 > Pro API avec cles operateur, quotas, audit et rotation.

@@ -43,14 +43,16 @@ fi
 # A redundant chmod changes ctime and invalidates that model in every worker.
 "$VENV/bin/python" - "$DB" <<'PY'
 import os, sqlite3, stat, sys
+from contextlib import closing
 from pathlib import Path
+from smartmoney.db import finish_snapshot
 from smartmoney.public_projection import publish_optional
 
 db = Path(sys.argv[1])
-c = sqlite3.connect(db)
-c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-c.execute("PRAGMA journal_mode=DELETE")   # rollback journal -> clean mode=ro open by the web user
-c.close()
+# A previous run may have committed but missed the journal transition.
+# Use mode=rw so a missing database is never silently recreated.
+with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True)) as c:
+    finish_snapshot(c)
 if stat.S_IMODE(db.stat().st_mode) != 0o640:
     db.chmod(0o640)
 # Reuse the published file when valid, or repair it after the final DB changes.

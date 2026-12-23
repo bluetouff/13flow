@@ -18,6 +18,7 @@ Design notes:
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -98,6 +99,46 @@ def _cik_filter(ciks: set[str] | None, column: str = "lf.cik") -> tuple[str, tup
     return f" AND {column} IN ({placeholders})", normalized
 
 
+def _contended(exc: sqlite3.OperationalError) -> bool:
+    # Python 3.10 has no sqlite_errorcode. Do not retry I/O or schema errors.
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is None:
+        return str(exc) in ("database is locked", "database table is locked")
+    return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def finish_snapshot(conn: sqlite3.Connection, *, timeout: float = 30.0) -> None:
+    """Finish an already committed writer just before closing its connection."""
+    if conn.in_transaction:
+        raise RuntimeError("Cannot publish an uncommitted snapshot")
+    if not conn.execute("PRAGMA database_list").fetchone()[2]:  # In-memory store.
+        return
+
+    # An idle WAL reader can prevent the switch even after a successful
+    # checkpoint. SQLite can return BUSY immediately, ignoring busy_timeout.
+    # Bound both steps together and never replay writes or network calls.
+    deadline = time.monotonic() + timeout
+    conn.execute("PRAGMA busy_timeout=0")
+    delay = 0.05
+    while True:
+        try:
+            busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if not busy:
+                mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+                if mode == "delete":
+                    return
+                if mode != "wal":
+                    raise RuntimeError("Unexpected SQLite snapshot journal mode")
+        except sqlite3.OperationalError as exc:
+            if not _contended(exc):
+                raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise sqlite3.OperationalError("SQLite snapshot still busy after commit")
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.5)
+
+
 class Store:
     def __init__(self, path: str = "smartmoney.db", read_only: bool = False):
         self.read_only = read_only
@@ -142,11 +183,12 @@ class Store:
             self.conn.execute("ALTER TABLE filings ADD COLUMN source_issue TEXT")
 
     def close(self) -> None:
-        if not self.read_only:
-            self.conn.commit()
-            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            self.conn.execute("PRAGMA journal_mode=DELETE")
-        self.conn.close()
+        try:
+            if not self.read_only:
+                self.conn.commit()
+                finish_snapshot(self.conn)
+        finally:
+            self.conn.close()
 
     def __enter__(self) -> "Store":
         return self

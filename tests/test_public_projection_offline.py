@@ -131,14 +131,18 @@ def test_invalid_projection_recalculates_but_never_writes(tmp_path, monkeypatch,
     assert (file.read_bytes() if file.exists() else None) == original
 
 
-@pytest.mark.parametrize("mode", [0o600, 0o640])
-def test_daily_refresh_leaves_a_reusable_snapshot(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("mode,wal", [(0o600, False), (0o640, False), (0o640, True)])
+def test_daily_refresh_leaves_a_reusable_snapshot(tmp_path, monkeypatch, mode, wal):
     import os
     from smartmoney.confluence_cache import database_stamp
 
     path = seed(tmp_path)
     path.chmod(mode)
     public_projection.publish(path, tmp_path)
+    if wal:  # Previous run committed but could not return to rollback mode.
+        from contextlib import closing
+        with closing(sqlite3.connect(path)) as writer:
+            assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
     before = database_stamp(path)
     root = Path(__file__).resolve().parents[1]
     script = (root / "deploy/refresh-data.sh").read_text()
@@ -146,7 +150,9 @@ def test_daily_refresh_leaves_a_reusable_snapshot(tmp_path, monkeypatch, mode):
     subprocess.run([sys.executable, "-B", "-", str(path)], cwd=root, input=step,
                    env={**os.environ, "SMARTMONEY_CACHE_DIR": str(tmp_path)}, text=True, check=True)
     assert path.stat().st_mode & 0o777 == 0o640
-    if mode == 0o640:
+    with Store(str(path), read_only=True) as snapshot:
+        assert snapshot.conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    if mode == 0o640 and not wal:
         assert database_stamp(path) == before
     monkeypatch.setattr(api, "consensus_moves", lambda *_a, **_kw: pytest.fail("cold rebuild"))
     assert client(tmp_path, monkeypatch).get(ROUTES[0] + "?view=preview").status_code == 200
