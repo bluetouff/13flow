@@ -199,11 +199,9 @@ def refresh(directory, db_path, checkpoint, sec, today, *, sec_only=False):
         raise ValueError("Verified comparison required")
     evidence_path = Path(directory) / evidence.FILE
     stamp = snapshot_stamp(evidence_path)
-    issuers = evidence.read_snapshot(directory, uncached, panel["input_sha256"], panel["periods"], today)
-    if not issuers:
-        raise ValueError("Verified evidence required")
-    old, _ = context.references(directory, uncached, panel, today)
-    histories, _ = trump_obligations.read(directory, uncached, issuers, panel, today, stamp)
+    issuers, source_panel = evidence.writer_sources(directory, db_path, uncached, panel, today)
+    old, _ = context.references(directory, uncached, source_panel, today)
+    histories, _ = trump_obligations.read(directory, uncached, issuers, source_panel, today, stamp)
     flags = plans(checkpoint.directory, issuers)
     records, pending = {}, set()
     for ticker, issuer in issuers.items():
@@ -252,9 +250,8 @@ def refresh(directory, db_path, checkpoint, sec, today, *, sec_only=False):
     if (not current or database_stamp(db_path) != original_db or stamp != snapshot_stamp(evidence_path)
             or any(current[k] != panel[k] for k in ("input_sha256", "periods"))):
         raise ValueError("Inputs changed during scoring")
-    snapshot = evidence.seal({"input_sha256": panel["input_sha256"], "periods": panel["periods"],
-                              "as_of": today, "issuers": records})
-    context.validate(snapshot, panel, today)
+    snapshot = evidence.seal({**source_panel, "as_of": today, "issuers": records})
+    context.validate(snapshot, source_panel, today)
     if len(json.dumps(snapshot, allow_nan=False).encode()) > 32_000_000:
         raise ValueError("Oversized scoring references")
     atomic_json(Path(directory) / context.FILE, snapshot)

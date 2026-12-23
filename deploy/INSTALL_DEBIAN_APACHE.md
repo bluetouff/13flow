@@ -336,6 +336,15 @@ la fermeture réessaie pendant 30 secondes au maximum. Cette attente ne rejoue
 aucune écriture et ne sollicite aucun fournisseur. La base publiée reste un
 fichier autonome lisible en `mode=ro` dès la connexion suivante.
 
+Si un dépôt 13F change l’empreinte du panel sans changer les deux trimestres,
+le filtre ±7 j vérifie à nouveau chaque société du classement avec les données
+locales. Les contrats, achats et historiques gardent leurs dates et leur
+empreinte d’origine. Un titre dont l’identité reste incertaine est écarté.
+La consultation ne réécrit aucun fichier et ne lance aucune collecte.
+La reprise des historiques exige la confirmation de tous les bénéficiaires
+concernés et la concordance des contrats déjà enregistrés. Un changement
+de trimestre nécessite un nouveau relevé.
+
 La même passe recalcule les caches Confluence 30/90/180 jours, avec une limite d'une
 heure et les limites de débit EDGAR existantes. L'unité autorise deux heures pour la
 passe complète. `SKIP_CONFLUENCE=1` permet un saut explicite ; la valeur par défaut est

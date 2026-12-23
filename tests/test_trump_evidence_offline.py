@@ -272,7 +272,7 @@ def test_sort_uses_all_100_rows_and_keeps_unknown_amounts_last(tmp_path, monkeyp
                           "purchases": no_amount} for ticker, amount in amounts.items()}
     for ticker, amount in (("A012", "2.0000000000000001"), ("A013", "2.0000000000000000")):
         summaries[ticker]["purchases"] = {"status": "checked", "count": 1, "amount_usd": amount}
-    monkeypatch.setattr(trump_evidence, "_read_view", lambda *_: ({}, summaries, None))
+    monkeypatch.setattr(trump_evidence, "_read_view", lambda *_, **kw: ({}, summaries, None, panel))
 
     def order(sort, direction, page_number=1):
         data = trump_evidence.view(tmp_path, None, panel, prepared, "", page_number, "2026-12-20",

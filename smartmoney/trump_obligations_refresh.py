@@ -369,10 +369,12 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
     if not panel:
         raise ValueError("Verified comparison required")
     stamp = snapshot_stamp(source_path)
-    issuers = evidence.read_snapshot(directory, local, panel["input_sha256"], panel["periods"], day)
-    if not issuers:
-        raise ValueError("Verified evidence required")
-    histories = history.load(path, snapshot_stamp(path), issuers, panel, day) if path.exists() else {}
+    issuers, source_panel = evidence.writer_sources(directory, db_path, local, panel, day, history_only=True)
+    saved = snapshot_stamp(path) if path.exists() else None
+    # On a revalidated panel the source cohort did not roll over. A mismatch
+    # here is not a request to rebuild the archive under the new 13F digest.
+    revalidated = source_panel["input_sha256"] != panel["input_sha256"]
+    histories = history.load(path, saved, issuers, source_panel, day, preserve=revalidated) if saved else {}
     tasks = _targets(issuers, panel)
     total = sum(len(events) for _, events in tasks)
     # Process-local exclusions survive slice boundaries. A separate private
@@ -499,7 +501,7 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
         atomic_json(work / DEFERRED, evidence.seal(deferred))
         print(f"Historiques écartés pour 24 h · {len(newly_rejected)}", flush=True)
     if report["new"]:
-        body = {"input_sha256": panel["input_sha256"], "periods": panel["periods"], "as_of": day,
+        body = {**source_panel, "as_of": day,
                 "issuers": {t: {"source": history.source_key(issuers[t]), "awards": awards}
                             for t, awards in histories.items()}}
         snapshot = evidence.seal(body)
@@ -507,7 +509,8 @@ def refresh(directory, db_path, checkpoint, federal, clock, provider_pause, *, e
             raise ValueError("Oversized history snapshot")
         current = read_panel(directory, str(db_path), local)
         if (not current or any(current[k] != panel[k] for k in ("input_sha256", "periods"))
-                or database_stamp(db_path) != db_stamp or snapshot_stamp(source_path) != stamp):
+                or database_stamp(db_path) != db_stamp or snapshot_stamp(source_path) != stamp
+                or (snapshot_stamp(path) if path.exists() else None) != saved):
             raise ValueError("Evidence changed during reconstruction")
         atomic_json(path, snapshot)
     if newly_rejected or report["new"]:

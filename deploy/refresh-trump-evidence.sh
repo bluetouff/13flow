@@ -102,7 +102,7 @@ def check(symbol="", timeline="all"):
     path = "/api/trump?level=divergences"
     if symbol:
         path += "&" + urlencode({"q": symbol, "timeline": timeline})
-    expected = view(root, cached, panel, ranking, symbol, 1, today, timeline=timeline)
+    expected = view(root, cached, panel, ranking, symbol, 1, today, timeline=timeline, market_path=root + "/13flow.db")
     if json.loads(fetch(path)) != expected:
         sys.exit("Divergences publiées différentes du relevé local.")
     return expected
@@ -113,14 +113,14 @@ if not report["total"] or b'id="divergences" data-panel="ready"' not in fetch("/
     sys.exit("Classement du cockpit indisponible.")
 rows = list(report["rows"])
 for page in range(2, report["pages"] + 1):
-    rows.extend(view(root, cached, panel, ranking, "", page, today)["rows"])
+    rows.extend(view(root, cached, panel, ranking, "", page, today, market_path=root + "/13flow.db")["rows"])
 history_only = sys.argv[2:] == ["--history-only"]
 score_only = history_only or sys.argv[2:] in (["--score-only"], ["--score-sec"])
 if score_only:
     from smartmoney.trump_anomaly import read
     from smartmoney.trump_evidence import LIMIT
     scoring = read(root, uncached, panel, ranking, LIMIT, None)
-    expected = view(root, cached, panel, ranking, "", 1, today, scoring=scoring, sort="cross")
+    expected = view(root, cached, panel, ranking, "", 1, today, scoring=scoring, sort="cross", market_path=root + "/13flow.db")
     coverage = expected["cross_coverage"]
     if (json.loads(fetch("/api/trump?level=divergences&sort=cross")) != expected
             or (not history_only and coverage["as_of"] != today) or not coverage["available"]):

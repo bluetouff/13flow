@@ -147,12 +147,13 @@ def _context(market, day_of_trade, item, periods, verified):
             "divergence": bool(verified and selection and change and selection * change < 0)}
 
 
-def _detect(directory, cached, panel, prepared, prior, today):
+def _detect(directory, cached, panel, prepared, prior, today, market_path):
     from .trump_context import ORDINARY, plan_for, references
 
     periods = panel["periods"]
-    issuers, _, _ = _read_view(directory, cached, panel["input_sha256"], periods, today)
-    refs, _ = references(directory, cached, panel, today)
+    issuers, _, _, source = _read_view(directory, cached, panel["input_sha256"], periods, today,
+                                       ranked=prepared[1], market_path=market_path)
+    refs, _ = references(directory, cached, source, today)
     if not issuers or refs["as_of"] is None:
         return None
     reviewed = REVIEWED.get(tuple(periods), {})
@@ -196,7 +197,7 @@ def _detect(directory, cached, panel, prepared, prior, today):
             "rows": sorted(results, key=lambda row: row["ticker"])}
 
 
-def view(directory, cached, data=None, prepared=None, now=None, *, panel=None):
+def view(directory, cached, data=None, prepared=None, now=None, *, panel=None, market_path=None):
     """Presentation only, after slicing. Do not write to the shared case or comparison objects."""
     now = now or datetime.now(timezone.utc)
     try:
@@ -213,7 +214,7 @@ def view(directory, cached, data=None, prepared=None, now=None, *, panel=None):
         if data is None:
             markets = {k: reading(snapshot["history"][k], today) for k in MARKETS}
             stale = not snapshot["watch"] or now - instant(snapshot["watch"]) > timedelta(hours=36)
-            detection = _detect(directory, cached, panel, prepared, prior, today.isoformat()) if panel else None
+            detection = _detect(directory, cached, panel, prepared, prior, today.isoformat(), market_path) if panel else None
             return {"markets": markets, "stale": stale, "available": any(markets.values()), "detection": detection}
         items = {t: item for _, t, _, item in prepared[1][:data["total"]]}
         cases = {}

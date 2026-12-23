@@ -7693,7 +7693,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 if panel:
                     lookup = reference(_cache_dir, panel["periods"][0], _cached_public_payload)
                     _, prepared = _trump_ranking(panel, "others", lookup)
-                futures = futures_context(_cache_dir, _cached_public_payload, prepared=prepared, panel=panel)
+                futures = futures_context(_cache_dir, _cached_public_payload, prepared=prepared, panel=panel,
+                                           market_path=db_path)
             elif level == "people":
                 data = people_activity(_cache_dir, _cached_public_payload, person, fund, kind, query, int(page))
             else:
@@ -7727,7 +7728,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                                    int(page), datetime.now(timezone.utc).date().isoformat(),
                                                    timeline=timeline, sort=sort, direction=direction, nearby=nearby == "1",
                                                    scoring=scoring, contextual=request.path != "/api/trump",
-                                                   purchase_day=purchase_day)
+                                                   purchase_day=purchase_day, market_path=db_path)
                         if data and nearby == "1" and (review_days or query):
                             from .trump_cftc import view as futures_context
                             futures = futures_context(_cache_dir, _cached_public_payload, data, prepared)

@@ -24,13 +24,11 @@ import requests
 from . import trump_contracts, trump_exhibits, trump_ledger, trump_purchases, trump_spending_pause
 from .confluence_cache import database_stamp, read_cache, snapshot_stamp
 from .confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, atomic_json
-from .db import Store
 from .edgar import RateLimiter
 from .forms4 import Form4Client
-from .resolver import normalize_name
 from .trump import build_comparison, read_panel
-from .trump_evidence import FILE, LIMIT, cik, read_snapshot, seal, text, validate
-from .trump_identity import REVIEWED
+from .trump_evidence import FILE, LIMIT, cik, seal, text, validate, writer_sources
+from .trump_identity import REVIEWED, issuer_key as _issuer_key, issuer_names as _issuer_names
 from .trump_recipients import GROUPS
 from .watch_metrics import ACCESSION, INDEX_SYMBOL
 
@@ -131,38 +129,12 @@ def _quarter_file(work, url, fetch):
     return path
 
 
-def _issuer_names(db_path, tickers, periods):
-    """Use the raw SEC names alongside the resolved symbol to disambiguate shares."""
-    result = defaultdict(set)
-    securities = defaultdict(set)
-    if not tickers:
-        return result, securities
-    params = ",".join("?" for _ in tickers)
-    with Store(str(db_path), read_only=True) as db:
-        for ticker, name, cusip, period in db.conn.execute(f"""
-            SELECT DISTINCT h.ticker, h.issuer, h.cusip, f.report_date FROM holdings h JOIN filings f USING(accession)
-            WHERE h.ticker IN ({params}) AND h.put_call='' AND f.report_date IN (?, ?)
-        """, (*tickers, *periods)):
-            securities[ticker].add((period, cusip))
-            if name:
-                result[ticker].add(_issuer_key(name))
-    return result, securities
-
-
 def _read_existing_xml(directory):
     # Share validated Confluence documents on reads. Keep this collector's writes
     # separate so a failed refresh cannot change the active scoring inputs.
     if not directory.is_dir() or directory.is_symlink():
         return None
     return Form4Client(user_agent=os.environ["SEC_UA"], cache_dir=directory)
-
-
-def _issuer_key(name):
-    # EDGAR appends some state qualifiers and splits legal suffixes with punctuation.
-    value = re.sub(r"\s*/[A-Z]{2,5}/?\s*$", "", name.upper())
-    value = re.sub(r"\bS\s*\.\s*A\.?$", "SA", value)
-    value = re.sub(r"\bCOS\b", "COMPANIES", value)
-    return normalize_name(value.replace("&", " "))
 
 
 def candidates(rows, names, sec_index, *, securities=None, periods=()):
@@ -289,8 +261,24 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
     rows = [r[3] for r in ranked[:LIMIT]]
     names, securities = _issuer_names(db_path, [r["ticker"] for r in rows], panel["periods"])
     today = clock.date().isoformat()
-    body = {"periods": panel["periods"], "input_sha256": panel["input_sha256"], "issuers": {}}
-    prior = read_snapshot(directory, cached, body["input_sha256"], body["periods"], today)
+    source_panel = {"periods": panel["periods"], "input_sha256": panel["input_sha256"]}
+    prior = {}
+    path = Path(directory) / FILE
+    if path.exists():
+        # A partial or interrupted refresh must not replace a verified cohort
+        # with an empty one after an unrelated filing. Start a new pair only
+        # on an explicit full refresh, never in contract-only mode.
+        try:
+            prior, source_panel = writer_sources(directory, db_path, cached, panel, today, ranked=ranked)
+        except ValueError:
+            if set(sources) != {"contracts", "purchases"}:
+                raise ValueError("Existing evidence cannot be verified for this panel") from None
+            saved = read_cache(path, stamp=snapshot_stamp(path))
+            old = saved["data"]
+            validate(saved, old["input_sha256"], old["periods"], today)
+            if old["periods"] == panel["periods"]:
+                raise
+    body = {**source_panel, "issuers": {}}
     retry = sources == ("deferred",)
     review = sources == ("recipients",)
     targeted = sources == ("priority",) or retry or review
@@ -298,8 +286,6 @@ def refresh(directory, db_path, checkpoint, sec, federal, *, sources, clock):
         if not any(r["purchases"] for r in prior.values()):
             raise ValueError("Verified Form 4 records required for targeted collection")
         sources = ("contracts",)
-    if sources == ("contracts",) and not prior and (Path(directory) / FILE).exists():
-        raise ValueError("Existing evidence cannot be verified for this panel; full evidence refresh required")
     work = checkpoint.directory
     recent = []
     if "contracts" in sources:

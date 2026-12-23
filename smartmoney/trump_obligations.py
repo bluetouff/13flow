@@ -106,7 +106,7 @@ def source_key(issuer):
     return evidence.seal([issuer["cik"], source["through"], source["events"]])["sha256"]
 
 
-def load(path, stamp, issuers, panel, today):
+def load(path, stamp, issuers, panel, today, *, preserve=False):
     snapshot = read_cache(path, stamp=stamp)
     body = snapshot["data"]
     if (snapshot != evidence.seal(body) or set(body) != {"input_sha256", "periods", "as_of", "issuers"}
@@ -114,12 +114,16 @@ def load(path, stamp, issuers, panel, today):
             or evidence.day(body["as_of"]) > today):
         raise ValueError("Invalid obligation snapshot")
     if body["input_sha256"] != panel["input_sha256"] or body["periods"] != panel["periods"]:
+        if preserve and body["issuers"]:
+            raise ValueError("Existing histories belong to another source snapshot")
         return {}
     histories = {}
     for ticker, doc in body["issuers"].items():
         issuer = issuers.get(ticker)
         source = issuer and issuer["contracts"]
         if not source or "ledger" in source or doc["source"] != source_key(issuer):
+            if preserve:
+                raise ValueError("Cannot replace unverified existing histories")
             continue
         events = {e["id"]: e for e in source["events"]}
         if not source["through"] <= body["as_of"] or not isinstance(doc["awards"], dict):

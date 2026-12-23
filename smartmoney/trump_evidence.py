@@ -10,10 +10,10 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 
-from .confluence_cache import read_cache, snapshot_stamp
+from .confluence_cache import current_inputs, database_stamp, read_cache, snapshot_stamp
 from .trump import PAGE_SIZE
 from .trump_anomaly import sequence
-from .trump_identity import REVIEWED
+from .trump_identity import REVIEWED, confirmed
 from .watch_metrics import ACCESSION, INDEX_SYMBOL
 
 FILE = "trump-evidence-v1.json"
@@ -220,23 +220,47 @@ def _summary(source, key, today):
     return {**result, "recipient_ueis": source["roots"], "excluded_recipients": source["excluded_recipients"]}
 
 
-def _read_view(directory, cached, input_digest, periods, today, *, writer=False):
+def _read_view(directory, cached, input_digest, periods, today, *, writer=False, market_path=None,
+               ranked=None, history_only=False):
     # Keep a versioned pair so the web workers never re-sum every issuer on pagination.
     path = Path(directory) / FILE
 
     def build(stamp):
-        issuers = validate(read_cache(path, stamp=stamp), input_digest, periods, today)
+        snapshot = read_cache(path, stamp=stamp)
+        origin = snapshot["data"]["input_sha256"]
+        # Keep the original key for the linked Form 4, award and reference files.
+        # A different 13F digest requires a new identity check for every issuer.
+        issuers = validate(snapshot, origin if market_path else input_digest, periods, today)
+        if origin != input_digest:
+            if not market_path or current_inputs(market_path) != (periods[0], input_digest):
+                raise ValueError("Current panel no longer matches the 13F database")
+            if ranked is None:
+                raise ValueError("Current ranking required")
+            matched = confirmed(issuers, ranked[:LIMIT], periods, market_path,
+                                retain_empty=writer and not history_only)
+            # A history-only run neither uses nor rewrites issuers with no
+            # federal source. Their absence cannot invalidate other awards.
+            if writer and any(not history_only or issuers[t]["contracts"] is not None
+                              for t in issuers.keys() - matched.keys()):
+                raise ValueError("Issuer scope changed; keep the entire previous snapshot")
+            issuers = matched
+            if database_stamp(Path(market_path)) != market_stamp or snapshot_stamp(path) != stamp:
+                raise ValueError("13F inputs changed during identity checks")
         summaries = {ticker: {key: _summary(record[key], key, today) for key in SOURCES}
                      for ticker, record in issuers.items()}
         for ticker, record in issuers.items():
             if "contract_review" in record:
                 summaries[ticker]["contracts"]["review"] = record["contract_review"]
-        return issuers, summaries
+        return issuers, summaries, origin
 
     try:
         stamp = snapshot_stamp(path)
-        issuers, summaries = cached("trump_evidence_view", lambda: build(stamp),
-                                    version=(stamp, input_digest, tuple(periods), today), immutable_snapshot=True)
+        market_stamp = database_stamp(Path(market_path)) if market_path else None
+        scope = tuple((t, r.get("sector"), r.get("issuer_cik"))
+                      for _, t, _, r in ranked[:LIMIT]) if ranked is not None else None
+        key = stamp, input_digest, tuple(periods), today, market_stamp, scope, writer, history_only
+        issuers, summaries, origin = cached("trump_evidence_view", lambda: build(stamp),
+                                            version=key, immutable_snapshot=True)
         for ticker, issuer in issuers.items():
             ledger = (issuer["contracts"] or {}).get("ledger")
             if ledger:
@@ -249,9 +273,25 @@ def _read_view(directory, cached, input_digest, periods, today, *, writer=False)
                     # Keep unrelated evidence and Form 4 available. Never mutate the shared cache.
                     issuers = {**issuers, ticker: {**issuer, "contracts": None}}
                     summaries = {**summaries, ticker: {**summaries[ticker], "contracts": _summary(None, "contracts", today)}}
-        return issuers, summaries, stamp
-    except (OSError, KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
-        return {}, {}, None
+        return issuers, summaries, stamp, {"input_sha256": origin, "periods": periods}
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
+        return {}, {}, None, {"input_sha256": input_digest, "periods": periods}
+
+
+def writer_sources(directory, market_path, cached, panel, today, *, ranked=None, history_only=False):
+    """Keep the source keys and require every issuer affected by a write."""
+    if ranked is None:
+        from .trump import build_comparison
+        from .trump_sectors import reference
+
+        lookup = reference(directory, panel["periods"][0], cached)
+        _, ranked, _ = build_comparison({**panel, "weights": {}}, "others", lookup)
+    issuers, _, _, source = _read_view(
+        directory, cached, panel["input_sha256"], panel["periods"], today,
+        writer=True, market_path=market_path, ranked=ranked, history_only=history_only)
+    if not issuers:
+        raise ValueError("Verified evidence required")
+    return issuers, source
 
 
 def _source_events(issuer, kind, nearby):
@@ -277,10 +317,12 @@ def _source_events(issuer, kind, nearby):
 
 
 def view(directory, cached, panel, prepared, query, page, today, *, timeline="all",
-         sort="rank", direction="desc", nearby=False, scoring=None, contextual=False, purchase_day=None):
+         sort="rank", direction="desc", nearby=False, scoring=None, contextual=False, purchase_day=None,
+         market_path=None):
     header, ranked, _ = prepared
     method, scores = scoring if scoring is not None else (None, None)
-    issuers, summaries, stamp = _read_view(directory, cached, panel["input_sha256"], panel["periods"], today)
+    issuers, summaries, stamp, source_panel = _read_view(
+        directory, cached, panel["input_sha256"], panel["periods"], today, market_path=market_path, ranked=ranked)
     # Apply the same issuer checks before totals, timelines and purchase-day ranking.
     scope = {t: item for _, t, _, item in ranked[:LIMIT] if item.get("sector") != "funds"}
     historical = REVIEWED.get(tuple(panel["periods"]), {})
@@ -293,10 +335,10 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
     contextual = scores is not None and (contextual or sort == "cross")
     if contextual or (nearby and not query and sort == "rank"):
         from . import trump_obligations
-        histories, history_stamp = trump_obligations.read(directory, cached, issuers, panel, today, stamp)
+        histories, history_stamp = trump_obligations.read(directory, cached, issuers, source_panel, today, stamp)
     if nearby and not query and sort == "rank":
         from . import trump_context, trump_nearby
-        refs, ref_stamp = trump_context.references(directory, cached, panel, today)
+        refs, ref_stamp = trump_context.references(directory, cached, source_panel, today)
         # A stale/mismatched identifier cannot transfer an officer's trades to another issuer.
         eligible = {t: r for t, r in issuers.items() if all(r[key] for key in SOURCES)}
         buyers = {t: len({e["date"] for e in r["purchases"]["events"]})
@@ -319,7 +361,7 @@ def view(directory, cached, panel, prepared, query, page, today, *, timeline="al
                 "selected": header["selection_size"], "others": header["benchmark_size"]}
     if contextual:
         from . import trump_context
-        refs, ref_stamp = trump_context.references(directory, cached, panel, today)
+        refs, ref_stamp = trump_context.references(directory, cached, source_panel, today)
         # A ledger may disappear independently of the signed evidence snapshot.
         eligible = tuple(t for t, issuer in issuers.items() if issuer["contracts"])
         def build_context():
