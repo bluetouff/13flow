@@ -447,6 +447,22 @@ données. Conservez les sauvegardes de données séparées. Pour une migration o
 reconstruction des caches SEC, suivez la procédure dédiée de
 [`activate-confluence.py`](activate-confluence.py).
 
+**Mise à jour MCP seule.** Une fois ce lanceur installé via une livraison du code,
+passez le SHA complet validé en tête de `main` à la commande suivante.
+
+```bash
+sudo /opt/13flow/deploy/13flow-deploy --mcp-only SHA_COMPLET
+```
+
+Le lanceur prépare les dépendances npm du lockfile avant la bascule. Il sauvegarde
+l’ancien répertoire MCP, dépendances incluses, et son fichier de configuration dans
+un répertoire réservé à root sous `/opt`. Il redémarre uniquement `13flow-mcp.service`
+et vérifie son SHA, son catalogue public et les flux de l0g et Watch. Il restaure
+l’ancienne installation si un contrôle échoue. La collecte SEC et les traitements
+historiques continuent avec la révision du producteur déjà en service. Les changements
+d’unité systemd, de configuration Apache ou de manifeste du registre MCP nécessitent
+une activation dédiée.
+
 ---
 
 ## Sécurité — pourquoi c'est sûr même grand ouvert

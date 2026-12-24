@@ -5,6 +5,7 @@ from pathlib import Path
 import pwd
 import re
 import runpy
+import shutil
 import signal
 import stat
 import subprocess
@@ -205,6 +206,137 @@ def projection(package, app, data, run):
         "-I", "-B", "-c", "import sys; sys.path.insert(0,sys.argv[1]); "
         "from smartmoney.public_projection import publish; publish(*sys.argv[2:])",
         package, data / "13flow.db", data, cwd=package, timeout=300)
+
+
+def mcp_health(run, revision):
+    body = run("curl", "-qfsS", "--max-time", "3", "--max-filesize", "64000",
+               "http://127.0.0.1:8849/healthz", user="flowmcp", capture=True,
+               stderr=subprocess.DEVNULL, timeout=5)
+    health = json.loads(body)
+    require(health["ok"] is True and health["server"]["sha"] == revision
+            and health["access"] == {"proToolsEnabled": False, "x402Enabled": False})
+
+
+def mcp_tools(run):
+    query = '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+    body = run("curl", "-qfsS", "--proto", "=https", "--max-time", "15", "--max-filesize", "500000",
+               "-H", "Content-Type: application/json", "-H", "Accept: application/json, text/event-stream",
+               "--data", query, "https://13flow.eu/api/mcp", user="nobody", capture=True, timeout=20)
+    tools = json.loads(body)["result"]["tools"]
+    names = {tool["name"] for tool in tools}
+    require({"get_live_status", "get_confluence_signals"} <= names and len(names) == len(tools)
+            and not any(name.startswith("pro.") or name in {"get_pro_offer", "get_payment_policy"}
+                        for name in names)
+            and all(tool["annotations"]["readOnlyHint"] is True
+                    and tool["annotations"]["destructiveHint"] is False for tool in tools))
+    return names
+
+
+def prepare_mcp(source, stage, run):
+    candidate = stage / "new"
+    shutil.copytree(source, candidate)
+    # Install the committed npm registry artifacts with scripts disabled and a private cache.
+    packages = json.loads((candidate / "package-lock.json").read_bytes())["packages"]
+    require(not os.path.lexists(candidate / ".npmrc") and not os.path.lexists(candidate / "node_modules")
+            and packages and all(
+        re.fullmatch(r"https://registry[.]npmjs[.]org/[A-Za-z0-9@._%/+~-]+[.]tgz", entry.get("resolved", ""))
+        and re.fullmatch(r"sha512-[A-Za-z0-9+/]+={0,2}", entry.get("integrity", ""))
+        for path, entry in packages.items() if path))
+    cache = stage / "npm-cache"
+    cache.mkdir(mode=0o700)
+    global_config = stage / "npm-global.conf"
+    global_config.touch(mode=0o644)
+    global_config.chmod(0o644)
+    installer = pwd.getpwnam("nobody")
+    stage.chmod(0o711)
+    try:
+        run("chown", "-hR", f"{installer.pw_uid}:{installer.pw_gid}", candidate, timeout=30)
+        os.chown(cache, installer.pw_uid, installer.pw_gid)
+        run("npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund",
+            "--userconfig=/dev/null", f"--globalconfig={global_config}", "--registry=https://registry.npmjs.org",
+            cwd=candidate, user="nobody", env={"HOME": str(cache)}, capture=True, timeout=180)
+        run("chown", "-hR", "root:flowmcp", candidate, timeout=30)
+        run("chmod", "-R", "u=rwX,g=rX,o=", candidate, timeout=30)
+        run("/usr/bin/node", "--check", "server.mjs", cwd=candidate, user="flowmcp", timeout=15)
+        run("/usr/bin/node", "--input-type=module", "-e",
+            'import "@modelcontextprotocol/sdk/server/mcp.js";'
+            'import "@modelcontextprotocol/sdk/server/streamableHttp.js"; import "zod"; import "./telemetry.mjs";',
+            cwd=candidate, user="flowmcp", timeout=15)
+    finally:
+        stage.chmod(0o700)
+    shutil.rmtree(cache)
+    return candidate
+
+
+def deploy_mcp(source, repo, revision, verify_consumers, run, app, *,
+               env=Path("/etc/13flow/13flow-mcp.env"),
+               unit_file=Path("/etc/systemd/system/13flow-mcp.service")):
+    unit = "13flow-mcp.service"
+    target = app / "mcp-server"
+    source_mcp = source / target.name
+    require(app.resolve(strict=True) == app and target.resolve(strict=True) == target
+            and target.is_dir() and env.resolve(strict=True) == env
+            and unit_file.resolve(strict=True) == unit_file)
+    for path in (app.parent, app, target, env.parent, env, unit_file):
+        info = path.lstat()
+        require(info.st_uid == 0 and not info.st_mode & 0o022)
+    require(all(stat.S_ISREG(path.lstat().st_mode) and path.lstat().st_nlink == 1
+                for path in (env, unit_file)))
+    if (unit_file.read_bytes() != (source_mcp / "deploy" / unit).read_bytes()
+            or (app / "server.json").read_bytes() != (source / "server.json").read_bytes()
+            or (target / "deploy/apache-13flow-mcp.conf").read_bytes()
+            != (source_mcp / "deploy/apache-13flow-mcp.conf").read_bytes()):
+        raise RuntimeError("Configuration systemd, Apache ou registre MCP modifiée. Activation dédiée requise.")
+    old_env = env.read_bytes()
+    markers = re.findall(rb"^MCP_GIT_SHA=([^\r\n]*)$", old_env, re.M)
+    require(len(markers) == 1 and re.fullmatch(rb"[a-f0-9]{40}", markers[0]))
+    previous = markers[0].decode()
+    run("git", "--no-replace-objects", "-C", repo, "merge-base", "--is-ancestor", previous, revision,
+        timeout=30)
+    mcp_health(run, previous)
+    tools = mcp_tools(run)
+    backup = Path(tempfile.mkdtemp(prefix=".13flow-mcp-", dir=app.parent))
+    retain = False
+    try:
+        staged = prepare_mcp(source_mcp, backup, run)
+        old = backup / "previous"
+        shutil.copy2(env, backup / "13flow-mcp.env")
+        verify_consumers()
+        require(env.read_bytes() == old_env)
+        new_env = re.sub(rb"^MCP_GIT_SHA=[a-f0-9]{40}$",
+                         b"MCP_GIT_SHA=" + revision.encode(), old_env, flags=re.M)
+
+        def install():
+            nonlocal retain
+            retain = True
+            print("Sauvegarde MCP :", backup, flush=True)
+            run("systemctl", "stop", unit, timeout=30)
+            target.rename(old)
+            staged.rename(target)
+            atomic(env, new_env)
+            run("systemctl", "start", unit, timeout=30)
+
+        def restore():
+            if old.exists():
+                run("systemctl", "stop", unit, timeout=30)
+                if target.exists():
+                    target.rename(backup / "failed")
+                old.rename(target)
+                atomic(env, old_env)
+            run("systemctl", "start", unit, timeout=30)
+
+        def validate(sha):
+            await_ready(lambda: mcp_health(run, sha), lambda: True, timeout=25)
+            require(tools <= mcp_tools(run))
+            if old.exists():
+                verify_consumers()
+
+        with protected():
+            transaction(install, validate, restore, previous, revision)
+        print(f"MCP 13FLOW vérifié {revision}", flush=True)
+    finally:
+        if not retain:
+            shutil.rmtree(backup)
 
 
 def deploy(source, previous, revision, validate, check_jobs, run, app, data, version, worker):

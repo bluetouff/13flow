@@ -150,7 +150,7 @@ def test_dependency_security_floors_are_pinned():
     assert package["overrides"]["body-parser"] == "2.4.0"
     assert package["overrides"]["cross-spawn"] == "7.1.2"
     assert package["overrides"]["fast-uri"] == "3.1.9"
-    assert package["overrides"]["hono"] == "4.13.16"
+    assert package["overrides"]["hono"] == "4.13.26"
     assert package["overrides"]["ip-address"] == "10.7.4"
     assert package["overrides"]["proxy-addr"] == "2.0.8"
     assert package["overrides"]["qs"] == "6.16.1"
@@ -163,7 +163,7 @@ def test_dependency_security_floors_are_pinned():
         if path.endswith("node_modules/cross-spawn")
     } == {"7.1.2"}
     assert package_lock["packages"]["node_modules/fast-uri"]["version"] == "3.1.9"
-    assert package_lock["packages"]["node_modules/hono"]["version"] == "4.13.16"
+    assert package_lock["packages"]["node_modules/hono"]["version"] == "4.13.26"
     assert package_lock["packages"]["node_modules/ip-address"]["version"] == "10.7.4"
     assert package_lock["packages"]["node_modules/proxy-addr"]["version"] == "2.0.8"
     assert package_lock["packages"]["node_modules/qs"]["version"] == "6.16.1"

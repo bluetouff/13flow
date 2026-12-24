@@ -87,7 +87,7 @@ def lock(path, create=False):
         os.close(fd)
 
 
-def checkout(work, sha, previous):
+def checkout(work, sha, previous, *, mcp_only=False):
     """Use a private object database, never a checkout supplied by the caller."""
     repo = work / "git"
     source = work / "source"
@@ -103,7 +103,7 @@ def checkout(work, sha, previous):
             "Lien ou sous-module interdit dans la source.")
     run(*git, "--work-tree", source, "checkout", "-q", "--detach", sha)
     run(*git, "--work-tree", source, "diff", "--exit-code", "--quiet", sha, "--")
-    require((source / "requirements.txt").read_bytes() == (APP / "requirements.txt").read_bytes(),
+    require(mcp_only or (source / "requirements.txt").read_bytes() == (APP / "requirements.txt").read_bytes(),
             "Les dépendances Python ont changé. Vérifier le runtime avant activation.")
     require((source / "deploy/13flow-deploy").is_file() and (source / "deploy/smoke-watch.mjs").is_file(),
             "La version cible ne contient pas la commande de déploiement et son contrôle Watch.")
@@ -307,6 +307,41 @@ def rolling(source, previous, sha, validate):
     module["deploy"](source, previous, sha, validate, check_jobs, run, APP, DATA, VERSION, WORKER)
 
 
+def mcp_deploy(sha, operator):
+    home = Path(pwd.getpwnam(operator).pw_dir)
+    WATCH_LOCK.parent.mkdir(mode=0o700, exist_ok=True)
+    trusted(WATCH_LOCK.parent, True)
+    with lock(WATCH_LOCK, create=True), lock(DATA / "confluence-release.lock", create=True), \
+            tempfile.TemporaryDirectory(prefix="13flow-mcp-", dir="/var/tmp") as tmp:
+        require(not os.path.lexists(OVERRIDE), "Activation Confluence en cours.")
+        previous, stream, head = producer()
+        source = checkout(Path(tmp), sha, previous, mcp_only=True)
+        watch = watch_release(home)
+        digest = verify_watch(watch, operator)
+        probe = (APP / "deploy/smoke-watch.mjs").read_bytes()
+
+        def verify_consumers():
+            check_services()
+            require(watch_release(home) == watch and verify_watch(watch, operator) == digest,
+                    "Watch a changé pendant les contrôles.")
+            run("./runtime/node", "--input-type=module", "-", previous, stream, str(head),
+                user=operator, cwd=watch, input=probe, timeout=180)
+            revision, current_stream, current_head = producer()
+            require((revision, current_stream) == (previous, stream) and current_head >= head,
+                    "Version ou journal 13FLOW incohérent après les contrôles.")
+            log = json.loads(get("https://l0g.fr/confluence.json"))
+            feed = log["filingEvents"]
+            require(feed["status"] == "ok" and feed["streamId"] == stream
+                    and feed["producerRevision"] == previous and type(feed["cursor"]) is int
+                    and head <= feed["cursor"] <= current_head
+                    and log["sourceStatus"] == "ok" and log["fallbackUsed"] is False,
+                    "Flux l0g incohérent après les contrôles.")
+            print(f"Journal 13FLOW {current_head} · l0g {feed['cursor']} · lecteur Watch vérifié.", flush=True)
+
+        module = runpy.run_path(str(source / "deploy/rolling.py"))
+        module["deploy_mcp"](source, Path(tmp) / "git", sha, verify_consumers, run, APP)
+
+
 def activate(sha, check, operator, *, install=False, add_funds=False):
     require(not install or (check and sha is None), "Installation seule, sans déploiement.")
     require(not add_funds or not check, "L'ajout de fonds nécessite un déploiement.")
@@ -387,6 +422,8 @@ def main():
     modes.add_argument("--install", action="store_true", help="vérifier la production et installer le lanceur seul")
     modes.add_argument("--add-funds", action="store_true",
                        help="intégrer les nouveaux fonds du registre sur une copie et recalculer les signaux")
+    modes.add_argument("--mcp-only", action="store_true",
+                       help="déployer et vérifier uniquement le serveur MCP")
     args = parser.parse_args()
     if args.install and args.sha is not None:
         parser.error("--install ne prend pas de SHA et ne déploie pas l'application.")
@@ -400,7 +437,10 @@ def main():
             and os.uname().nodename.split(".")[0] == "zen", "Exécuter personnellement avec sudo sur Zen.")
     os.chdir("/")
     os.umask(0o027)
-    activate(args.sha, check, operator, install=args.install, add_funds=args.add_funds)
+    if args.mcp_only:
+        mcp_deploy(args.sha, operator)
+    else:
+        activate(args.sha, check, operator, install=args.install, add_funds=args.add_funds)
 
 
 if __name__ == "__main__":
