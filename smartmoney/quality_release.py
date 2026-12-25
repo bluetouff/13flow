@@ -118,9 +118,9 @@ def expand_registry(store, client, *, add_funds=False):
         targets = roster - present
         if not targets:
             raise ValueError("No new verified managers in this release")
-        # One submissions index, two filings, and headroom for amendments
-        # or recent index shards. Do not change the rate or repair budget.
-        client.remaining = min(400, 3 * len(targets) + 100)
+        # Allow one submissions index and two filings per new manager for
+        # up to 300 additions, plus headroom for amendments and index shards.
+        client.remaining = min(1000, 3 * len(targets) + 100)
         print(f"13F: {len(targets)} new managers, {len(VERIFIED_CIKS & present)} already stored.", flush=True)
     previous = quality_gate_report(store, active_ciks=active_ciks() - targets)
     if not previous["trusted_ciks"]:

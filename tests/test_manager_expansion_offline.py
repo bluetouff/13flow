@@ -120,7 +120,7 @@ def test_daily_poll_keeps_published_consensus_until_a_real_change(tmp_path, monk
 
 
 def test_registry_and_existing_confluence_fingerprint(monkeypatch):
-    assert len(ADDITIONAL_MANAGERS) == 100
+    assert len(ADDITIONAL_MANAGERS) == 300
     assert {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS} <= VERIFIED_CIKS
     assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
     assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
@@ -255,6 +255,19 @@ def test_addition_ignores_absent_incumbents_and_never_redownloads_a_known_cik(mo
         with pytest.raises(ValueError, match="No new verified"):
             quality_release.expand_registry(store, sec, add_funds=True)
         assert sec.listed == [CIK] and sec.reads == 2
+
+
+def test_addition_budget_covers_the_release_roster(monkeypatch):
+    class StopAtFirstLookup:
+        def list_13f_filings(self, cik, **kwargs):
+            assert self.remaining >= 3 * len(ADDITIONAL_MANAGERS)
+            return []
+
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS)
+    with Store(":memory:") as store:
+        seed(store)
+        with pytest.raises(ValueError, match="No 13F filings"):
+            quality_release.expand_registry(store, StopAtFirstLookup(), add_funds=True)
 
 
 def test_addition_with_no_usable_baseline_cannot_activate_a_partial_lot(monkeypatch):
