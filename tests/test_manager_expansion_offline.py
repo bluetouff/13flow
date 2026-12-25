@@ -5,6 +5,7 @@ import json
 import sqlite3
 
 import pytest
+import requests
 
 from smartmoney import api, quality_release, tracker, watch_store
 from smartmoney.amendments import rebuild_quarter
@@ -44,9 +45,9 @@ class Archive:
         self.reads = 0
         self.listed = []
 
-    def add(self, quarter, rows, *, amendment=None, number=1, omitted=False, mismatch=False):
+    def add(self, quarter, rows, *, amendment=None, number=1, omitted=False, mismatch=False, cik=CIK):
         seq = len(self.items) + 1
-        f = Filing(CIK, f"{CIK}-26-{seq:06d}", "13F-HR/A" if amendment else "13F-HR",
+        f = Filing(cik, f"{cik}-26-{seq:06d}", "13F-HR/A" if amendment else "13F-HR",
                    quarter, quarter, "primary_doc.xml")
         total = sum(row[1] for row in rows)
         source = document(f, value=total, kind=amendment, number=number)
@@ -62,8 +63,7 @@ class Archive:
 
     def list_13f_filings(self, cik, **kwargs):
         self.listed.append(cik)
-        assert cik == CIK
-        return [replace(f) for f, _ in reversed(self.items.values())]
+        return [replace(f) for f, _ in reversed(self.items.values()) if f.cik == cik]
 
     def get_text(self, url):
         self.reads += 1
@@ -281,6 +281,82 @@ def test_addition_with_no_usable_baseline_cannot_activate_a_partial_lot(monkeypa
         with pytest.raises(ValueError, match=r"1 new managers are not comparable: .*missing_comparison_quarter"):
             quality_release.expand_registry(store, sec, add_funds=True)
         assert store.stored_accessions(OLD) == previous
+
+
+@pytest.mark.parametrize(("statuses", "successful"), [
+    ([502, 504], True),
+    ([502, 502, 502], False),
+    ([404], False),
+])
+def test_addition_processes_other_filings_before_retrying(monkeypatch, statuses, successful):
+    other = by_label("Cantor Fitzgerald Investment Advisors")
+    other_cik = other.cik.zfill(10)
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", [FUND, other])
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [FUND, other])
+    monkeypatch.setattr(quality_release, "sleep", lambda _: None)
+    sec = Archive()
+    first = sec.add(Q1, [(AAPL, 100, 10, "")]).accession
+    second = sec.add(Q2, [(AAPL, 200, 20, "")]).accession
+    other_first = sec.add(Q1, [(AAPL, 100, 10, "")], cik=other_cik).accession
+    other_second = sec.add(Q2, [(AAPL, 200, 20, "")], cik=other_cik).accession
+    requests_seen = []
+    errors = iter(statuses)
+    read = sec.get_text
+
+    with Store(":memory:") as store:
+        seed(store)
+
+        def get(url):
+            accession = url.split("/")[-1].removesuffix(".txt")
+            requests_seen.append(accession)
+            if accession in (first, second):
+                assert not store.stored_accessions(CIK)
+            if accession == first:
+                status = next(errors, None)
+                if status is not None:
+                    response = requests.Response()
+                    response.status_code = status
+                    raise requests.HTTPError(response=response)
+                assert store.stored_accessions(other_cik) == {other_first, other_second}
+            return read(url)
+
+        monkeypatch.setattr(sec, "get_text", get)
+        if successful:
+            result = quality_release.expand_registry(store, sec, add_funds=True)
+            assert result["new_comparable"] == 2 and result["new_pending"] == 0
+            assert store.stored_accessions(CIK) == {first, second}
+        else:
+            with pytest.raises(ValueError, match=rf"13F release incomplete.*{first}: SEC HTTP {statuses[-1]}"):
+                quality_release.expand_registry(store, sec, add_funds=True)
+            assert not store.stored_accessions(CIK)
+        assert store.stored_accessions(other_cik) == {other_first, other_second}
+        assert sec.listed == [CIK, other_cik]
+        assert requests_seen[:4] == [first, second, other_first, other_second]
+        assert requests_seen[4:] == [first] * (len(statuses) - 1 + successful)
+
+
+@pytest.mark.parametrize(("status", "retry_after"), [(403, None), (429, None), (503, "60")])
+def test_addition_stops_on_sec_access_or_backoff(monkeypatch, status, retry_after):
+    sec = Archive()
+    sec.add(Q1, [(AAPL, 100, 10, "")])
+    sec.add(Q2, [(AAPL, 200, 20, "")])
+    attempts = []
+
+    def get(url):
+        attempts.append(url)
+        response = requests.Response()
+        response.status_code = status
+        if retry_after is not None:
+            response.headers["Retry-After"] = retry_after
+        raise requests.HTTPError(response=response)
+
+    monkeypatch.setattr(sec, "get_text", get)
+    with Store(":memory:") as store:
+        seed(store)
+        with pytest.raises(requests.HTTPError):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        assert len(attempts) == 1
+        assert not store.stored_accessions(CIK)
 
 
 def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monkeypatch):

@@ -6,19 +6,25 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from time import sleep
+
+from requests import HTTPError, Timeout
 
 from . import filing_events
 from .db import Store
 from .edgar import Filing
 from .filing_checks import refresh_units
+from .portfolio import Portfolio
 from .quality import data_quality_report, quality_gate_report
-from .registry import ADDITIONAL_MANAGERS, ARCHIVES, VERIFIED_CIKS, VERIFIED_MANAGERS, active_ciks, by_label
+from .registry import ADDITIONAL_MANAGERS, ARCHIVES, VERIFIED_CIKS, VERIFIED_MANAGERS, Fund, active_ciks, by_label
 from .repair import RepairClient, match_stored, repair_pending, verified_portfolio
 from .tracker import Tracker
 
 PARENT = "0002026053"
+ADDITION_ATTEMPTS = 3
 REPORTS = (
     ("0001172661-26-003790", "13F-HR", "2026-08-14", "2026-06-30"),
     ("0001172661-26-005426", "13F-HR/A", "2026-11-16", "2026-06-30"),
@@ -104,6 +110,89 @@ def _resolve_managers(store, targets, donors):
         """, donors + ids + ids)
 
 
+@dataclass
+class _ManagerImport:
+    fund: Fund
+    pending: list[Filing] | None = None
+    verified: list[tuple[Portfolio, Filing]] = field(default_factory=list)
+    rejected: list[str] = field(default_factory=list)
+
+
+def _import_issue(error: HTTPError | Timeout | ValueError) -> tuple[str, bool]:
+    """Distinguish source-file failures from a stop signal for the entire job."""
+    if isinstance(error, Timeout):
+        return "SEC timeout", True
+    if isinstance(error, ValueError):
+        return str(error), False
+    response = error.response
+    if response is not None and "Retry-After" not in response.headers:
+        status = response.status_code
+        if status in (500, 502, 503, 504):
+            return f"SEC HTTP {status}", True
+        if status in (404, 410):
+            return f"SEC HTTP {status}", False
+    # Access restrictions, rate limits and provider backoff apply to all requests.
+    raise error
+
+
+def _import_additions(store, tracker, funds):
+    queue = [_ManagerImport(fund) for fund in funds]
+    failures = []
+    for attempt in range(1, ADDITION_ATTEMPTS + 1):
+        if attempt > 1:
+            print(f"13F: retrying deferred requests for {len(queue)} managers "
+                  f"(pass {attempt}/{ADDITION_ATTEMPTS}).", flush=True)
+            sleep(5 * (attempt - 1))
+        deferred = []
+        for job in queue:
+            fund = job.fund
+            if job.pending is None:
+                try:
+                    job.pending = tracker.pending_filings(store, fund, max_quarters=2,
+                                                           force=False, report_date=None)
+                except (HTTPError, Timeout, ValueError) as error:
+                    reason, retry = _import_issue(error)
+                    if retry and attempt < ADDITION_ATTEMPTS:
+                        print(f"{fund.label}: submissions index deferred ({reason})", flush=True)
+                        deferred.append(job)
+                    else:
+                        failures.append(f"{fund.label} (submissions index: {reason})")
+                    continue
+                if not job.pending:
+                    failures.append(f"No 13F filings found for {fund.label}")
+                    continue
+
+            pending = []
+            for filing in job.pending:
+                try:
+                    portfolio = tracker.portfolio_for_filing(fund, filing)
+                except (HTTPError, Timeout, ValueError) as error:
+                    reason, retry = _import_issue(error)
+                    issue = f"{filing.accession}: {reason}"
+                    if retry and attempt < ADDITION_ATTEMPTS:
+                        print(f"{fund.label}: deferred {issue}", flush=True)
+                        pending.append(filing)
+                    else:
+                        job.rejected.append(issue)
+                else:
+                    job.verified.append((portfolio, filing))
+
+            if job.rejected:
+                failures.append(f"{fund.label} ({'; '.join(job.rejected)})")
+            elif pending:
+                job.pending = pending
+                deferred.append(job)
+            else:
+                # Persist the manager's full filing chain in one transaction.
+                store.save_filings(job.verified, manager=fund.manager)
+                print(f"{fund.label}: {len(job.verified)} new filings", flush=True)
+        if not deferred:
+            break
+        queue = deferred
+    if failures:
+        raise ValueError(f"13F release incomplete ({len(failures)} managers): " + "; ".join(failures))
+
+
 def expand_registry(store, client, *, add_funds=False):
     """Keep the original repair path separate from incremental registry releases."""
     targets = VERIFIED_CIKS
@@ -126,13 +215,13 @@ def expand_registry(store, client, *, add_funds=False):
     if not previous["trusted_ciks"]:
         raise ValueError("Missing previous trusted universe")
     tracker = Tracker(client)
-    for fund in VERIFIED_MANAGERS:
-        if fund.cik.zfill(10) not in targets:
-            continue
-        saved = tracker.sync_fund(store, fund, max_quarters=2)
-        if add_funds and not saved:
-            raise ValueError(f"No 13F filings found for {fund.label}")
-        print(f"{fund.label}: {saved} new filings", flush=True)
+    funds = [fund for fund in VERIFIED_MANAGERS if fund.cik.zfill(10) in targets]
+    if add_funds:
+        _import_additions(store, tracker, funds)
+    else:
+        for fund in funds:
+            saved = tracker.sync_fund(store, fund, max_quarters=2)
+            print(f"{fund.label}: {saved} new filings", flush=True)
 
     _resolve_managers(store, targets, previous["trusted_ciks"])
     filing_events.capture_baselines(store.conn, targets)
