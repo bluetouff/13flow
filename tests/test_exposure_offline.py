@@ -62,6 +62,15 @@ def test_weight_contract_and_isolation(tmp_path, monkeypatch):
     assert all(f["previous_accession"] != f["accession"] for f in e["filings"])
     stock = api.get("/stocks/AAPL")
     assert stock.status_code == 200 and "Mean change" in stock.text and "Test &lt;0&gt;" in stock.text
+    exposure_html = stock.text.split('id="exposure"', 1)[1].split("</section>", 1)[0]
+    assert exposure_html.count('class="ex-line"') == e["filers"]
+    assert "Test &lt;0&gt;" in exposure_html and "Test <0>" not in exposure_html
+    for filing in e["filings"]:
+        assert f'{filing["previous_accession"]}-index.htm' in exposure_html
+        assert f'{filing["accession"]}-index.htm' in exposure_html
+        assert f'{filing["previous_pct"]:.3f}%' in exposure_html
+        assert f'{filing["current_pct"]:.3f}%' in exposure_html
+        assert f'{filing["change_bp"]:+.2f} bp' in exposure_html
     for lang in ("", "/fr"):
         html = api.get(lang + "/trump?view=weight&q=AAPL").text
         assert 'id="symbol-AAPL"' in html and "ex-group" not in html and "Test <0>" not in html

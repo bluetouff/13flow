@@ -49,6 +49,7 @@ from flask import (
     Flask, Response, abort, jsonify, make_response, redirect, render_template, request, send_from_directory,
     session, url_for,
 )
+from markupsafe import Markup
 from werkzeug.exceptions import HTTPException
 
 from .analytics import consensus_moves
@@ -850,6 +851,36 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "https://www.sec.gov/Archives/edgar/data/"
             f"{cik_i}/{str(accession).replace('-', '')}/"
         )
+
+    @app.template_global()
+    def exposure_bp(value: float) -> str:
+        if not value:
+            return "0.00"
+        return ("%+.6f" if abs(value) < 0.005 else "%+.2f") % value
+
+    @app.template_global()
+    def exposure_filing_rows(filings: list[dict]) -> Markup:
+        """Render the complete table without Jinja calls inside its row loop."""
+        scale = abs(filings[0]["change_bp"]) if filings else 0
+        rows = []
+        for filing in filings:
+            cik = filing["cik"]
+            previous = filing["previous_accession"]
+            current = filing["accession"]
+            previous_url = html_escape(f"{sec_accession_url(cik, previous)}{previous}-index.htm")
+            current_url = html_escape(f"{sec_accession_url(cik, current)}{current}-index.htm")
+            change = filing["change_bp"]
+            width = 50 * abs(change) / scale if scale else 0
+            side = "left" if change >= 0 else "right"
+            rows.append(
+                '<div class="ex-line">'
+                f'<a href="/funds/{html_escape(cik)}">{html_escape(str(filing["label"]))}</a>'
+                f'<span><a href="{previous_url}" rel="noreferrer">{filing["previous_pct"]:.3f}%</a>'
+                f' → <a href="{current_url}" rel="noreferrer">{filing["current_pct"]:.3f}%</a></span>'
+                f'<span class="rate-bar" aria-hidden="true"><i style="width:{width}%;{side}:50%"></i></span>'
+                f'<b>{exposure_bp(change)} bp</b></div>'
+            )
+        return Markup("".join(rows))
 
     def public_openapi_doc() -> dict:
         from .trump_sectors import DIVISIONS
@@ -7855,7 +7886,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     def static_stock_detail(ticker):
         payload = _stock_payload(ticker)
         exposure_html = render_template("exposure.html", exposure=_exposure(payload["ticker"]),
-                                        ticker=payload["ticker"], usd=_fmt_usd_html, sec_url=sec_accession_url)
+                                        ticker=payload["ticker"], usd=_fmt_usd_html)
         score = payload.get("score") or {}
         confidence = payload.get("confidence") or {}
         summary = payload.get("movement_summary") or {}
@@ -7945,7 +7976,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         if signal is None:
             abort(404)
         body = render_template("signal.html", ticker=t, signal=signal, usd=_fmt_usd_html,
-                               exposure=_exposure(t), sec_url=sec_accession_url)
+                               exposure=_exposure(t))
         return _html_response(f"{t} signal", body)
 
     def app_methodology_payload() -> dict:
