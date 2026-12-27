@@ -127,8 +127,10 @@ def test_refresh_reuses_facts_keeps_valid_output_on_failure_and_serves_bilingual
         }}}
 
     (tmp_path / DIRECTORY).mkdir()
-    status = refresh(tmp_path, None, {"WMT"}, today=today, sec=sec, limit=1, refresh_days=7)
+    status = refresh(tmp_path, None, {"AAFX", "WMT"}, today=today, sec=sec, limit=1, refresh_days=7)
     assert status["available"] == 1
+    assert status["identity_unavailable"] == 1 and status["deferred"] == 0
+    assert read_snapshot(tmp_path, "AAFX") is None
     assert len(calls) == 3
     calls.clear()
     refresh(tmp_path, None, {"WMT"}, today=today, sec=sec, limit=1, refresh_days=0)

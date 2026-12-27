@@ -179,19 +179,24 @@ def refresh(directory, conn, symbols, *, today, sec, limit, refresh_days):
         symbol for symbol in symbols if not saved[symbol] or
         not 0 <= (today - calendar_day(saved[symbol]["checked"])).days < refresh_days
     ]
-    statuses["deferred"] = len(due) - min(len(due), limit)
     statuses["recently_checked"] = len(symbols) - len(due)
     if not due:
+        statuses["deferred"] = 0
         return statuses
     index = ticker_index(sec(SEC_TICKERS, limit=4_000_000))
-    active = active_ciks()
-    for symbol in due[:limit]:
+    eligible = []
+    for symbol in due:
         official_symbol = sec_issuer_symbol(symbol, index)
-        cik = index.get(official_symbol)
+        if official_symbol is not None:
+            eligible.append((symbol, official_symbol, index[official_symbol]))
+    statuses["identity_unavailable"] = len(due) - len(eligible)
+    statuses["deferred"] = max(0, len(eligible) - limit)
+    active = active_ciks()
+    for symbol, official_symbol, cik in eligible[:limit]:
         old = saved[symbol] or {}
         snapshot = {"version": VERSION, "ticker": symbol, "checked": today.isoformat()}
         try:
-            status, filings = annual_pair(sec, official_symbol, cik, today) if cik else ("identity_unavailable", [])
+            status, filings = annual_pair(sec, official_symbol, cik, today)
             if status == "available":
                 values = None
                 if old.get("cik") == cik and old.get("filings") == filings and as_note(old, calendar_day(old["checked"])):

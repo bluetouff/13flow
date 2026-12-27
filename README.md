@@ -105,7 +105,8 @@ python -m smartmoney.annual_financials_refresh --db "$MARKET_DB" --cache-dir "$C
 
 Set `SEC_UA` to a descriptive User-Agent with a contact email. The DB is read
 only. By default the collector selects high-confidence stock symbols in that
-snapshot, checks up to 32 issuers, and checks the least recently verified first.
+snapshot, filters them through the SEC ticker index, and checks up to 32
+issuers, with the least recently verified first.
 Use `--tickers COST WMT V` for a targeted run. Successfully checked symbols are
 eligible again after seven days. An unchanged filing pair reuses its financial
 facts. Check the per-run counts for coverage, failures, and queued issuers.
