@@ -1117,4 +1117,5 @@ select{cursor:pointer}
 @media(max-width:480px){
   .annual-filing :is(th,td){padding:8px 6px}
   .annual-filing .meta{font-size:12px}
+  .annual-financials-table th:first-child{overflow-wrap:anywhere}
 }

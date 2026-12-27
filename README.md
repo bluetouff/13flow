@@ -68,6 +68,7 @@ The official Registry manifest is [`server.json`](server.json). Static,
 crawler-friendly pages are
 served at `/funds`, `/funds/<cik>`, `/stocks`, `/stocks/<ticker>`, `/signals`, and
 `/signals/<ticker>`, with SEC links where an accession or issuer search can be resolved.
+
 `/agents` and `/fr/agents` publish 7/30-day MCP activity from durable UTC aggregates. They
 make no unique-user claim and retain no IP address, User-Agent, client version, raw client
 identifier, arguments, prompts, responses or keys.
@@ -88,6 +89,33 @@ Core V1 scope gate in [`docs/CORE_V1_BOUNDARY.md`](docs/CORE_V1_BOUNDARY.md).
 Current product and research boundaries are exposed at `/status`, `/readiness`,
 `/api/product-status` and `/api/research-readiness`. `/api/pro-offer` remains a retired
 compatibility endpoint and is not exposed as a canonical MCP tool.
+
+## Annual filing context on stock pages
+
+Build the bilingual 10-K comparisons as a separate, bounded SEC refresh. The
+web worker reads compact snapshots in `annual-filings/` under its existing
+`SMARTMONEY_CACHE_DIR`. The URLs are `/stocks/<ticker>#annual-filing` and
+`/fr/stocks/<ticker>#annual-filing` for covered symbols.
+
+```bash
+python -m smartmoney.annual_financials_refresh --db "$MARKET_DB" --cache-dir "$CACHE_DIR" --limit 32
+```
+
+Set `SEC_UA` to a descriptive User-Agent with a contact email. The DB is read
+only. By default the collector selects high-confidence stock symbols in that
+snapshot, checks up to 32 issuers, and checks the least recently verified first.
+Use `--tickers COST WMT V` for a targeted run. Successfully checked symbols are
+eligible again after seven days. An unchanged filing pair reuses its financial
+facts. Check the per-run counts for coverage, failures, and queued issuers.
+
+Both fiscal-year figures come from one original 10-K using the same consolidated
+US-GAAP tag and USD unit. Fiscal period ends and both original filings are
+linked. A later amendment of the current annual report requires review before
+showing an automatic comparison. For 13F context the refresh uses positive
+positions with the same resolved CUSIP in two complete single-source filings
+that were public before the 10-K filing date. The page labels unavailable
+historical context. Editorial notes take precedence for the same filing and
+newer verified annual comparisons can update covered stock pages.
 
 ## No browser accounts or checkout
 Core V1 deliberately has no browser account system, no public signup, no

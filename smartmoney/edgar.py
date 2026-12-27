@@ -26,6 +26,20 @@ DATA_HOST = "https://data.sec.gov"
 WWW_HOST = "https://www.sec.gov"
 
 
+def sec_issuer_symbol(ticker: str, index: dict) -> str | None:
+    """Resolve exact SEC symbols, then confirmed share-class delimiter aliases."""
+    symbol = ticker.upper().strip()
+    if symbol in index:
+        return symbol
+    match = re.fullmatch(r"([A-Z]{1,6})[/.]([A-Z]{1,2})", symbol)
+    if match:
+        alias = f"{match[1]}-{match[2]}"
+        if alias in index:
+            return alias
+    return None
+
+
+
 class RateLimiter:
     """Token-ish limiter: never exceed `rate` calls/sec, process-wide."""
 

@@ -53,7 +53,9 @@ from markupsafe import Markup
 from werkzeug.exceptions import HTTPException
 
 from .analytics import consensus_moves
+from .edgar import sec_issuer_symbol as _sec_issuer_symbol
 from .annual_filing_notes import ANNUAL_FILING_NOTES
+from .annual_financials import load_note as load_annual_financials
 from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
@@ -160,19 +162,6 @@ def _iso_due(value: Optional[str]) -> bool:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed <= datetime.now(timezone.utc)
-
-
-def _sec_issuer_symbol(ticker: str, index: dict) -> str | None:
-    """Resolve exact SEC symbols, then confirmed share-class delimiter aliases."""
-    symbol = ticker.upper().strip()
-    if symbol in index:
-        return symbol
-    match = re.fullmatch(r"([A-Z]{1,6})[/.]([A-Z]{1,2})", symbol)
-    if match:
-        alias = f"{match[1]}-{match[2]}"
-        if alias in index:
-            return alias
-    return None
 
 
 class _StoreConfluence:
@@ -7361,25 +7350,26 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             return {"en": "/", "fr": "/fr"}
         return {"en": clean, "fr": I18N_EN_TO_FR.get(clean, clean)}
 
-    def _navigation(path: str, lang: str) -> str:
-        paths = _i18n_paths(path)
+    def _navigation(path: str, lang: str, paths=None) -> str:
+        paths = paths or _i18n_paths(path)
         return render_template("navigation.html", page=paths["en"], paths=paths, lang=lang,
                                local_path=lambda href: I18N_EN_TO_FR.get(href, href) if lang == "fr" else href)
 
-    def _alternate_link_tags(path: str | None) -> str:
-        paths = _i18n_paths(path)
+    def _alternate_link_tags(paths) -> str:
         return (
             f'<link rel="alternate" hreflang="en" href="{html_escape(paths["en"], quote=True)}">'
             f'<link rel="alternate" hreflang="fr" href="{html_escape(paths["fr"], quote=True)}">'
             f'<link rel="alternate" hreflang="x-default" href="{html_escape(paths["en"], quote=True)}">'
         )
 
-    def _html_response(title: str, body: str, script: str = "", *, lang: str = "en", canonical_path: str | None = None) -> Response:
+    def _html_response(title: str, body: str, script: str = "", *, lang: str = "en",
+                       canonical_path: str | None = None, alternate_paths=None) -> Response:
         nonce = secrets.token_urlsafe(16)
         page_path = canonical_path or request.path
         lang = lang if lang in I18N_LANGUAGES else "en"
-        nav = _navigation(page_path, lang)
-        alternates = _alternate_link_tags(page_path)
+        paths = alternate_paths or _i18n_paths(page_path)
+        nav = _navigation(page_path, lang, paths)
+        alternates = _alternate_link_tags(paths)
         def local_path(path: str) -> str:
             if lang == "fr":
                 return I18N_EN_TO_FR.get(path, path)
@@ -7894,6 +7884,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         lang = "fr" if request.path.startswith("/fr/") else "en"
         symbol = ticker.strip().upper()
         annual_note = ANNUAL_FILING_NOTES.get(symbol)
+        automatic_note = None if demo_mode else load_annual_financials(_cache_dir, symbol)
+        if automatic_note and (not annual_note or automatic_note["filings"][-1].filed > annual_note["filings"][-1].filed):
+            annual_note = automatic_note
         if lang == "fr" and not annual_note:
             abort(404)
         payload = _stock_payload(ticker)
@@ -7907,8 +7900,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             annual_note=annual_note, exposure=_exposure(payload["ticker"]),
             usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
-        canonical_path = f"{'/fr' if lang == 'fr' else ''}/stocks/{symbol}" if annual_note else None
-        return _html_response(payload["ticker"], body, lang=lang, canonical_path=canonical_path)
+        paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if annual_note else None
+        return _html_response(payload["ticker"], body, lang=lang, canonical_path=paths[lang] if paths else None,
+                              alternate_paths=paths)
 
     def _signal_directory_body():
         snapshot = _fresh_signal_snapshot()

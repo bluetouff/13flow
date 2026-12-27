@@ -8,27 +8,31 @@
   {% set grouped = '{:,}'.format(value) %}
   {{ grouped|replace(',', ' ') if fr else grouped }}
 {%- endmacro %}
-{% set previous, latest = annual_note.filings %}
+{% set automatic = annual_note.automatic %}
 {% set unit_usd = 'Md USD' if fr else 'USD bn' %}
 <section class="doc-section annual-filing" id="annual-filing" aria-labelledby="annual-filing-title">
   <h2 id="annual-filing-title">{{ 'Ce qui a changé dans le 10-K' if fr else 'What changed in the 10-K' }}</h2>
-  <h3>{{ annual_note.title[lang] }}</h3>
+  {% if annual_note.title %}<h3>{{ annual_note.title[lang] }}</h3>{% endif %}
+  {% if automatic %}
+  <p>{{ 'Comparatif des deux exercices tel qu’il figure dans le dernier 10-K d’origine.' if fr else 'Two fiscal years as presented in the latest original 10-K.' }}</p>
+  {% else %}
   <p>{{ annual_note.summary[lang] }}</p>
+  {% endif %}
   <div class="table-shell" role="region" aria-labelledby="annual-financials" tabindex="0">
-    <table aria-labelledby="annual-financials">
+    <table aria-labelledby="annual-financials"{% if automatic %} class="annual-financials-table"{% endif %}>
       <caption class="sr" id="annual-financials">{{ 'Comparaison des exercices' if fr else 'Fiscal year comparison' }}</caption>
       <thead>
         <tr>
           <th scope="col">{{ 'Indicateur' if fr else 'Metric' }}</th>
           {% for filing in annual_note.filings %}
-          <th scope="col">{{ 'Exercice' if fr else 'FY' }} {{ filing.year }}</th>
+          <th scope="col">{% if automatic %}{{ 'Clôture' if fr else 'Year ended' }} {{ short_date(annual_note.period_ends[loop.index0]) }}{% else %}{{ 'Exercice' if fr else 'FY' }} {{ filing.year }}{% endif %}</th>
           {% endfor %}
         </tr>
       </thead>
       <tbody>
         {% for en, french, unit, before, after in annual_note.metrics %}
         <tr>
-          <th scope="row">{{ french if fr else en }}{% if unit %} <span class="meta">({{ unit_usd if unit == 'USD bn' else unit }})</span>{% endif %}</th>
+          <th scope="row">{{ french if fr else en }}{% if unit %} <span class="meta">({{ unit_usd if unit == 'USD bn' else ('M USD' if fr and unit == 'USD m' else unit) }})</span>{% endif %}</th>
           <td class="num">{{ number(before) }}</td>
           <td class="num">{{ number(after) }}</td>
         </tr>
@@ -52,11 +56,12 @@
   {% endif %}
   <ul class="annual-filing-sources">
     {% for filing in annual_note.filings %}
-    <li><a href="{{ filing.url }}">SEC · 10-K {{ filing.year }}</a>
+    <li><a href="{{ filing.url }}">SEC · 10-K {{ annual_note.period_ends[loop.index0] if automatic else filing.year }}</a>
       <span class="meta">{{ 'déposé le' if fr else 'filed' }} {{ short_date(filing.filed) }}</span></li>
     {% endfor %}
   </ul>
   <h3 id="annual-holdings">{{ 'Positions 13F connues au dépôt du 10-K' if fr else '13F holdings known when the 10-K was filed' }}</h3>
+  {% if annual_note.managers %}
   <div class="table-shell" role="region" aria-labelledby="annual-holdings" tabindex="0">
     <table aria-labelledby="annual-holdings">
       <thead>
@@ -83,5 +88,12 @@
       </tbody>
     </table>
   </div>
+  {% if automatic %}
+  <p class="meta">{{ 'Sélection de positions suivies dans deux 13F comparables déposés avant le 10-K. Les quantités sont celles déclarées. Une opération sur titres peut les modifier.' if fr else 'Selected tracked positions in two comparable 13F filings made before the 10-K. Figures are reported share counts. Corporate actions can change them.' }}</p>
+  {% else %}
   <p class="meta">{{ 'Nombre d’actions ordinaires déclarées aux clôtures trimestrielles. Un zéro indique l’absence de ligne dans le dépôt public.' if fr else 'Common shares reported at quarter-end. A zero indicates no line for the stock in the public filing.' }}</p>
+  {% endif %}
+  {% else %}
+  <p class="meta">{{ 'Les archives locales ne permettent pas d’établir ici deux positions 13F comparables qui étaient publiques avant le dépôt.' if fr else 'The local archive has no pair of comparable 13F positions that can be shown as public before the filing.' }}</p>
+  {% endif %}
 </section>
