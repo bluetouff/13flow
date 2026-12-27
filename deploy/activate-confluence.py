@@ -144,6 +144,17 @@ def backup_market(saved, candidate, uid, gid, *, seed=True):
     return backup
 
 
+def source_digest(source):
+    digest = hashlib.sha256()
+    modules = sorted(p.relative_to(source) for p in (source / "smartmoney").rglob("*.py"))
+    if not modules:
+        raise RuntimeError("Missing calculation modules")
+    for path in [Path("run.py"), *modules]:
+        digest.update(path.as_posix().encode() + b"\x00")
+        digest.update(hashlib.sha256((source / path).read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def reuse_additions(prior, work, candidate, uid, gid):
     if (prior.parent != DATA.parent or prior.resolve(strict=True) != prior
             or not re.fullmatch(r"13flow-cache-[0-9a-f]{7}-[a-z0-9_]{8}", prior.name)):
@@ -152,12 +163,14 @@ def reuse_additions(prior, work, candidate, uid, gid):
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
             raise RuntimeError("Unprotected release baseline")
-    old_source, new_source = prior / "source", work / "source"
-    old_modules = {p.relative_to(old_source) for p in (old_source / "smartmoney").rglob("*.py")}
-    new_modules = {p.relative_to(new_source) for p in (new_source / "smartmoney").rglob("*.py")}
-    if (not old_modules or old_modules != new_modules
-            or any(not filecmp.cmp(old_source / p, new_source / p, shallow=False)
-                   for p in old_modules | {Path("run.py")})):
+    before = source_digest(prior / "source")
+    after = source_digest(work / "source")
+    # The complete dc8b437 import predates stock preloading and per-manager
+    # deferrals. Pin both reviewed trees and require the entire roster on replay.
+    if before != after and (before, after) != (
+        "f1170926d8f582ef0938431baa538ef79a85c19a1af20de1c1e8496e0d6b60d0",
+        "733eeb2a684a0a135cb8e8bd6c0eb4e95362db7550c317b013df51b9cb6f41b1",
+    ):
         raise RuntimeError("Calculation code changed since staging")
     for name in ("baseline.json", f"saved/{DB.name}", "saved/watch-v1.db"):
         previous, current = prior / name, work / name
@@ -168,6 +181,10 @@ def reuse_additions(prior, work, candidate, uid, gid):
     if staged.is_symlink() or not staged.is_dir():
         raise RuntimeError("Missing or unsafe staged candidate")
     names = [DB.name, "watch-v1.db", *CACHES]
+    if os.path.lexists(staged / ".pending-13f.json"):
+        if before != after:
+            raise RuntimeError("Cross-version replay requires a complete original roster")
+        names.append(".pending-13f.json")
     names += [name for name in ("watch-reference.json", "trump-history-v1.json")
               if os.path.lexists(staged / name)]
     for name in names:

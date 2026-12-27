@@ -270,7 +270,7 @@ def test_addition_budget_covers_the_release_roster(monkeypatch):
             quality_release.expand_registry(store, StopAtFirstLookup(), add_funds=True)
 
 
-def test_addition_with_no_usable_baseline_cannot_activate_a_partial_lot(monkeypatch):
+def test_addition_with_no_comparable_managers_cannot_activate(monkeypatch):
     monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [by_label("Berkshire Hathaway"), FUND])
     monkeypatch.setattr(quality_release, "VERIFIED_CIKS", {OLD, CIK})
     sec = Archive()
@@ -281,6 +281,23 @@ def test_addition_with_no_usable_baseline_cannot_activate_a_partial_lot(monkeypa
         with pytest.raises(ValueError, match=r"1 new managers are not comparable: .*missing_comparison_quarter"):
             quality_release.expand_registry(store, sec, add_funds=True)
         assert store.stored_accessions(OLD) == previous
+
+
+def test_addition_quarantines_only_the_manager_missing_a_quarter(monkeypatch):
+    other = by_label("Cantor Fitzgerald Investment Advisors")
+    other_cik = other.cik.zfill(10)
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", [FUND, other])
+    monkeypatch.setattr(quality_release, "VERIFIED_MANAGERS", [FUND, other])
+    sec = Archive()
+    sec.add(Q2, [(AAPL, 200, 20, "")])
+    sec.add(Q1, [(AAPL, 100, 10, "")], cik=other_cik)
+    sec.add(Q2, [(AAPL, 200, 20, "")], cik=other_cik)
+    with Store(":memory:") as store:
+        seed(store)
+        report = quality_release.expand_registry(store, sec, add_funds=True)
+        assert report["new_comparable"] == report["new_pending"] == 1
+        assert report["pending_ciks"] == report["excluded"] == [CIK]
+        assert set(quality_gate_report(store)["comparable_ciks"]) == {OLD, other_cik}
 
 
 @pytest.mark.parametrize(("statuses", "successful"), [
@@ -321,18 +338,24 @@ def test_addition_processes_other_filings_before_retrying(monkeypatch, statuses,
             return read(url)
 
         monkeypatch.setattr(sec, "get_text", get)
+        result = quality_release.expand_registry(store, sec, add_funds=True)
         if successful:
-            result = quality_release.expand_registry(store, sec, add_funds=True)
             assert result["new_comparable"] == 2 and result["new_pending"] == 0
             assert store.stored_accessions(CIK) == {first, second}
         else:
-            with pytest.raises(ValueError, match=rf"13F release incomplete.*{first}: SEC HTTP {statuses[-1]}"):
-                quality_release.expand_registry(store, sec, add_funds=True)
+            assert result["new_comparable"] == result["new_pending"] == 1
+            assert result["pending_ciks"] == [CIK]
             assert not store.stored_accessions(CIK)
         assert store.stored_accessions(other_cik) == {other_first, other_second}
         assert sec.listed == [CIK, other_cik]
         assert requests_seen[:4] == [first, second, other_first, other_second]
         assert requests_seen[4:] == [first] * (len(statuses) - 1 + successful)
+        if not successful:
+            monkeypatch.setattr(sec, "get_text", read)
+            retry = quality_release.expand_registry(store, sec, add_funds=True)
+            assert retry["new_comparable"] == 1 and not retry["pending_ciks"]
+            assert sec.listed == [CIK, other_cik, CIK]
+            assert store.stored_accessions(CIK) == {first, second}
 
 
 @pytest.mark.parametrize(("status", "retry_after"), [(403, None), (429, None), (503, "60")])

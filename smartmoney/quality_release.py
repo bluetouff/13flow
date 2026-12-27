@@ -14,6 +14,7 @@ from time import sleep
 from requests import HTTPError, Timeout
 
 from . import filing_events
+from .confluence_checkpoint import atomic_json
 from .db import Store
 from .edgar import Filing
 from .filing_checks import refresh_units
@@ -118,7 +119,7 @@ class _ManagerImport:
     rejected: list[str] = field(default_factory=list)
 
 
-def _import_issue(error: HTTPError | Timeout | ValueError) -> tuple[str, bool]:
+def import_issue(error: HTTPError | Timeout | ValueError) -> tuple[str, bool]:
     """Distinguish source-file failures from a stop signal for the entire job."""
     if isinstance(error, Timeout):
         return "SEC timeout", True
@@ -137,7 +138,7 @@ def _import_issue(error: HTTPError | Timeout | ValueError) -> tuple[str, bool]:
 
 def _import_additions(store, tracker, funds):
     queue = [_ManagerImport(fund) for fund in funds]
-    failures = []
+    failures = {}
     for attempt in range(1, ADDITION_ATTEMPTS + 1):
         if attempt > 1:
             print(f"13F: retrying deferred requests for {len(queue)} managers "
@@ -146,20 +147,21 @@ def _import_additions(store, tracker, funds):
         deferred = []
         for job in queue:
             fund = job.fund
+            cik = fund.cik.zfill(10)
             if job.pending is None:
                 try:
                     job.pending = tracker.pending_filings(store, fund, max_quarters=2,
                                                            force=False, report_date=None)
                 except (HTTPError, Timeout, ValueError) as error:
-                    reason, retry = _import_issue(error)
+                    reason, retry = import_issue(error)
                     if retry and attempt < ADDITION_ATTEMPTS:
                         print(f"{fund.label}: submissions index deferred ({reason})", flush=True)
                         deferred.append(job)
                     else:
-                        failures.append(f"{fund.label} (submissions index: {reason})")
+                        failures[cik] = f"{fund.label} (submissions index: {reason})"
                     continue
                 if not job.pending:
-                    failures.append(f"No 13F filings found for {fund.label}")
+                    failures[cik] = f"No 13F filings found for {fund.label}"
                     continue
 
             pending = []
@@ -167,7 +169,7 @@ def _import_additions(store, tracker, funds):
                 try:
                     portfolio = tracker.portfolio_for_filing(fund, filing)
                 except (HTTPError, Timeout, ValueError) as error:
-                    reason, retry = _import_issue(error)
+                    reason, retry = import_issue(error)
                     issue = f"{filing.accession}: {reason}"
                     if retry and attempt < ADDITION_ATTEMPTS:
                         print(f"{fund.label}: deferred {issue}", flush=True)
@@ -178,7 +180,7 @@ def _import_additions(store, tracker, funds):
                     job.verified.append((portfolio, filing))
 
             if job.rejected:
-                failures.append(f"{fund.label} ({'; '.join(job.rejected)})")
+                failures[cik] = f"{fund.label} ({'; '.join(job.rejected)})"
             elif pending:
                 job.pending = pending
                 deferred.append(job)
@@ -189,8 +191,11 @@ def _import_additions(store, tracker, funds):
         if not deferred:
             break
         queue = deferred
-    if failures:
-        raise ValueError(f"13F release incomplete ({len(failures)} managers): " + "; ".join(failures))
+    if len(failures) == len(funds):
+        raise ValueError("No complete 13F imports: " + "; ".join(failures.values()))
+    for cik, issue in failures.items():
+        print(f"13F deferred {cik}: {issue}", flush=True)
+    return set(failures)
 
 
 def expand_registry(store, client, *, add_funds=False):
@@ -216,35 +221,40 @@ def expand_registry(store, client, *, add_funds=False):
         raise ValueError("Missing previous trusted universe")
     tracker = Tracker(client)
     funds = [fund for fund in VERIFIED_MANAGERS if fund.cik.zfill(10) in targets]
+    deferred = set()
     if add_funds:
-        _import_additions(store, tracker, funds)
+        deferred = _import_additions(store, tracker, funds)
     else:
         for fund in funds:
             saved = tracker.sync_fund(store, fund, max_quarters=2)
             print(f"{fund.label}: {saved} new filings", flush=True)
 
-    _resolve_managers(store, targets, previous["trusted_ciks"])
-    filing_events.capture_baselines(store.conn, targets)
+    imported = targets - deferred
+    _resolve_managers(store, imported, previous["trusted_ciks"])
+    filing_events.capture_baselines(store.conn, imported)
     gate = quality_gate_report(store, active_ciks=active_ciks())
     if (gate["current_quarter"] != previous["current_quarter"]
             or not set(previous["trusted_ciks"]).issubset(gate["trusted_ciks"])
             or not set(previous["excluded_ciks"]).issubset(gate["excluded_ciks"])
             or not set(previous["comparable_ciks"]).issubset(gate["comparable_ciks"])
-            or not targets.issubset({f["cik"] for f in gate["funds"]})
+            or not imported.issubset({f["cik"] for f in gate["funds"]})
             or (not add_funds and not targets.intersection(gate["comparable_ciks"]))):
         raise ValueError("Unexpected change to the reporting universe")
-    pending = (roster if add_funds else targets) - set(gate["comparable_ciks"])
+    pending = targets - set(gate["comparable_ciks"])
     if add_funds and pending:
         detail = ", ".join(
             f"{fund['label']} ({'/'.join(reason['code'] for reason in fund['reasons'])})"
             for fund in gate["funds"] if fund["cik"] in pending
         )
-        raise ValueError(f"{len(pending)} new managers are not comparable: {detail}")
+        if pending == targets or pending.intersection(gate["trusted_ciks"]):
+            raise ValueError(f"{len(pending)} new managers are not comparable: {detail}")
+        if detail:
+            print(f"13F excluded by quality checks: {detail}", flush=True)
     if store.conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
         raise ValueError("Candidate database integrity check failed")
     return {"gate": gate["summary"], "excluded": gate["excluded_ciks"],
             "new_comparable": len(targets.intersection(gate["comparable_ciks"])),
-            "new_pending": len(targets.difference(gate["comparable_ciks"]))}
+            "new_pending": len(pending), "pending_ciks": sorted(pending)}
 
 
 def check_watch_expansion(store, directory):
@@ -302,9 +312,11 @@ def main(argv=None):
             if args.add_funds:
                 raise ValueError("Missing previous 13F migration, registry addition cancelled")
             prepare(store, client)
-        print(json.dumps(expand_registry(store, client, add_funds=args.add_funds)), flush=True)
+        report = expand_registry(store, client, add_funds=args.add_funds)
+        print(json.dumps(report), flush=True)
         if args.add_funds:
             check_watch_expansion(store, path.parent)
+            atomic_json(path.parent / ".pending-13f.json", report["pending_ciks"])
 
 
 if __name__ == "__main__":

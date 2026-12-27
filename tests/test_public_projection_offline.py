@@ -176,6 +176,33 @@ def test_deploy_requires_verified_projection_but_watch_can_continue(tmp_path, mo
     assert client(tmp_path, monkeypatch).get(ROUTES[0]).status_code == 200
 
 
+def test_preloaded_stock_details_match_cold_reads_and_refresh_on_replacement(tmp_path, monkeypatch):
+    path = seed(tmp_path)
+    refresh(path, tmp_path)
+    worker = client(tmp_path, monkeypatch)
+    expected = {ticker: worker.get("/api/stocks/" + ticker).json for ticker in ("AAPL", "MSFT")}
+    assert worker.application.extensions["warm_public_market"]()
+    with monkeypatch.context() as warm:
+        warm.setattr(api, "_public_active_ciks", lambda *_: pytest.fail("unexpected 13F query"))
+        for ticker, payload in expected.items():
+            assert worker.get("/api/stocks/" + ticker.lower()).json == payload
+        first = worker.get("/stocks/AAPL")
+        second = worker.get("/stocks/AAPL")
+        assert first.status_code == second.status_code == 200
+        assert first.headers["Content-Security-Policy"] != second.headers["Content-Security-Policy"]
+        assert b"Test &lt;0&gt;" in first.data
+        assert worker.get("/api/stocks/invalid!").status_code == 400
+    replacement = tmp_path / "corrected.db"
+    with sqlite3.connect(path) as src, sqlite3.connect(replacement) as dest:
+        src.backup(dest)
+        dest.execute("UPDATE holdings SET ticker='FIX' WHERE ticker='AAPL'")
+    replacement.replace(path)
+    assert worker.get("/api/stocks/AAPL").json["holder_count"] == 0
+    assert worker.get("/api/stocks/FIX").json["holder_count"] == expected["AAPL"]["holder_count"]
+    monkeypatch.setattr(api, "_public_active_ciks", lambda *_: pytest.fail("stale worker cache"))
+    assert worker.get("/api/stocks/AAPL").json["holder_count"] == 0
+
+
 def test_preload_preserves_snapshot_checks_after_fork_and_wal_commit(tmp_path, monkeypatch):
     path = seed(tmp_path)
     refresh(path, tmp_path)

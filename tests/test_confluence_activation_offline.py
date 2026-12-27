@@ -419,7 +419,7 @@ def test_reuse_complete_manager_stage_requires_unchanged_baseline(release, monke
 
     staged = prior / "candidate"
     candidate = work / "candidate"
-    names = ("13flow.db", "watch-v1.db", *release.CACHES, "watch-reference.json")
+    names = ("13flow.db", "watch-v1.db", *release.CACHES, "watch-reference.json", ".pending-13f.json")
     for name in names:
         (staged / name).write_text("staged " + name)
 
@@ -443,6 +443,31 @@ def test_reuse_complete_manager_stage_requires_unchanged_baseline(release, monke
         driver = release.driver_body(work, candidate, work / "probe.py", SHA, True, True, reuse=True)
         assert "verify-quality-candidate.py" in driver
         assert "quality_release" not in driver and "run.py" not in driver
+
+
+def test_candidate_requires_exact_13f_deferrals(tmp_path, monkeypatch):
+    from smartmoney import registry
+    verify = runpy.run_path(str(SCRIPT.with_name("verify-quality-candidate.py")))["verify_expansion"]
+    a, b = registry.ADDITIONAL_MANAGERS[:2]
+    monkeypatch.setattr(registry, "ADDITIONAL_MANAGERS", [a, b])
+    previous = {"trusted_ciks": ["old"], "comparable_ciks": ["old"], "excluded_ciks": ["excluded"]}
+    accepted = ["old", a.cik.zfill(10)]
+    pending = b.cik.zfill(10)
+    gate = {"trusted_ciks": accepted, "comparable_ciks": accepted, "excluded_ciks": ["excluded"]}
+    receipt = tmp_path / ".pending-13f.json"
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        verify(previous, gate, 2, tmp_path)
+    for rejected in (["old"], [pending, pending], [pending, a.cik.zfill(10)], ["unknown"]):
+        receipt.write_text(json.dumps(rejected))
+        with pytest.raises(RuntimeError, match="Invalid"):
+            verify(previous, gate, 2, tmp_path)
+    receipt.write_text(json.dumps([pending]))
+    verify(previous, gate, 2, tmp_path)
+    verify(previous, {**gate, "excluded_ciks": ["excluded", pending]}, 2, tmp_path)
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        verify(previous, {**gate, "trusted_ciks": accepted + [pending]}, 2, tmp_path)
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        verify(previous, gate, 3, tmp_path)
 
 
 def test_candidate_rejects_lost_history_and_unexplained_symbols(tmp_path):

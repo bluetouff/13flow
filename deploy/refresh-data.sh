@@ -86,4 +86,11 @@ fi
 if ! SMARTMONEY_DB="$DB" "$VENV/bin/python" -m smartmoney.trump_sectors; then
   echo "  (sector reference deferred; holdings and Watch unchanged)" >&2
 fi
+# The annual reader takes the shared SEC lock itself and saves each issuer
+# atomically. Only the scheduled incremental path advances this queue.
+if [[ "$sync_mode" == "--sync-changed" ]]; then
+  if ! "$VENV/bin/python" -m smartmoney.annual_financials_refresh --db "$DB" --limit 32; then
+    echo "  (annual filing refresh incomplete; completed issuers retained)" >&2
+  fi
+fi
 echo "refresh complete: $DB"

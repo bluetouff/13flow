@@ -65,6 +65,31 @@ def verify_stock_cpu(client):
             raise RuntimeError("Candidate stock CPU budget exceeded")
 
 
+def verify_expansion(previous, gate, panel_count, directory):
+    from smartmoney.registry import ADDITIONAL_MANAGERS
+
+    receipt = directory / ".pending-13f.json"
+    pending = []
+    if os.path.lexists(receipt):
+        if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 32768:
+            raise RuntimeError("Invalid 13F deferral report")
+        pending = json.loads(receipt.read_bytes())
+    if not isinstance(pending, list) or not all(isinstance(cik, str) for cik in pending):
+        raise RuntimeError("Invalid 13F deferral report")
+    known = set(previous["trusted_ciks"]) | set(previous["excluded_ciks"])
+    additions = {fund.cik.zfill(10) for fund in ADDITIONAL_MANAGERS} - known
+    deferred = set(pending)
+    if len(deferred) != len(pending) or not deferred < additions:
+        raise RuntimeError("Invalid 13F deferral report")
+    accepted = additions - deferred
+    expected = set(previous["comparable_ciks"]) | accepted
+    if (set(gate["comparable_ciks"]) != expected or panel_count != len(expected)
+            or set(gate["trusted_ciks"]) != set(previous["trusted_ciks"]) | accepted
+            or not set(gate["excluded_ciks"]) - set(previous["excluded_ciks"]) <= deferred):
+        raise RuntimeError("Incomplete manager expansion")
+    print(f"13F expansion verified: {len(accepted)} added, {len(deferred)} pending.")
+
+
 def verify(client, sha, baseline=None):
     from smartmoney.watch_metrics import INDEX_SYMBOL
     from smartmoney.watch_store import PAGE_BYTES, PAGE_LIMIT, SYMBOL_LIMIT, expand_row
@@ -134,12 +159,11 @@ def verify(client, sha, baseline=None):
     if len(symbols) > SYMBOL_LIMIT or breadth != panel["segments"]["all"]:
         raise RuntimeError("Incomplete Watch panel")
     if baseline and baseline.get("previous_db"):
-        from smartmoney.registry import ADDITIONAL_MANAGERS
-        expected = set(baseline["gate"]["comparable_ciks"]) | {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
-        if (set(gate["comparable_ciks"]) != expected or panel["funds"] != len(expected)
-                or journal["head"] <= baseline["head"]):
-            raise RuntimeError("Incomplete manager expansion")
-        verify_history(Path(baseline["previous_db"]), Path(os.environ["SMARTMONEY_DB"]), panel["periods"], symbols)
+        if journal["head"] <= baseline["head"]:
+            raise RuntimeError("Missing new manager journal events")
+        market = Path(os.environ["SMARTMONEY_DB"])
+        verify_expansion(baseline["gate"], gate, panel["funds"], market.parent)
+        verify_history(Path(baseline["previous_db"]), market, panel["periods"], symbols)
         verify_stock_cpu(client)
     from smartmoney.trump_profiles import PROFILES
     selected = set(gate["comparable_ciks"]) & PROFILES.keys()

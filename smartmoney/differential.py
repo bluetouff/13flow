@@ -14,7 +14,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from requests import HTTPError, Timeout
+
 from .db import Store
+from .quality_release import import_issue
+from .registry import ADDITIONAL_MANAGERS
 from .edgar import WWW_HOST
 from .tracker import Tracker
 from .watch_metrics import ACCESSION, quarters
@@ -142,6 +146,40 @@ def plan(store, funds, client, today, max_quarters=2):
     return [(roster[cik], selected[cik]) for cik in sorted(selected)]
 
 
+def _defer(cik, error):
+    # Restriction and backoff responses propagate to stop the whole SEC job.
+    reason, _ = import_issue(error)
+    logging.getLogger(__name__).warning("New 13F manager %s deferred: %s", cik, reason)
+
+
+def _pending(client, db_path, cik, expected, today, max_quarters):
+    since = min([today - timedelta(days=93 * (max_quarters + 2)),
+                 *(date.fromisoformat(v[2]) for v in expected.values())])
+    filings = client.list_13f_filings(cik, since=since.isoformat())
+    by_id = {f.accession: f for f in filings}
+    for f in filings:
+        if (not ACCESSION.fullmatch(f.accession) or f.form not in ("13F-HR", "13F-HR/A")
+                or f.cik != cik or not f.report_date or quarters(f.report_date)[0] != f.report_date
+                or not f.report_date <= date.fromisoformat(f.filing_date).isoformat() <= today.isoformat()):
+            raise ValueError("Malformed SEC submission")
+    if len(by_id) != len(filings) or any(
+            a not in by_id or (by_id[a].cik, by_id[a].form, by_id[a].filing_date) != v
+            for a, v in expected.items()):
+        raise ValueError("SEC index and submissions disagree")
+    periods = sorted({f.report_date for f in filings}, reverse=True)
+    wanted = set(periods[:max_quarters])
+    with Store(str(db_path), read_only=True) as store:
+        known = store.stored_accessions(cik)
+        tracked = set(store.quarters(cik))
+    # Never backfill an unrelated historical portfolio on a routine poll.
+    wanted.update(by_id[a].report_date for a in expected if by_id[a].report_date in tracked)
+    pending = sorted((f for f in filings if f.report_date in wanted and f.accession not in known),
+                     key=lambda f: (f.report_date, f.filing_date, f.accession))
+    if not pending and not known:
+        raise ValueError("No current filing for new manager")
+    return pending
+
+
 def sync(client, db_path, funds, *, resolver_factory, max_quarters=2, today=None):
     """Resume by accession. Never fetch the existing part of an amendment chain."""
     today = today or datetime.now(ZoneInfo("America/New_York")).date()
@@ -149,6 +187,11 @@ def sync(client, db_path, funds, *, resolver_factory, max_quarters=2, today=None
         raise ValueError("Daily discovery requires an initialized database and a bounded window")
     with Store(str(db_path), read_only=True) as store:
         jobs = plan(store, funds, client, today, max_quarters)
+        # Managers absent after an incomplete expansion are retried by plan()
+        # until their first complete chain can be saved as one transaction.
+        additions = {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
+        additions.difference_update(row[0] for row in store.conn.execute(
+            "SELECT cik FROM funds UNION SELECT cik FROM filings"))
     tracker = Tracker(client)
     total = positions = 0
     batch = []
@@ -161,35 +204,25 @@ def sync(client, db_path, funds, *, resolver_factory, max_quarters=2, today=None
 
     for fund, expected in jobs:
         cik = fund.cik.zfill(10)
-        since = min([today - timedelta(days=93 * (max_quarters + 2)),
-                     *(date.fromisoformat(v[2]) for v in expected.values())])
-        filings = client.list_13f_filings(cik, since=since.isoformat())
-        by_id = {f.accession: f for f in filings}
-        for f in filings:
-            if (not ACCESSION.fullmatch(f.accession) or f.form not in ("13F-HR", "13F-HR/A")
-                    or f.cik != cik or not f.report_date or quarters(f.report_date)[0] != f.report_date
-                    or not f.report_date <= date.fromisoformat(f.filing_date).isoformat() <= today.isoformat()):
-                raise ValueError("Malformed SEC submission")
-        if len(by_id) != len(filings) or any(
-                a not in by_id or (by_id[a].cik, by_id[a].form, by_id[a].filing_date) != v
-                for a, v in expected.items()):
-            raise ValueError("SEC index and submissions disagree")
-        periods = sorted({f.report_date for f in filings}, reverse=True)
-        wanted = set(periods[:max_quarters])
-        with Store(str(db_path), read_only=True) as store:
-            known = store.stored_accessions(cik)
-            tracked = set(store.quarters(cik))
-        # Never backfill an unrelated historical portfolio on a routine poll.
-        wanted.update(by_id[a].report_date for a in expected if by_id[a].report_date in tracked)
-        pending = sorted((f for f in filings if f.report_date in wanted and f.accession not in known),
-                         key=lambda f: (f.report_date, f.filing_date, f.accession))
-        if not pending and not known:
-            raise ValueError("No current filing for new manager")
+        try:
+            pending = _pending(client, db_path, cik, expected, today, max_quarters)
+        except (HTTPError, Timeout, ValueError) as error:
+            if cik not in additions:
+                raise
+            _defer(cik, error)
+            continue
         if not pending:
             continue
-        if not total:
+        if resolver_factory is not None:
             tracker.resolver = resolver_factory()
-        pairs = [(tracker.portfolio_for_filing(fund, f), f) for f in pending]
+            resolver_factory = None
+        try:
+            pairs = [(tracker.portfolio_for_filing(fund, f), f) for f in pending]
+        except (HTTPError, Timeout, ValueError) as error:
+            if cik not in additions:
+                raise
+            _defer(cik, error)
+            continue
         batch.append((pairs, fund.manager))
         positions += sum(len(pf.positions) for pf, _ in pairs)
         total += len(pairs)

@@ -55,6 +55,31 @@ def test_incremental_new_amended_replay_and_withdrawal(tmp_path, monkeypatch):
         assert db.load_portfolio(amend.cik, Q2).total_value == 210
 
 
+def test_daily_retries_absent_addition_without_blocking_healthy_filers(tmp_path, monkeypatch, caplog):
+    from smartmoney.registry import by_label
+
+    path = tmp_path / "market.db"
+    with Store(str(path)) as store:
+        seed(store)
+    other = by_label("Cantor Fitzgerald Investment Advisors")
+    client = Archive()
+    rows = [client.add(Q2, [(AAPL, 200, 20, "")], cik=other.cik.zfill(10))]
+    monkeypatch.setattr(delta, "ADDITIONAL_MANAGERS", [FUND, other])
+    monkeypatch.setattr(delta, "fetch_index", lambda _, k: (
+        archive(TODAY, []) if k == (2026, 3) else archive(date.fromisoformat(Q2), rows)))
+
+    def sync():
+        return delta.sync(client, path, [FUND, other], resolver_factory=lambda: None, today=TODAY)
+
+    assert sync() == 1
+    assert "deferred" in caplog.text
+    client.listed.clear()
+    rows.append(client.add(Q2, [(AAPL, 300, 30, "")]))
+    assert sync() == 1
+    assert client.listed == [FUND.cik.zfill(10)]
+    assert sync() == 0
+
+
 def test_interrupted_batch_rolls_back_and_replay_skips_existing(tmp_path, monkeypatch):
     path = tmp_path / "market.db"
     with Store(str(path)) as store:

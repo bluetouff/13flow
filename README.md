@@ -92,8 +92,10 @@ compatibility endpoint and is not exposed as a canonical MCP tool.
 
 ## Annual filing context on stock pages
 
-Build the bilingual 10-K comparisons as a separate, bounded SEC refresh. The
-web worker reads compact snapshots in `annual-filings/` under its existing
+The daily incremental refresh checks up to 32 issuers for bilingual 10-K
+comparisons after the 13F jobs. To advance the queue separately, use the
+bounded SEC refresh below. The web worker reads compact snapshots in
+`annual-filings/` under its existing
 `SMARTMONEY_CACHE_DIR`. The URLs are `/stocks/<ticker>#annual-filing` and
 `/fr/stocks/<ticker>#annual-filing` for covered symbols.
 

@@ -2278,12 +2278,26 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             },
         }
 
+    # Share the largest 13F results across public workers. Watch exposure,
+    # annual filings, language and the CSP nonce are resolved per request.
+    preloaded_stocks = {}
+
     def _stock_payload(ticker: str) -> dict:
         t = (ticker or "").strip().upper()
         if not re.fullmatch(r"[A-Z0-9.\-]{1,12}", t):
             from werkzeug.exceptions import BadRequest
             raise BadRequest("invalid ticker")
-        return _stock_payloads([t])[0]
+        cached = preloaded_stocks.get(t)
+        if cached is None:
+            return _stock_payloads([t])[0]
+        version = _market_stamp()
+        if version == cached[0]:
+            return cached[1]
+        # A daily refresh can replace the snapshot without restarting workers.
+        payload = _stock_payloads([t])[0]
+        if version[1][1] is None and _market_stamp() == version:
+            preloaded_stocks[t] = version, payload
+        return payload
 
     def _stock_payloads(tickers: list[str]) -> list[dict]:
         # One snapshot and one quality decision for the entire validated watchlist.
@@ -10457,6 +10471,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
     app.extensions["build_market_projection"] = build_market_projection
 
     def warm_public_market():
+        nonlocal preloaded_stocks
         # No HTTP requests, request-local state, quotes or open SQLite connections
         # across fork. Never build missing consensus books on the startup path.
         from .trump import read_panel
@@ -10495,6 +10510,15 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
             quality = quality_view(prepared["quality"], 100.0, 500) if prepared is not None else None
             _cached_public_payload("stock_scope", lambda: _stock_scope(s, active, quality),
                                    version=version, immutable_snapshot=True)
+        if prepared is not None and version[1][1] is None:
+            # Use the same batched reader as watchlists, capped independently of
+            # the number of stocks in the directory. Never retain a mixed snapshot.
+            largest = sorted(prepared["stocks"], key=lambda row: -row["holders"])[:24]
+            tickers = [row["ticker"] for row in largest if re.fullmatch(r"[A-Z0-9.\-]{1,12}", row["ticker"])]
+            results = _stock_payloads(tickers) if tickers else []
+            if _market_stamp() != version:
+                return False
+            preloaded_stocks = {item["ticker"]: (version, item) for item in results}
         return panel is not None and prepared is not None
 
     app.extensions["warm_public_market"] = warm_public_market
