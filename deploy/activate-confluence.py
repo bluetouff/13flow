@@ -36,6 +36,9 @@ STAMPED_FILES = [Path("/etc/systemd/system/13flow.service.d/version.conf"),
                  Path("/etc/systemd/system/13flow-pro.service.d/version.conf"),
                  Path("/etc/13flow/13flow-mcp.env")]
 CACHES = [f"confluence-{w}.json" for w in (30, 90, 180)] + ["confluence-history.jsonl"]
+DEPLOY_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+DEPLOY_COMMANDS = ("bash", "git", "flock", "journalctl", "systemctl", "systemd-analyze", "install",
+                   "runuser", "rsync", "curl", "apache2ctl", "a2ensite")
 # Pin the tested compact reader before an expansion can exceed V1 capacity.
 WATCH_READER = "42b6c69fe2d3375c43f77569fb10b7f49eab759c8d1ab54aba1c98f79f43b178"
 # A release gets longer slices than the scheduled worker. Keep the combined
@@ -46,6 +49,15 @@ MAX_SLICES = 15
 
 def run(args, **kwargs):
     return subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def configure_host():
+    # Privileged launchers can pass a minimal environment without PATH.
+    # The publication and rollback scripts both need Debian's sbin tools.
+    missing = [command for command in DEPLOY_COMMANDS if not shutil.which(command, path=DEPLOY_PATH)]
+    if missing:
+        raise SystemExit("Required deployment tools are missing: " + ", ".join(missing))
+    os.environ["PATH"] = DEPLOY_PATH
 
 
 def active(unit):
@@ -308,6 +320,8 @@ def _activate(args, *, quality, check_watch=None):
     if public("/api/version").get("git_sha") != PREVIOUS_SHA:
         raise SystemExit("Unexpected production revision; no changes made.")
     run(["flock", "--version"], stdout=subprocess.DEVNULL)
+    if args.add_funds:
+        run(["runuser", "-u", "flowingest", "-g", "flowapp", "--", "/usr/bin/true"])
     work = release_workdir(SHA, quality)
     gid = grp.getgrnam("flowapp").gr_gid
     uid = pwd.getpwnam("flowingest").pw_uid
@@ -521,6 +535,7 @@ def _activate(args, *, quality, check_watch=None):
                 os.replace(candidate / reference.name, reference)
             # The staged read model is bound to the old path and inode stamp.
             # Rebuild it as the ingest user before any worker starts.
+            print("Publishing the verified market read model.", flush=True)
             run(["runuser", "-u", "flowingest", "-g", "flowapp", "--",
                  APP / ".venv/bin/python", "-I", "-B", "-c",
                  "import sys; sys.path.insert(0,sys.argv[1]); "
@@ -530,6 +545,7 @@ def _activate(args, *, quality, check_watch=None):
         deploy_dir.mkdir(mode=0o700)
         log = saved / "deploy.log"
         attempted_deploy = True
+        print("Installing the release and restarting 13FLOW services.", flush=True)
         with log.open("w") as output:
             run(["bash", source / "deploy/deploy-code-safe.sh"],
                 env={**os.environ, "SHA": SHA, "SRC": str(source), "BACKUP_DIR": str(deploy_dir)},
@@ -622,6 +638,7 @@ def main(argv=None):
     args = arguments(argv)
     if os.geteuid() != 0 or sys.flags.optimize:
         raise SystemExit("Run this activation personally with sudo and Python checks enabled.")
+    configure_host()
     if not (args.quality_release or args.add_funds):
         return locked_activation(args)
 

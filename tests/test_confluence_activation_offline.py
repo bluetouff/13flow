@@ -38,6 +38,26 @@ def test_exact_revisions_are_required_and_running_oneshot_is_busy(release, monke
     assert release.active("13flow-refresh.service") is True
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_deployment_resolves_sbin_with_a_minimal_launcher_environment(release, monkeypatch, available):
+    monkeypatch.delenv("PATH")
+
+    def which(command, *, path):
+        assert path == "/usr/sbin:/usr/bin:/sbin:/bin"
+        if command == "runuser":
+            return "/usr/sbin/runuser" if available else None
+        return "/usr/bin/" + command
+
+    monkeypatch.setattr(release.shutil, "which", which)
+    if available:
+        release.configure_host()
+        assert os.environ["PATH"] == release.DEPLOY_PATH
+    else:
+        with pytest.raises(SystemExit, match="missing: runuser"):
+            release.configure_host()
+        assert "PATH" not in os.environ
+
+
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("mode", ["--quality-release", "--add-funds"])
 def test_quality_release_locks_watch_and_checks_its_installed_reader(release, monkeypatch, tmp_path, changed, mode):
@@ -70,6 +90,7 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
 
     zen["run"] = reader
     monkeypatch.setattr(release, "runpy", SimpleNamespace(run_path=lambda _: zen))
+    monkeypatch.setattr(release, "configure_host", lambda: None)
     monkeypatch.setattr(release, "locked_activation", activate)
     monkeypatch.setattr(release.os, "geteuid", lambda: 0)
     monkeypatch.setattr(release.os, "uname", lambda: SimpleNamespace(nodename="zen"))
@@ -299,6 +320,9 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         assert cockpit.read_text() == "candidate cockpit history"
         if additions:
             assert (data / "watch-reference.json").read_text() == "new reference"
+            assert commands.index(["runuser", "-u", "flowingest", "-g", "flowapp", "--", "/usr/bin/true"]) < next(
+                i for i, cmd in enumerate(commands) if cmd[0] == "git"
+            )
             assert any(cmd[0] == "runuser" and str(release.DB) in cmd for cmd in commands)
         assert json.loads((data / "confluence-90.json").read_text())["kpis"]["n_signals"] == 1
         if not quality:
