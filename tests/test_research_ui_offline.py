@@ -35,6 +35,12 @@ def test_annual_filing_notes_are_bilingual_and_preserve_filing_dates(tmp_path, m
         "AVGO": ("2026-12-16", {"2026-08-14", "2026-11-16"}, "106.531", "6,666,450", 6),
         "ORCL": ("2026-06-22", {"2026-05-15", "2026-02-17"}, "55.663", "4,440,008", 6),
         "OXY": ("2026-02-18", {"2025-11-14", "2026-02-17"}, "22.019", "264,941,431", 4),
+        "NVDA": ("2026-02-25", {"2025-11-13", "2025-11-14", "2026-02-17"}, "215.938", "11,011,752", 8),
+        "GOOGL": ("2026-02-05", {"2025-08-14", "2025-11-14"}, "91.447", "17,846,142", 8),
+        "GOOG": ("2026-02-05", {"2025-08-14", "2025-11-14"}, "91.447", "7,596,819", 8),
+        "UNH": ("2026-03-02", {"2025-11-13", "2025-11-14", "2026-02-13", "2026-02-17"}, "19.697", "1,197,273", 6),
+        "TSLA": ("2026-01-29", {"2025-08-14", "2025-11-14"}, "12.771", "1,609,828", 6),
+        "BA": ("2026-01-30", {"2025-08-14", "2025-11-14"}, "-12.080", "3,010,551", 4),
     }
     for ticker, (cutoff, filed, amount, shares, link_count) in cases.items():
         en_path = f"/stocks/{ticker}"
@@ -64,11 +70,14 @@ def test_annual_filing_notes_are_bilingual_and_preserve_filing_dates(tmp_path, m
             assert all(day < cutoff for day in filing_days)
             if ticker == "ORCL":
                 assert "13F/A" in holdings and "0000919574-26-003414-index.htm" in holdings
+            if ticker in {"GOOG", "GOOGL"}:
+                assert "Berkshire Hathaway · GOOGL" in holdings
+                assert "TCI · GOOGL" in holdings and "TCI · GOOG" in holdings
             blocks.append(links)
         assert blocks[0] == blocks[1]
 
-    assert b'id="annual-filing"' not in client.get("/stocks/NVDA").data
-    assert client.get("/fr/stocks/NVDA").status_code == 404
+    assert b'id="annual-filing"' not in client.get("/stocks/PLTR").data
+    assert client.get("/fr/stocks/PLTR").status_code == 404
 
 
 def test_overview_compares_same_quarter_and_escapes_labels(tmp_path, monkeypatch):
