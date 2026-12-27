@@ -171,6 +171,12 @@ if __name__ == "__main__":
     os.environ.update(SMARTMONEY_DB_READONLY="1", SMARTMONEY_CONFLUENCE_LIVE="0", SMARTMONEY_PRO_API="0")
     from smartmoney.api import create_app
 
-    baseline = Path(os.environ["SMARTMONEY_CACHE_DIR"]).parent / "baseline.json"
-    verify(create_app(os.environ["SMARTMONEY_DB"]).test_client(), os.environ["SMARTMONEY_GIT_SHA"],
-           json.loads(baseline.read_text()))
+    cache = Path(os.environ["SMARTMONEY_CACHE_DIR"])
+    baseline = json.loads((cache.parent / "baseline.json").read_text())
+    market = os.environ["SMARTMONEY_DB"]
+    if baseline.get("previous_db"):
+        # A copied snapshot has a new file identity. Measure the same
+        # prepared read model the production workers will receive.
+        from smartmoney.public_projection import publish
+        publish(market, cache)
+    verify(create_app(market).test_client(), os.environ["SMARTMONEY_GIT_SHA"], baseline)

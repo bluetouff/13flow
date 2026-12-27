@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """User-run activation: qualify caches before changing the served release."""
 import argparse
+import filecmp
 import fcntl
 import hashlib
 import json
@@ -71,11 +72,15 @@ def arguments(argv=None):
                        help="stage the 13F quality repair and its dependent caches on a database copy")
     modes.add_argument("--add-funds", action="store_true",
                        help="stage only new managers on an already migrated database copy")
+    parser.add_argument("--reuse-staged", type=Path,
+                        help="revalidate a complete add-funds stage against the unchanged live baseline")
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Git checkout containing the release (default: this script's checkout)")
     args = parser.parse_args(argv)
     if not all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (args.sha, args.previous_sha)):
         parser.error("Both revisions must be exact 40-character hexadecimal commits.")
+    if args.reuse_staged is not None and not args.add_funds:
+        parser.error("--reuse-staged requires --add-funds.")
     return args
 
 
@@ -123,7 +128,7 @@ def check_snapshot(path):
             raise RuntimeError(f"Invalid SQLite snapshot: {path.name}")
 
 
-def backup_market(saved, candidate, uid, gid):
+def backup_market(saved, candidate, uid, gid, *, seed=True):
     check_snapshot(DB)
     backup = saved / DB.name
     with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as src, \
@@ -131,11 +136,57 @@ def backup_market(saved, candidate, uid, gid):
         src.backup(dst)
     backup.chmod(0o640)
     check_snapshot(backup)
-    with backup.open("rb") as src, (candidate / DB.name).open("xb") as dest:
-        shutil.copyfileobj(src, dest)
-        os.fchown(dest.fileno(), uid, gid)
-        os.fchmod(dest.fileno(), 0o640)
+    if seed:
+        with backup.open("rb") as src, (candidate / DB.name).open("xb") as dest:
+            shutil.copyfileobj(src, dest)
+            os.fchown(dest.fileno(), uid, gid)
+            os.fchmod(dest.fileno(), 0o640)
     return backup
+
+
+def reuse_additions(prior, work, candidate, uid, gid):
+    if (prior.parent != DATA.parent or prior.resolve(strict=True) != prior
+            or not re.fullmatch(r"13flow-cache-[0-9a-f]{7}-[a-z0-9_]{8}", prior.name)):
+        raise RuntimeError("Expected a complete local release staging directory")
+    for path in (prior, prior / "saved", prior / "source"):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise RuntimeError("Unprotected release baseline")
+    old_source, new_source = prior / "source", work / "source"
+    old_modules = {p.relative_to(old_source) for p in (old_source / "smartmoney").rglob("*.py")}
+    new_modules = {p.relative_to(new_source) for p in (new_source / "smartmoney").rglob("*.py")}
+    if (not old_modules or old_modules != new_modules
+            or any(not filecmp.cmp(old_source / p, new_source / p, shallow=False)
+                   for p in old_modules | {Path("run.py")})):
+        raise RuntimeError("Calculation code changed since staging")
+    for name in ("baseline.json", f"saved/{DB.name}", "saved/watch-v1.db"):
+        previous, current = prior / name, work / name
+        if not snapshot_stamp(previous) or not filecmp.cmp(previous, current, shallow=False):
+            raise RuntimeError(f"Live baseline changed since staging: {current.name}")
+
+    staged = prior / "candidate"
+    if staged.is_symlink() or not staged.is_dir():
+        raise RuntimeError("Missing or unsafe staged candidate")
+    names = [DB.name, "watch-v1.db", *CACHES]
+    names += [name for name in ("watch-reference.json", "trump-history-v1.json")
+              if os.path.lexists(staged / name)]
+    for name in names:
+        item = staged / name
+        stamp = snapshot_stamp(item)
+        if not stamp:
+            raise RuntimeError(f"Missing staged input: {name}")
+        fd = os.open(item, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as src, (candidate / name).open("xb") as dest:
+            info = os.fstat(src.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1
+                    or (info.st_dev, info.st_ino) != stamp[:2]):
+                raise RuntimeError(f"Unsafe staged input: {name}")
+            shutil.copyfileobj(src, dest)
+            if snapshot_stamp(item) != stamp:
+                raise RuntimeError(f"Staged input changed while copying: {name}")
+            os.fchown(dest.fileno(), uid, gid)
+            os.fchmod(dest.fileno(), 0o640)
+    print("Saved 13F and Watch snapshots reused; validating all outputs.", flush=True)
 
 
 def release_workdir(sha, quality):
@@ -148,7 +199,7 @@ def release_workdir(sha, quality):
     return Path(tempfile.mkdtemp(prefix=f"13flow-cache-{sha[:7]}-", dir=parent))
 
 
-def driver_body(source, candidate, preflight, sha, quality, add_funds=False):
+def driver_body(source, candidate, preflight, sha, quality, add_funds=False, reuse=False):
     db = candidate / DB.name if quality else DB
     python = shlex.quote(str(APP / ".venv/bin/python"))
     setup = (
@@ -165,6 +216,9 @@ def driver_body(source, candidate, preflight, sha, quality, add_funds=False):
                f'--confluence-budget-seconds {SLICE_MINUTES * 60}')
     if not quality:
         return setup + probe + "exec " + compute + "\n"
+    verify = f'exec {python} -I deploy/verify-quality-candidate.py\n'
+    if reuse:
+        return setup + verify
     additions = " --add-funds" if add_funds else ""
     if add_funds:
         compute += " --reuse-form4-lists"
@@ -177,7 +231,7 @@ def driver_body(source, candidate, preflight, sha, quality, add_funds=False):
         + f'{python} -u -m smartmoney.quality_release --db "$SMARTMONEY_DB"{additions} || exit 1\n'
         + 'touch "$SMARTMONEY_CACHE_DIR/.quality-ready"\nfi\n'
         + compute + f" --form4-cache-dir {shlex.quote(str(DATA / 'form4-filings'))}\n"
-        + f'exec {python} -I deploy/verify-quality-candidate.py\n'
+        + verify
     )
 
 
@@ -227,6 +281,7 @@ def activate(args, *, check_watch=None):
 def _activate(args, *, quality, check_watch=None):
     SHA, PREVIOUS_SHA = args.sha, args.previous_sha
     CHECKOUT = args.source.resolve()
+    reuse = getattr(args, "reuse_staged", None)
     if os.geteuid() != 0:
         raise SystemExit("Run this activation personally with sudo.")
     if TEMP_UNIT.exists() or TEMP_UNIT.is_symlink():
@@ -279,7 +334,7 @@ def _activate(args, *, quality, check_watch=None):
         if target.exists():
             shutil.copy2(target, backup)
     history = DATA / CACHES[-1]
-    if history.exists():
+    if history.exists() and reuse is None:
         shutil.copy2(history, candidate / history.name)
         os.chown(candidate / history.name, uid, gid)
         (candidate / history.name).chmod(0o640)
@@ -303,7 +358,7 @@ def _activate(args, *, quality, check_watch=None):
     os.chown(preflight, 0, gid)
     preflight.chmod(0o640)
     driver = work / "precompute.sh"
-    driver.write_text(driver_body(source, candidate, preflight, SHA, quality, args.add_funds))
+    driver.write_text(driver_body(source, candidate, preflight, SHA, quality, args.add_funds, reuse is not None))
     os.chown(driver, 0, gid)
     driver.chmod(0o750)
     timer_was_active = active("13flow-refresh.timer")
@@ -337,7 +392,7 @@ def _activate(args, *, quality, check_watch=None):
             }))
             os.chown(baseline, 0, gid)
             baseline.chmod(0o640)
-            existing[DB] = backup_market(saved, candidate, uid, gid)
+            existing[DB] = backup_market(saved, candidate, uid, gid, seed=reuse is None)
             print(f"SQLite backup verified: {existing[DB]}", flush=True)
         for item in (watch_db, reference):
             if item.is_symlink() or (item.exists() and not item.is_file()):
@@ -348,18 +403,24 @@ def _activate(args, *, quality, check_watch=None):
                         raise RuntimeError("Watch writer has not closed its snapshot")
                     existing[item] = saved / item.name
                     shutil.copy2(item, existing[item])
-                with item.open("rb") as src, (candidate / item.name).open("xb") as dest:
-                    shutil.copyfileobj(src, dest)
-                    os.fchown(dest.fileno(), uid, gid)
-                    os.fchmod(dest.fileno(), 0o640)
+                if reuse is None:
+                    with item.open("rb") as src, (candidate / item.name).open("xb") as dest:
+                        shutil.copyfileobj(src, dest)
+                        os.fchown(dest.fileno(), uid, gid)
+                        os.fchmod(dest.fileno(), 0o640)
         existing.setdefault(watch_db, None)
+        if reuse is not None:
+            reuse_additions(reuse, work, candidate, uid, gid)
         protections = ""
         if quality:
             protections = (f"User=flowingest\nGroup=flowapp\nReadWritePaths={candidate}\n"
                            f"ReadOnlyPaths={DB} -{watch_db}\n")
         # Allow extra time for the SEC import and snapshot checks outside the scan.
+        # Snapshot verification and projection warming need more memory than the
+        # routine collector. Keep a bound without making the CPU check swap-bound.
+        memory = "MemoryMax=2G\n" if args.add_funds else ""
         TEMP_UNIT.write_text(
-            "[Service]\nTimeoutStartSec=3h\nSuccessExitStatus=75\nExecStart=\n"
+            f"[Service]\n{memory}TimeoutStartSec=3h\nSuccessExitStatus=75\nExecStart=\n"
             f"{protections}ExecStart=/bin/bash {driver}\n"
         )
         TEMP_UNIT.chmod(0o644)

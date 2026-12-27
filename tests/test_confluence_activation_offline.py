@@ -329,7 +329,7 @@ def test_generated_preflight_and_driver_are_valid_and_bounded(release):
     scope = {"source": Path("/var/lib/13flow/fixture/source"), "candidate": Path("/var/lib/13flow/fixture/candidate"),
              "preflight": Path("/var/lib/13flow/fixture/preflight.py"), "APP": release.APP, "DB": release.DB,
              "SHA": SHA, "shlex": shlex, "driver_body": release.driver_body, "quality": False,
-             "args": SimpleNamespace(add_funds=False)}
+             "args": SimpleNamespace(add_funds=False), "reuse": None}
     checked = set()
     for node in ast.walk(ast.parse(SCRIPT.read_text())):
         if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute)
@@ -399,6 +399,50 @@ def test_quality_driver_stages_once_when_confluence_yields(release, tmp_path, mo
     for quality in (False, True):
         body = release.driver_body(tmp_path, candidate, tmp_path / "probe.py", SHA, quality)
         assert "--reuse-form4-lists" not in body and "--add-funds" not in body
+
+
+@pytest.mark.parametrize("failure", [None, "baseline", "code", "link", "sidecar"])
+def test_reuse_complete_manager_stage_requires_unchanged_baseline(release, monkeypatch, tmp_path, failure):
+    data = tmp_path / "live"
+    monkeypatch.setattr(release, "DATA", data)
+    monkeypatch.setattr(release, "DB", data / "13flow.db")
+    prior = tmp_path / "13flow-cache-abcdef0-abc_1234"
+    work = tmp_path / "retry"
+    for folder in (prior, work):
+        (folder / "saved").mkdir(parents=True)
+        (folder / "candidate").mkdir()
+        (folder / "source/smartmoney").mkdir(parents=True)
+        for name in ("baseline.json", "saved/13flow.db", "saved/watch-v1.db"):
+            (folder / name).write_text(name)
+        for name in ("source/run.py", "source/smartmoney/api.py"):
+            (folder / name).write_text(name)
+
+    staged = prior / "candidate"
+    candidate = work / "candidate"
+    names = ("13flow.db", "watch-v1.db", *release.CACHES, "watch-reference.json")
+    for name in names:
+        (staged / name).write_text("staged " + name)
+
+    if failure == "baseline":
+        (work / "saved/13flow.db").write_text("changed live data")
+    elif failure == "code":
+        (work / "source/run.py").write_text("changed calculations")
+    elif failure == "link":
+        (staged / "13flow.db").unlink()
+        (staged / "13flow.db").symlink_to(work / "saved/13flow.db")
+    elif failure == "sidecar":
+        (staged / "13flow.db-wal").touch()
+    if failure:
+        with pytest.raises(RuntimeError):
+            release.reuse_additions(prior, work, candidate, os.getuid(), os.getgid())
+        assert not list(candidate.iterdir())
+    else:
+        release.reuse_additions(prior, work, candidate, os.getuid(), os.getgid())
+        assert {file.name: file.read_text() for file in candidate.iterdir()} == {
+            name: "staged " + name for name in names}
+        driver = release.driver_body(work, candidate, work / "probe.py", SHA, True, True, reuse=True)
+        assert "verify-quality-candidate.py" in driver
+        assert "quality_release" not in driver and "run.py" not in driver
 
 
 def test_candidate_rejects_lost_history_and_unexplained_symbols(tmp_path):
