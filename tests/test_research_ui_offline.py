@@ -1,6 +1,7 @@
 """Exercise the server-rendered research views without network access."""
 import gzip
 import json
+import re
 import sqlite3
 from html.parser import HTMLParser
 
@@ -26,6 +27,48 @@ def _client(tmp_path, monkeypatch, *, empty=False):
                 _save(store, cik, label, 'A "manager" & Co.', cik + "-" + quarter,
                       "13F-HR", filing, quarter, [("Apple", AAPL, value, 100, "")])
     return create_app(db, open_mode=True).test_client()
+
+
+def test_annual_filing_notes_are_bilingual_and_preserve_filing_dates(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch, empty=True)
+    cases = {
+        "AVGO": ("2026-12-16", {"2026-08-14", "2026-11-16"}, "106.531", "6,666,450", 6),
+        "ORCL": ("2026-06-22", {"2026-05-15", "2026-02-17"}, "55.663", "4,440,008", 6),
+        "OXY": ("2026-02-18", {"2025-11-14", "2026-02-17"}, "22.019", "264,941,431", 4),
+    }
+    for ticker, (cutoff, filed, amount, shares, link_count) in cases.items():
+        en_path = f"/stocks/{ticker}"
+        fr_path = f"/fr{en_path}"
+        blocks = []
+        for lang, path, title in (
+            ("en", en_path, "What changed in the 10-K"),
+            ("fr", fr_path, "Ce qui a changé dans le 10-K"),
+        ):
+            response = client.get(path)
+            assert response.status_code == 200
+            html = response.get_data(as_text=True)
+            assert f'<html lang="{lang}">' in html
+            assert f'hreflang="en" href="{en_path}"' in html
+            assert f'hreflang="fr" href="{fr_path}"' in html
+            block = html.split('id="annual-filing"', 1)[1].split('</section>', 1)[0]
+            assert title in block
+            assert f'datetime="{cutoff}"' in block
+            assert (amount.replace(".", ",") if lang == "fr" else amount) in block
+            assert (shares.replace(",", " ") if lang == "fr" else shares) in block
+            links = re.findall(r'href="([^"]+)"', block)
+            assert len(links) == link_count
+            assert all(link.startswith("https://www.sec.gov/Archives/edgar/data/") for link in links)
+            holdings = block.split('id="annual-holdings"', 1)[1]
+            filing_days = set(re.findall(r'(?:filed|déposé le) <time datetime="([^"]+)"', holdings))
+            assert filing_days == filed
+            assert all(day < cutoff for day in filing_days)
+            if ticker == "ORCL":
+                assert "13F/A" in holdings and "0000919574-26-003414-index.htm" in holdings
+            blocks.append(links)
+        assert blocks[0] == blocks[1]
+
+    assert b'id="annual-filing"' not in client.get("/stocks/NVDA").data
+    assert client.get("/fr/stocks/NVDA").status_code == 404
 
 
 def test_overview_compares_same_quarter_and_escapes_labels(tmp_path, monkeypatch):

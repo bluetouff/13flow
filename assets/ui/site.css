@@ -1108,3 +1108,13 @@ select{cursor:pointer}
   .ex-grid small,.ex-line,.ex-line b{font-size:12px}
   .ex-line{column-gap:5px}
 }
+
+.annual-filing h3{margin:18px 0 8px}
+.annual-filing :is(th,td){min-width:0;white-space:normal}
+.annual-filing .num,.annual-filing time{white-space:nowrap}
+.annual-filing-sources{padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:4px 20px}
+.annual-filing .table-shell+p{margin-top:10px}
+@media(max-width:480px){
+  .annual-filing :is(th,td){padding:8px 6px}
+  .annual-filing .meta{font-size:12px}
+}

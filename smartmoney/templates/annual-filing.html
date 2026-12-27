@@ -1,0 +1,87 @@
+{% macro short_date(value) -%}
+  <time datetime="{{ value }}">{{ value }}</time>
+{%- endmacro %}
+{% macro number(value) -%}
+  {{ value|replace('.', ',') if fr else value }}
+{%- endmacro %}
+{% macro share_count(value) -%}
+  {% set grouped = '{:,}'.format(value) %}
+  {{ grouped|replace(',', ' ') if fr else grouped }}
+{%- endmacro %}
+{% set previous, latest = annual_note.filings %}
+{% set unit_usd = 'Md USD' if fr else 'USD bn' %}
+<section class="doc-section annual-filing" id="annual-filing" aria-labelledby="annual-filing-title">
+  <h2 id="annual-filing-title">{{ 'Ce qui a changé dans le 10-K' if fr else 'What changed in the 10-K' }}</h2>
+  <h3>{{ annual_note.title[lang] }}</h3>
+  <p>{{ annual_note.summary[lang] }}</p>
+  <div class="table-shell" role="region" aria-labelledby="annual-financials" tabindex="0">
+    <table aria-labelledby="annual-financials">
+      <caption class="sr" id="annual-financials">{{ 'Comparaison des exercices' if fr else 'Fiscal year comparison' }}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{{ 'Indicateur' if fr else 'Metric' }}</th>
+          {% for filing in annual_note.filings %}
+          <th scope="col">{{ 'Exercice' if fr else 'FY' }} {{ filing.year }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for en, french, unit, before, after in annual_note.metrics %}
+        <tr>
+          <th scope="row">{{ french if fr else en }} <span class="meta">({{ unit_usd if unit == 'USD bn' else unit }})</span></th>
+          <td class="num">{{ number(before) }}</td>
+          <td class="num">{{ number(after) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if annual_note.sale %}
+  {% set sale = annual_note.sale %}
+  <p class="meta">
+    {% if fr %}
+    Ventes nettes 2024 publiées à l’origine <strong>{{ number(sale.prior_sales_original) }} {{ unit_usd }}</strong>.
+    Vente conclue le {{ short_date(sale.closed) }} pour <strong>{{ number(sale.price) }} {{ unit_usd }}</strong> avant ajustements.
+    Occidental a affecté <strong>{{ number(sale.debt_repaid) }} {{ unit_usd }}</strong> du produit de la vente au remboursement ou à l’extinction de dette avant le dépôt.
+    {% else %}
+    Originally reported 2024 net sales were <strong>{{ number(sale.prior_sales_original) }} {{ unit_usd }}</strong>.
+    The sale closed on {{ short_date(sale.closed) }} for <strong>{{ number(sale.price) }} {{ unit_usd }}</strong> before adjustments.
+    Occidental used <strong>{{ number(sale.debt_repaid) }} {{ unit_usd }}</strong> of the proceeds to repay or discharge debt before filing.
+    {% endif %}
+  </p>
+  {% endif %}
+  <ul class="annual-filing-sources">
+    {% for filing in annual_note.filings %}
+    <li><a href="{{ filing.url }}">SEC · 10-K {{ filing.year }}</a>
+      <span class="meta">{{ 'déposé le' if fr else 'filed' }} {{ short_date(filing.filed) }}</span></li>
+    {% endfor %}
+  </ul>
+  <h3 id="annual-holdings">{{ 'Positions 13F connues au dépôt du 10-K' if fr else '13F holdings known when the 10-K was filed' }}</h3>
+  <div class="table-shell" role="region" aria-labelledby="annual-holdings" tabindex="0">
+    <table aria-labelledby="annual-holdings">
+      <thead>
+        <tr>
+          <th scope="col">{{ 'Gestionnaire' if fr else 'Manager' }}</th>
+          {% for quarter_end in annual_note.quarter_ends %}
+          <th scope="col">{{ 'Au' if fr else 'As of' }} {{ short_date(quarter_end) }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for manager, cik, before, after in annual_note.managers %}
+        <tr>
+          <th scope="row">{{ manager }}</th>
+          {% for holding in (before, after) %}
+          <td>
+            <strong class="num">{{ share_count(holding.shares) }}</strong>
+            <div class="meta"><a href="{{ sec_url(cik, holding.accession) }}{{ holding.accession }}-index.htm">SEC · {{ '13F/A' if holding.amended else '13F' }}</a>
+            {{ 'déposé le' if fr else 'filed' }} {{ short_date(holding.filed) }}</div>
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">{{ 'Nombre d’actions ordinaires déclarées aux clôtures trimestrielles. Un zéro indique l’absence de ligne dans le dépôt public.' if fr else 'Common shares reported at quarter-end. A zero indicates no line for the stock in the public filing.' }}</p>
+</section>

@@ -1,0 +1,85 @@
+{% set fr = lang == 'fr' %}
+{% set ticker = stock.ticker %}
+{% set score = stock.score or {} %}
+{% set confidence = stock.confidence or {} %}
+{% set summary = stock.movement_summary or {} %}
+{% set confidence_status = confidence.get('status') or 'unknown' %}
+{% set status_labels = {'ok': 'Bonne', 'thin': 'Couverture faible', 'review': 'À vérifier', 'unknown': 'Inconnue'} %}
+{% set move_labels = {'NEW': 'Nouvelle', 'EXIT': 'Sortie', 'ADD': 'Renfort', 'TRIM': 'Réduction', 'HOLD': 'Stable'} %}
+<a class="trail" href="/stocks">{{ '← Tous les titres' if fr else '← All stocks' }}</a>
+<header class="directory-heading">
+  <h1>{{ ticker }}</h1>
+  <a class="pill" href="/app#consensus">{{ 'Explorer les flux →' if fr else 'Explore flows →' }}</a>
+</header>
+<p class="lede">
+  {{ 'Portefeuilles 13F suivis' if fr else 'Tracked 13F portfolios' }} · {{ stock.latest_13f_quarter or '-' }}.
+  <a href="{{ stock.sec_company_search }}" rel="noopener" target="_blank">{{ 'Rechercher l’émetteur sur EDGAR' if fr else 'SEC company search' }}</a>
+</p>
+{% if annual_note %}{% include 'annual-filing.html' %}{% endif %}
+<div class="doc-metrics">
+  <div class="doc-metric"><b>{{ score.get('score', 0) }}</b><span>{{ 'Score de flux du titre' if fr else 'Ticker Flow Score' }}</span></div>
+  <div class="doc-metric"><b>{{ stock.holder_count }}</b><span>{{ 'Détenteurs au dernier trimestre' if fr else 'latest holders' }}</span></div>
+  <div class="doc-metric"><b>{{ summary.get('buyers_count') or 0 }}</b><span>{{ 'Achats ou renforcements' if fr else 'buyers/adders' }}</span></div>
+  <div class="doc-metric"><b>{{ status_labels.get(confidence_status, confidence_status) if fr else confidence_status }}</b><span>{{ 'Qualité des données' if fr else 'data confidence' }}</span></div>
+</div>
+<div class="split">
+  <section class="panel">
+    <h2>{{ 'Composantes du signal' if fr else 'Signal Components' }}</h2>
+    <p>{% if fr %}Le score sert à classer les titres pour la recherche.{% else %}{{ score.get('interpretation') or '' }}{% endif %}</p>
+    <p>
+      <span class="pill">{{ 'Nouvelles positions' if fr else 'new' }}={{ summary.get('new_positions') or 0 }}</span>
+      <span class="pill">{{ 'Réductions ou sorties' if fr else 'trims/exits' }}={{ summary.get('sellers_count') or 0 }}</span>
+      <span class="pill">{{ 'Fonds fortement exposés' if fr else 'conviction funds' }}={{ summary.get('conviction_funds') or 0 }}</span>
+      <span class="pill">{{ 'Poids moyen' if fr else 'avg weight' }}={{ pct(summary.get('avg_weight_pct') or 0, lang) }}</span>
+    </p>
+  </section>
+  <section class="panel">
+    <h2>{{ 'Qualité des données' if fr else 'Data Confidence' }}</h2>
+    <ul lang="en">{% for reason in confidence.get('reasons', []) %}<li>{{ reason }}</li>{% endfor %}</ul>
+    <p>
+      {% for warning in stock.quality_flags[:8] %}
+      <span class="pill" lang="en">{{ warning.type or 'quality' }}: {{ (warning.fund or {}).label or warning.label or 'review' }}</span>
+      {% else %}
+      <span class="pill">{{ 'Aucune alerte qualité active sur ce titre' if fr else 'no active ticker-level quality warning' }}</span>
+      {% endfor %}
+    </p>
+  </section>
+</div>
+{% if fr %}<div lang="en">{% endif %}{% include 'exposure.html' %}{% if fr %}</div>{% endif %}
+<h2>{{ 'Mouvements trimestriels' if fr else 'Quarter Moves' }}</h2>
+<div class="table-shell" tabindex="0">
+  <table>
+    <thead><tr>
+      <th>{{ 'Fonds' if fr else 'Fund' }}</th><th>{{ 'Mouvement' if fr else 'Move' }}</th>
+      <th>{{ 'Valeur précédente' if fr else 'Previous value' }}</th><th>{{ 'Valeur actuelle' if fr else 'Current value' }}</th>
+      <th>{{ 'Poids' if fr else 'Weight' }}</th><th>Source</th>
+    </tr></thead>
+    <tbody>
+      {% for move in stock.movements[:40] %}
+      <tr>
+        <td><a href="/funds/{{ move.cik }}">{{ move.label }}</a><div class="meta">{{ 'Préc.' if fr else 'prev' }} {{ move.previous_quarter or '-' }}</div></td>
+        <td><span class="pill">{{ move_labels.get(move.move, move.move) if fr else move.move }}</span></td>
+        <td class="num">{{ usd(move.prev_value_usd, lang) }}</td><td class="num">{{ usd(move.curr_value_usd, lang) }}</td>
+        <td class="num">{{ pct(move.curr_weight or 0, lang) }}</td>
+        <td>{% if move.sec_filing_url %}<a class="sec" href="{{ move.sec_filing_url }}" rel="noopener" target="_blank">SEC</a>{% else %}-{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<h2>{{ 'Détenteurs au dernier trimestre' if fr else 'Latest Holders' }}</h2>
+<div class="table-shell" tabindex="0">
+  <table>
+    <thead><tr><th>{{ 'Fonds' if fr else 'Fund' }}</th><th>{{ 'Poids' if fr else 'Weight' }}</th>
+      <th>{{ 'Valeur' if fr else 'Value' }}</th><th>{{ 'Dépôt SEC' if fr else 'SEC filing' }}</th></tr></thead>
+    <tbody>
+      {% for holder in stock.holders %}
+      <tr>
+        <td><a href="/funds/{{ holder.cik }}">{{ holder.label }}</a></td>
+        <td class="num">{{ pct(holder.weight * 100, lang) }}</td><td class="num">{{ usd(holder.value_usd, lang) }}</td>
+        <td><a class="sec" href="{{ sec_url(holder.cik, holder.accession) }}" rel="noopener" target="_blank">{{ holder.accession }}</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

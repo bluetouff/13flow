@@ -53,6 +53,7 @@ from markupsafe import Markup
 from werkzeug.exceptions import HTTPException
 
 from .analytics import consensus_moves
+from .annual_filing_notes import ANNUAL_FILING_NOTES
 from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
@@ -7316,6 +7317,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         {"id": "faq", "en": "/faq", "fr": "/fr/faq", "en_label": "FAQ", "fr_label": "FAQ"},
         {"id": "legal", "en": "/legal", "fr": "/fr/legal", "en_label": "Legal", "fr_label": "Mentions légales"},
     ]
+    I18N_ROUTE_PAIRS.extend(
+        {"id": f"stock_{ticker.lower()}", "en": f"/stocks/{ticker}", "fr": f"/fr/stocks/{ticker}",
+         "en_label": note["issuer"], "fr_label": note["issuer"]}
+        for ticker, note in ANNUAL_FILING_NOTES.items()
+    )
     I18N_EN_TO_FR = {item["en"]: item["fr"] for item in I18N_ROUTE_PAIRS}
     I18N_FR_TO_EN = {item["fr"]: item["en"] for item in I18N_ROUTE_PAIRS}
 
@@ -7883,70 +7889,26 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return _html_response("Stocks", body)
 
     @app.get("/stocks/<ticker>")
+    @app.get("/fr/stocks/<ticker>")
     def static_stock_detail(ticker):
+        lang = "fr" if request.path.startswith("/fr/") else "en"
+        symbol = ticker.strip().upper()
+        annual_note = ANNUAL_FILING_NOTES.get(symbol)
+        if lang == "fr" and not annual_note:
+            abort(404)
         payload = _stock_payload(ticker)
-        exposure_html = render_template("exposure.html", exposure=_exposure(payload["ticker"]),
-                                        ticker=payload["ticker"], usd=_fmt_usd_html)
-        score = payload.get("score") or {}
-        confidence = payload.get("confidence") or {}
-        summary = payload.get("movement_summary") or {}
-        holder_rows = "".join(
-            f"<tr><td><a href=\"/funds/{html_escape(r['cik'])}\">{html_escape(r['label'])}</a></td>"
-            f"<td class=\"num\">{r['weight'] * 100:.2f}%</td><td class=\"num\">{_fmt_usd_html(r['value_usd'])}</td>"
-            f"<td><a class=\"sec\" href=\"{html_escape(sec_accession_url(r['cik'], r['accession']))}\" rel=\"noopener\" target=\"_blank\">{html_escape(r['accession'])}</a></td></tr>"
-            for r in payload["holders"]
-        )
 
-        def movement_sec_link(row):
-            url = row.get("sec_filing_url")
-            if not url:
-                return "-"
-            return f"<a class=\"sec\" href=\"{html_escape(url)}\" rel=\"noopener\" target=\"_blank\">SEC</a>"
+        def pct(value, language):
+            formatted = f"{float(value):.2f}"
+            return formatted.replace(".", ",") + " %" if language == "fr" else formatted + "%"
 
-        movement_rows = "".join(
-            f"<tr><td><a href=\"/funds/{html_escape(m['cik'])}\">{html_escape(m['label'])}</a>"
-            f"<div class=\"meta\">prev {html_escape(str(m.get('previous_quarter') or '-'))}</div></td>"
-            f"<td><span class=\"pill\">{html_escape(m['move'])}</span></td>"
-            f"<td class=\"num\">{_fmt_usd_html(m.get('prev_value_usd'))}</td>"
-            f"<td class=\"num\">{_fmt_usd_html(m.get('curr_value_usd'))}</td>"
-            f"<td class=\"num\">{float(m.get('curr_weight') or 0) * 100:.2f}%</td>"
-            f"<td>{movement_sec_link(m)}</td></tr>"
-            for m in payload.get("movements", [])[:40]
+        body = render_template(
+            "stock.html", stock=payload, ticker=payload["ticker"], lang=lang,
+            annual_note=annual_note, exposure=_exposure(payload["ticker"]),
+            usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
-        quality_pills = "".join(
-            f"<span class=\"pill\">{html_escape(str(w.get('type') or 'quality'))}: "
-            f"{html_escape(str((w.get('fund') or {}).get('label') or w.get('label') or 'review'))}</span>"
-            for w in payload.get("quality_flags", [])[:8]
-        ) or '<span class="pill">no active ticker-level quality warning</span>'
-        reasons = "".join(
-            f"<li>{html_escape(str(reason))}</li>"
-            for reason in confidence.get("reasons", [])
-        )
-        body = (
-            '<a class="trail" href="/stocks">← All stocks</a>'
-            f'<header class="directory-heading"><h1>{html_escape(payload["ticker"])}</h1>'
-            '<a class="pill" href="/app#consensus">Explore flows →</a></header>'
-            f"<p class=\"lede\">Tracked 13F portfolios · {html_escape(payload['latest_13f_quarter'] or '-')}. "
-            f"<a href=\"{html_escape(payload['sec_company_search'])}\" rel=\"noopener\" target=\"_blank\">SEC company search</a></p>"
-            f"<div class=\"doc-metrics\">"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(score.get('score', 0)))}</b><span>Ticker Flow Score</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(payload['holder_count']))}</b><span>latest holders</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(str(summary.get('buyers_count') or 0))}</b><span>buyers/adders</span></div>"
-            f"<div class=\"doc-metric\"><b>{html_escape(confidence.get('status') or 'unknown')}</b><span>data confidence</span></div>"
-            f"</div>"
-            f"<div class=\"split\"><section class=\"panel\"><h2>Signal Components</h2>"
-            f"<p>{html_escape(score.get('interpretation') or '')}</p>"
-            f"<p><span class=\"pill\">new={html_escape(str(summary.get('new_positions') or 0))}</span>"
-            f"<span class=\"pill\">trims/exits={html_escape(str(summary.get('sellers_count') or 0))}</span>"
-            f"<span class=\"pill\">conviction funds={html_escape(str(summary.get('conviction_funds') or 0))}</span>"
-            f"<span class=\"pill\">avg weight={float(summary.get('avg_weight_pct') or 0):.2f}%</span></p></section>"
-            f"<section class=\"panel\"><h2>Data Confidence</h2><ul>{reasons}</ul><p>{quality_pills}</p></section></div>"
-            f"{exposure_html}<h2>Quarter Moves</h2>"
-            f"<div class=\"table-shell\" tabindex=\"0\"><table><thead><tr><th>Fund</th><th>Move</th><th>Previous value</th><th>Current value</th><th>Weight</th><th>Source</th></tr></thead><tbody>{movement_rows}</tbody></table></div>"
-            f"<h2>Latest Holders</h2>"
-            f"<div class=\"table-shell\" tabindex=\"0\"><table><thead><tr><th>Fund</th><th>Weight</th><th>Value</th><th>SEC filing</th></tr></thead><tbody>{holder_rows}</tbody></table></div>"
-        )
-        return _html_response(payload["ticker"], body)
+        canonical_path = f"{'/fr' if lang == 'fr' else ''}/stocks/{symbol}" if annual_note else None
+        return _html_response(payload["ticker"], body, lang=lang, canonical_path=canonical_path)
 
     def _signal_directory_body():
         snapshot = _fresh_signal_snapshot()
