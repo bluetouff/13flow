@@ -42,7 +42,7 @@ def ticker_index(payload):
     return {ticker: next(iter(ciks)) for ticker, ciks in by_symbol.items() if len(ciks) == 1}
 
 
-def _annual_entries(block, cik, today):
+def _annual_entries(block, today):
     fields = ("form", "reportDate", "filingDate", "accessionNumber", "primaryDocument")
     for form, end, filed, accession, document in zip(*(block[k] for k in fields), strict=True):
         if form not in ("10-K", "10-K/A") or not end:
@@ -51,9 +51,7 @@ def _annual_entries(block, cik, today):
             raise ValueError("Annual filing dates are inconsistent")
         if calendar_day(filed) > today:
             continue
-        filing = {"end": end, "filed": filed, "accession": accession, "document": document}
-        filing_url(cik, filing)
-        yield form, filing
+        yield form, {"end": end, "filed": filed, "accession": accession, "document": document}
 
 
 def annual_pair(sec, symbol, cik, today):
@@ -61,7 +59,7 @@ def annual_pair(sec, symbol, cik, today):
     if f"{int(data['cik']):010d}" != cik or symbol not in data["tickers"]:
         return "identity_unavailable", []
     filings = data["filings"]
-    records = list(_annual_entries(filings["recent"], cik, today))
+    records = list(_annual_entries(filings["recent"], today))
     # A busy issuer can push a prior annual report into a submissions shard.
     lower_bound = today - timedelta(days=1100)
     shards = sorted((item for item in filings["files"] if calendar_day(item["filingTo"]) >= lower_bound),
@@ -73,7 +71,7 @@ def annual_pair(sec, symbol, cik, today):
         if not SUBMISSION_FILE.fullmatch(filename) or not filename.startswith(f"CIK{cik}-"):
             raise ValueError("Invalid SEC submissions shard")
         older = sec(f"{SEC_DATA}/submissions/{filename}", limit=4_000_000)
-        records.extend(_annual_entries(older, cik, today))
+        records.extend(_annual_entries(older, today))
 
     originals = {item["accession"]: item for form, item in records if form == "10-K"}
     latest = sorted(originals.values(), key=lambda item: item["end"], reverse=True)[:2]
@@ -85,6 +83,10 @@ def annual_pair(sec, symbol, cik, today):
         return "amendment_review", []
     if not 350 <= (calendar_day(latest[0]["end"]) - calendar_day(latest[1]["end"])).days <= 380:
         return "incomparable_periods", []
+    # Older SEC records may lack a primary document. Only require a valid
+    # reference for the two filings that will be linked in the comparison.
+    for filing in latest:
+        filing_url(cik, filing)
     return "available", list(reversed(latest))
 
 

@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
 import requests
 
 from smartmoney.annual_financials import DIRECTORY, as_note, read_snapshot, snapshot_path
@@ -73,6 +74,27 @@ def test_annual_pair_checks_identity_and_holds_amended_filings_for_review():
     assert annual_pair(get, "WMT", CIK, date(2026, 2, 26)) == ("no_recent_pair", [])
     assert annual_pair(lambda *a, **k: submissions(2025, amended=True), "WMT", CIK, cutoff) == (
         "amendment_review", [])
+
+
+def test_annual_pair_ignores_missing_document_in_older_filing():
+    data = submissions(2025)
+    recent = data["filings"]["recent"]
+    older = filing(1999)
+    for key, value in (("form", "10-K"), ("reportDate", older["end"]),
+                       ("filingDate", older["filed"]), ("accessionNumber", older["accession"]),
+                       ("primaryDocument", "")):
+        recent[key].append(value)
+
+    def pair():
+        return annual_pair(lambda *a, **k: data, "WMT", CIK, date(2026, 3, 5))
+
+    assert pair() == ("available", [filing(2024), filing(2025)])
+    for index in (0, 1):
+        original = recent["primaryDocument"][index]
+        recent["primaryDocument"][index] = ""
+        with pytest.raises(ValueError, match="Invalid annual filing reference"):
+            pair()
+        recent["primaryDocument"][index] = original
 
 
 def test_13f_context_uses_only_visible_complete_single_source_same_security(tmp_path):
