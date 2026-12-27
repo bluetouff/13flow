@@ -80,6 +80,37 @@ def test_annual_filing_notes_are_bilingual_and_preserve_filing_dates(tmp_path, m
     assert client.get("/fr/stocks/PLTR").status_code == 404
 
 
+def test_stock_holder_rows_keep_all_positions_and_escape_labels(tmp_path, monkeypatch):
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    db = str(tmp_path / "holders.db")
+    label = '<img src=x onerror="alert(1)"> & fund'
+    records = (
+        ("0001067983", "0001067983-26-000001", label),
+        ("0001103804", "0001103804-26-000002", "Second fund"),
+    )
+    with Store(db) as store:
+        for cik, accession, name in records:
+            _save(store, cik, name, "", accession, "13F-HR", "2026-05-14", "2026-03-31",
+                  [("NVIDIA CORP", NVDA, 1000, 100, "")])
+        store.apply_resolution(NVDA, "NVDA", None, "override", 1.0)
+    client = create_app(db, open_mode=True).test_client()
+    for prefix, heading, weight in (
+        ("", "Latest Holders", "100.00%"),
+        ("/fr", "Détenteurs au dernier trimestre", "100,00 %"),
+    ):
+        response = client.get(f"{prefix}/stocks/NVDA")
+        assert response.status_code == 200
+        table = response.text.split(f"<h2>{heading}</h2>", 1)[1].split("</tbody>", 1)[0]
+        rows = table.split("<tbody>", 1)[1]
+        assert rows.count("<tr>") == len(records)
+        assert f'<td class="num">{weight}</td>' in rows
+        assert '<img src=x' not in rows
+        assert '&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; fund' in rows
+        for cik, accession, _ in records:
+            assert f'href="/funds/{cik}"' in rows
+            assert f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace("-", "")}/' in rows
+
+
 def test_overview_compares_same_quarter_and_escapes_labels(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     page = client.get("/fr").get_data(as_text=True)

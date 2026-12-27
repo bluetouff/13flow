@@ -7895,9 +7895,19 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             formatted = f"{float(value):.2f}"
             return formatted.replace(".", ",") + " %" if language == "fr" else formatted + "%"
 
+        # Escape each dynamic field once. A large holder table otherwise makes
+        # several template attribute lookups and calls per reported position.
+        holder_rows = Markup("".join(
+            f'<tr><td><a href="/funds/{html_escape(row["cik"])}">{html_escape(row["label"])}</a></td>'
+            f'<td class="num">{pct(row["weight"] * 100, lang)}</td>'
+            f'<td class="num">{html_escape(_fmt_usd_html(row["value_usd"], lang))}</td>'
+            f'<td><a class="sec" href="{html_escape(sec_accession_url(row["cik"], row["accession"]))}" '
+            f'rel="noopener" target="_blank">{html_escape(row["accession"])}</a></td></tr>'
+            for row in payload["holders"]
+        ))
         body = render_template(
             "stock.html", stock=payload, ticker=payload["ticker"], lang=lang,
-            annual_note=annual_note, exposure=_exposure(payload["ticker"]),
+            annual_note=annual_note, exposure=_exposure(payload["ticker"]), holder_rows=holder_rows,
             usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
         paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if annual_note else None

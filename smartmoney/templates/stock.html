@@ -72,14 +72,6 @@
   <table>
     <thead><tr><th>{{ 'Fonds' if fr else 'Fund' }}</th><th>{{ 'Poids' if fr else 'Weight' }}</th>
       <th>{{ 'Valeur' if fr else 'Value' }}</th><th>{{ 'Dépôt SEC' if fr else 'SEC filing' }}</th></tr></thead>
-    <tbody>
-      {% for holder in stock.holders %}
-      <tr>
-        <td><a href="/funds/{{ holder.cik }}">{{ holder.label }}</a></td>
-        <td class="num">{{ pct(holder.weight * 100, lang) }}</td><td class="num">{{ usd(holder.value_usd, lang) }}</td>
-        <td><a class="sec" href="{{ sec_url(holder.cik, holder.accession) }}" rel="noopener" target="_blank">{{ holder.accession }}</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
+    <tbody>{{ holder_rows }}</tbody>
   </table>
 </div>
