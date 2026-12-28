@@ -132,7 +132,10 @@ def as_note(value, today):
         previous, current = value["filings"]
         previous_end, current_end = (calendar_day(item["end"]) for item in (previous, current))
         previous_filed, current_filed = (calendar_day(item["filed"]) for item in (previous, current))
-        if (not previous_end <= previous_filed < current_end <= current_filed <= today
+        # A late prior 10-K can be filed after the next fiscal year ends.
+        # Both reports must still be public in order at the comparison date.
+        if (not previous_end <= previous_filed < current_filed
+                or not current_end <= current_filed <= today
                 or not 350 <= (current_end - previous_end).days <= 380
                 or (today - current_end).days > 550 or previous["accession"] == current["accession"]):
             return None
