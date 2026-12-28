@@ -165,7 +165,7 @@ def sync_code(source, app, run):
     app.chmod(0o751)
 
 
-def plan(source, app, version, worker, previous, revision):
+def plan(source, app, version, worker, previous, revision, *, staged_caches=False):
     # Never attempt an in-place infrastructure migration as a rolling update.
     frozen = ["requirements.txt", "server.json", "smartmoney/registry.py",
               "smartmoney/watch_store.py", "smartmoney/watch_metrics.py",
@@ -186,10 +186,16 @@ def plan(source, app, version, worker, previous, revision):
         services.append((name, "http://" + bind))
         target = version.parents[1] / (name + ".d") / version.name
         configs[target] = "Environment=SMARTMONEY_GIT_SHA="
-    for rel in set(frozen):
-        require((app / rel).resolve(strict=True) == app / rel)
-        if (source / rel).read_bytes() != (app / rel).read_bytes():
-            raise RuntimeError("Cette modification nécessite une activation dédiée.")
+    for rel in sorted({Path(path) for path in frozen}):
+        old, new = app / rel, source / rel
+        if (not old.is_file() or old.resolve() != old or not new.is_file() or new.resolve() != new):
+            raise RuntimeError(f"Fichier absent ou chemin inattendu : {rel}")
+        # A Watch calculation change may travel with its recalculated panel.
+        # Keep the storage schema and runtime infrastructure on dedicated releases.
+        if staged_caches and rel == Path("smartmoney/watch_metrics.py"):
+            continue
+        if new.read_bytes() != old.read_bytes():
+            raise RuntimeError(f"Activation dédiée nécessaire pour {rel}")
     configs[worker] = "SMARTMONEY_GIT_SHA="
     changes = {}
     for path, prefix in configs.items():
@@ -340,7 +346,8 @@ def deploy_mcp(source, repo, revision, verify_consumers, run, app, *,
 
 
 def deploy(source, previous, revision, validate, check_jobs, run, app, data, version, worker, *, switch_caches=None):
-    services, changes = plan(source, app, version, worker, previous, revision)
+    services, changes = plan(source, app, version, worker, previous, revision,
+                             staged_caches=switch_caches is not None)
     config = app / "gunicorn.conf.py"
     original = config.read_bytes()
     require(not os.path.lexists(app / ".reload-revision"))

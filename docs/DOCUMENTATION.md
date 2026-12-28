@@ -340,6 +340,9 @@ rollback of the code and caches on failure. Confluence rejects a
 cache that lacks the movement revision for the affected quarter. A code-only
 activation with the previous caches would fail the public checks. No change to
 the 13F holdings or the filing journal is needed for this correction.
+If publication failed after staging, `--cache-only --resume-cache-stage PATH`
+reuses the completed windows and Watch snapshot after checking the live filing
+inputs, freshness and history. This mode never starts a collection.
 
 **Form 4 side:** the live provider (`api._StoreConfluence`) takes tickers funds **accumulated last quarter**, maps ticker → issuer CIK via `company_tickers.json`, fetches recent Form 4s, and aggregates **open-market buys only** (P/S codes; option grants/exercises excluded).
 

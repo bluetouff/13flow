@@ -88,6 +88,8 @@ def arguments(argv=None):
                        help="recompute Confluence and Watch against the existing 13F snapshot, then roll web workers")
     parser.add_argument("--reuse-staged", type=Path,
                         help="revalidate a complete add-funds stage against the unchanged live baseline")
+    parser.add_argument("--resume-cache-stage", type=Path,
+                        help="publish a completed cache-only stage after offline validation")
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Git checkout containing the release (default: this script's checkout)")
     args = parser.parse_args(argv)
@@ -95,6 +97,8 @@ def arguments(argv=None):
         parser.error("Both revisions must be exact 40-character hexadecimal commits.")
     if args.reuse_staged is not None and not args.add_funds:
         parser.error("--reuse-staged requires --add-funds.")
+    if args.resume_cache_stage is not None and not args.cache_only:
+        parser.error("--resume-cache-stage requires --cache-only.")
     return args
 
 
@@ -169,14 +173,37 @@ def source_digest(source):
     return digest.hexdigest()
 
 
-def reuse_additions(prior, work, candidate, uid, gid):
+def check_stage(prior, directories):
     if (prior.parent != DATA.parent or prior.resolve(strict=True) != prior
             or not re.fullmatch(r"13flow-cache-[0-9a-f]{7}-[a-z0-9_]{8}", prior.name)):
         raise RuntimeError("Expected a complete local release staging directory")
-    for path in (prior, prior / "saved", prior / "source"):
+    for path in (prior, *(prior / name for name in directories)):
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
             raise RuntimeError("Unprotected release baseline")
+
+
+def copy_staged(staged, candidate, names, uid, gid):
+    for name in names:
+        item = staged / name
+        stamp = snapshot_stamp(item)
+        if not stamp:
+            raise RuntimeError(f"Missing staged input: {name}")
+        fd = os.open(item, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as src, (candidate / name).open("xb") as dest:
+            info = os.fstat(src.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1
+                    or (info.st_dev, info.st_ino) != stamp[:2]):
+                raise RuntimeError(f"Unsafe staged input: {name}")
+            shutil.copyfileobj(src, dest)
+            if snapshot_stamp(item) != stamp:
+                raise RuntimeError(f"Staged input changed while copying: {name}")
+            os.fchown(dest.fileno(), uid, gid)
+            os.fchmod(dest.fileno(), 0o640)
+
+
+def reuse_additions(prior, work, candidate, uid, gid):
+    check_stage(prior, ("saved", "source"))
     before = source_digest(prior / "source")
     after = source_digest(work / "source")
     # The complete dc8b437 import predates stock preloading and per-manager
@@ -201,23 +228,57 @@ def reuse_additions(prior, work, candidate, uid, gid):
         names.append(".pending-13f.json")
     names += [name for name in ("watch-reference.json", "trump-history-v1.json")
               if os.path.lexists(staged / name)]
-    for name in names:
-        item = staged / name
-        stamp = snapshot_stamp(item)
-        if not stamp:
-            raise RuntimeError(f"Missing staged input: {name}")
-        fd = os.open(item, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as src, (candidate / name).open("xb") as dest:
-            info = os.fstat(src.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1
-                    or (info.st_dev, info.st_ino) != stamp[:2]):
-                raise RuntimeError(f"Unsafe staged input: {name}")
-            shutil.copyfileobj(src, dest)
-            if snapshot_stamp(item) != stamp:
-                raise RuntimeError(f"Staged input changed while copying: {name}")
-            os.fchown(dest.fileno(), uid, gid)
-            os.fchmod(dest.fileno(), 0o640)
+    copy_staged(staged, candidate, names, uid, gid)
     print("Saved 13F and Watch snapshots reused; validating all outputs.", flush=True)
+
+
+def reuse_caches(prior, source, candidate, existing, reference, uid, gid):
+    check_stage(prior, ("saved", "source", "candidate"))
+    if source_digest(prior / "source") != source_digest(source):
+        raise RuntimeError("Calculation code changed since staging")
+    staged = prior / "candidate"
+    watch = "watch-v1.db"
+    original_watch, current_watch = prior / "saved" / watch, existing[DATA / watch]
+    if not current_watch or not snapshot_stamp(original_watch) or not filecmp.cmp(
+            original_watch, current_watch, shallow=False):
+        raise RuntimeError("Live Watch baseline changed since staging")
+    prior_reference = staged / reference.name
+    if bool(snapshot_stamp(prior_reference)) != bool(snapshot_stamp(reference)) or (
+            reference.exists() and not filecmp.cmp(prior_reference, reference, shallow=False)):
+        raise RuntimeError("Watch reference changed since staging")
+    history = CACHES[-1]
+    current_history = existing[DATA / history]
+    cockpit = "trump-history-v1.json"
+    names = [*CACHES, watch]
+    if snapshot_stamp(staged / cockpit):
+        names.append(cockpit)
+    copy_staged(staged, candidate, names, uid, gid)
+    if current_history:
+        with current_history.open("rb") as live, (candidate / history).open("rb") as recovered:
+            while block := live.read(1024 * 1024):
+                if recovered.read(len(block)) != block:
+                    raise RuntimeError("Live Confluence history advanced since staging")
+    print("Three staged windows reused. Validating against the live 13F snapshot without collection.", flush=True)
+
+
+def check_cache_scope(source, candidate):
+    # Read the single public calculation setting from the protected worker file.
+    # Check with the release's own reader and keep the market DB read-only.
+    prefix = "SMARTMONEY_CONFLUENCE_SCAN_MIN_FUNDS="
+    values = [line[len(prefix):] for line in WORKER_ENV.read_text().splitlines() if line.startswith(prefix)]
+    if values and (len(values) != 1 or not re.fullmatch(r"[1-9][0-9]{0,8}", values[0])):
+        raise RuntimeError("Unexpected Confluence scan threshold")
+    run(["runuser", "-u", "flowingest", "-g", "flowapp", "--", "/usr/bin/env",
+         prefix + (values[0] if values else "3"), APP / ".venv/bin/python", "-IB", "-c",
+         """
+import sys
+sys.path.insert(0, sys.argv[1])
+from smartmoney.confluence_cache import cache_health
+for window in (30, 90, 180):
+    status = cache_health(sys.argv[2], window, directory=sys.argv[3])
+    if not status["edgar_refresh_verified"]:
+        sys.exit(f"Confluence {window}d: {status['cache_status']}. No files published.")
+""", source, DB, candidate], timeout=120)
 
 
 def release_workdir(sha, quality):
@@ -374,6 +435,7 @@ def _activate(args, *, quality, check_watch=None):
     SHA, PREVIOUS_SHA = args.sha, args.previous_sha
     CHECKOUT = args.source.resolve()
     reuse = getattr(args, "reuse_staged", None)
+    resume = getattr(args, "resume_cache_stage", None)
     cache_only = getattr(args, "cache_only", False)
     if os.geteuid() != 0:
         raise SystemExit("Run this activation personally with sudo.")
@@ -410,9 +472,13 @@ def _activate(args, *, quality, check_watch=None):
             raise SystemExit("Unexpected source symlink; no changes made.")
         os.chown(path, 0, gid)
         path.chmod(0o750 if path.is_dir() else 0o640)
+    if cache_only:
+        zen = runpy.run_path(str(source / "deploy/13flow-deploy"))
+        rolling = runpy.run_path(str(source / "deploy/rolling.py"))
+        rolling["plan"](source, APP, zen["VERSION"], WORKER_ENV, PREVIOUS_SHA, SHA, staged_caches=True)
     candidate = work / "candidate"
     candidate.mkdir(mode=0o750)
-    os.chown(candidate, uid, gid)
+    os.chown(candidate, 0 if resume else uid, gid)
     candidate.chmod(0o750)
     watch_db = DATA / "watch-v1.db"
     watch_target = candidate / watch_db.name
@@ -433,7 +499,7 @@ def _activate(args, *, quality, check_watch=None):
         if target.exists():
             shutil.copy2(target, backup)
     history = DATA / CACHES[-1]
-    if history.exists() and reuse is None:
+    if history.exists() and reuse is None and resume is None:
         shutil.copy2(history, candidate / history.name)
         os.chown(candidate / history.name, uid, gid)
         (candidate / history.name).chmod(0o640)
@@ -503,7 +569,7 @@ def _activate(args, *, quality, check_watch=None):
                         raise RuntimeError("Watch writer has not closed its snapshot")
                     existing[item] = saved / item.name
                     shutil.copy2(item, existing[item])
-                if reuse is None:
+                if reuse is None and resume is None:
                     with item.open("rb") as src, (candidate / item.name).open("xb") as dest:
                         shutil.copyfileobj(src, dest)
                         os.fchown(dest.fileno(), uid, gid)
@@ -511,6 +577,9 @@ def _activate(args, *, quality, check_watch=None):
         existing.setdefault(watch_db, None)
         if reuse is not None:
             reuse_additions(reuse, work, candidate, uid, gid)
+        if resume is not None:
+            phase = "cache revalidation"
+            reuse_caches(resume, source, candidate, existing, reference, uid, gid)
         protections = ""
         if quality:
             protections = (f"User=flowingest\nGroup=flowapp\nReadWritePaths={candidate}\n"
@@ -522,14 +591,15 @@ def _activate(args, *, quality, check_watch=None):
         # Snapshot verification and projection warming need more memory than the
         # routine collector. Keep a bound without making the CPU check swap-bound.
         memory = "MemoryMax=2G\n" if args.add_funds or cache_only else ""
-        TEMP_UNIT.write_text(
-            f"[Service]\n{memory}TimeoutStartSec=3h\nSuccessExitStatus=75\nExecStart=\n"
-            f"{protections}ExecStart=/bin/bash {driver}\n"
-        )
-        TEMP_UNIT.chmod(0o644)
-        run(["systemctl", "daemon-reload"])
-        print("Precomputing complete SEC caches; existing production caches stay served.", flush=True)
-        precompute_slices()
+        if resume is None:
+            TEMP_UNIT.write_text(
+                f"[Service]\n{memory}TimeoutStartSec=3h\nSuccessExitStatus=75\nExecStart=\n"
+                f"{protections}ExecStart=/bin/bash {driver}\n"
+            )
+            TEMP_UNIT.chmod(0o644)
+            run(["systemctl", "daemon-reload"])
+            print("Precomputing complete SEC caches; existing production caches stay served.", flush=True)
+            precompute_slices()
         if quality or cache_only:
             # Freeze names in the staging directory now that the unit has exited.
             os.chown(candidate, 0, gid)
@@ -574,8 +644,10 @@ def _activate(args, *, quality, check_watch=None):
                 if (public("/api/version").get("git_sha") != PREVIOUS_SHA
                         or any(snapshot_stamp(path) != stamp for path, stamp in stamps.items())):
                     raise RuntimeError("Served revision or input snapshots changed during calculation.")
-                TEMP_UNIT.unlink()
-                run(["systemctl", "daemon-reload"])
+                if resume is None:
+                    TEMP_UNIT.unlink()
+                    run(["systemctl", "daemon-reload"])
+                check_cache_scope(source, candidate)
                 phase = "rolling cache publication"
                 publish_cache_release(source, candidate, existing, args, check_watch)
             print(json.dumps({"activated_sha": SHA, "public_smoke": "passed",

@@ -554,6 +554,141 @@ def test_reuse_complete_manager_stage_requires_unchanged_baseline(release, monke
         assert "quality_release" not in driver and "run.py" not in driver
 
 
+@pytest.mark.parametrize("failure", [None, "watch", "history", "reference", "code", "link", "missing"])
+def test_cache_recovery_reuses_only_an_unchanged_baseline(release, monkeypatch, tmp_path, failure):
+    data = tmp_path / "live"
+    data.mkdir()
+    monkeypatch.setattr(release, "DATA", data)
+    prior = tmp_path / "13flow-cache-2032267-gvcdsppn"
+    source, candidate = tmp_path / "new-source", tmp_path / "new-candidate"
+    staged = prior / "candidate"
+    staged.mkdir(parents=True)
+    candidate.mkdir()
+    (prior / "saved").mkdir()
+    historical = b"live history\n"
+    prior_watch = prior / "saved/watch-v1.db"
+    prior_watch.write_bytes(b"watch before")
+    watch = data / prior_watch.name
+    watch.write_bytes(prior_watch.read_bytes())
+    history = data / release.CACHES[-1]
+    history.write_bytes(historical)
+    reference = data / "watch-reference.json"
+    reference.write_bytes(b"reference")
+    (staged / reference.name).write_bytes(reference.read_bytes())
+    for folder in (prior / "source", source):
+        (folder / "smartmoney").mkdir(parents=True)
+        (folder / "smartmoney/api.py").touch()
+        (folder / "run.py").write_text("collection code")
+    names = [*release.CACHES, watch.name, "trump-history-v1.json"]
+    for name in names:
+        (staged / name).write_bytes(b"new " + name.encode())
+    (staged / history.name).write_bytes(historical + b"staged rows\n")
+    existing = {watch: watch, history: history}
+    if failure == "watch":
+        watch.write_bytes(b"updated Watch")
+    elif failure == "history":
+        history.write_bytes(historical + b"advanced history\n")
+    elif failure == "reference":
+        reference.write_bytes(b"updated reference")
+    elif failure == "code":
+        (source / "run.py").write_text("changed collection code")
+    elif failure == "link":
+        (staged / "confluence-30.json").unlink()
+        (staged / "confluence-30.json").symlink_to(prior_watch)
+    elif failure == "missing":
+        (staged / "confluence-30.json").unlink()
+    args = (prior, source, candidate, existing, reference, os.getuid(), os.getgid())
+    if failure:
+        with pytest.raises(RuntimeError, match={
+            "watch": "Watch baseline", "history": "Confluence history", "reference": "Watch reference",
+            "code": "Calculation code", "link": "Unsafe snapshot", "missing": "Missing staged",
+        }[failure]):
+            release.reuse_caches(*args)
+    else:
+        release.reuse_caches(*args)
+        assert {file.name: file.read_bytes() for file in candidate.iterdir()} == {
+            name: (staged / name).read_bytes() for name in names}
+        (candidate / watch.name).unlink()
+        assert (staged / watch.name).is_file()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_cache_activation_checks_plan_before_collection_and_never_collects_on_resume(
+        release, monkeypatch, tmp_path, resume):
+    data, work = tmp_path / "data", tmp_path / "work"
+    data.mkdir()
+    work.mkdir()
+    db, watch = data / "13flow.db", data / "watch-v1.db"
+    db.write_bytes(b"live filing snapshot")
+    _insert(watch, "live watch")
+    unit = tmp_path / "override.conf"
+    worker = tmp_path / "worker.env"
+    touched = []
+    monkeypatch.setattr(release, "DATA", data)
+    monkeypatch.setattr(release, "DB", db)
+    monkeypatch.setattr(release, "TEMP_UNIT", unit)
+    monkeypatch.setattr(release, "TARGETS", [])
+    monkeypatch.setattr(release, "STAMPED_FILES", [])
+    monkeypatch.setattr(release, "CONFLUENCE_UNITS", [])
+    monkeypatch.setattr(release, "WORKER_ENV", worker)
+    monkeypatch.setattr(release, "active", lambda name: False)
+    monkeypatch.setattr(release.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release.os, "chown", lambda *args: None)
+    monkeypatch.setattr(release.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(release.grp, "getgrnam", lambda _: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(release, "public", lambda path: {"git_sha": PREVIOUS})
+    monkeypatch.setattr(release, "release_workdir", lambda *args: work)
+    (data / "edgar-ingest.lock").touch()
+
+    def run(args, **kwargs):
+        if args[0] == "git":
+            with tarfile.open(fileobj=kwargs["stdout"], mode="w"):
+                pass
+        elif args[0] == "systemctl":
+            assert args[1] != "start"
+
+    def plan(*args, staged_caches):
+        assert staged_caches
+        touched.append("rolling plan")
+        if not resume:
+            raise RuntimeError("protected file differs")
+
+    def reuse(prior, source, candidate, existing, reference, uid, gid):
+        assert not unit.exists()
+        assert _messages(existing[watch]) == ["live watch"]
+        assert prior == tmp_path / "prior"
+        _insert(candidate / watch.name, "recovered watch")
+        (candidate / release.CACHES[-1]).touch()
+        date = datetime.now(timezone.utc).isoformat()
+        for window in (30, 90, 180):
+            payload = {"generated_at": date, "signals": [{"score": 10}], "kpis": {"n_signals": 1},
+                       "metadata": {"edgar_refresh_verified": True, "edgar_refresh": {
+                           "issuers_checked": 1, "issuers_requested": 1, "issuer_failures": 0,
+                           "oldest_source_checked_at": date}}}
+            (candidate / f"confluence-{window}.json").write_text(json.dumps(payload))
+        touched.append("saved caches")
+
+    monkeypatch.setattr(release, "run", run)
+    monkeypatch.setattr(release.runpy, "run_path",
+                        lambda path: {"plan": plan} if path.endswith("rolling.py") else {"VERSION": None})
+    monkeypatch.setattr(release, "reuse_caches", reuse)
+    monkeypatch.setattr(release, "precompute_slices", lambda: pytest.fail("SEC collection started"))
+    monkeypatch.setattr(release, "check_cache_scope", lambda *a: touched.append("cache scope"))
+    monkeypatch.setattr(release, "publish_cache_release", lambda *a: touched.append("publication"))
+    args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, cache_only=True,
+                           source=tmp_path, quality_release=False, add_funds=False,
+                           resume_cache_stage=tmp_path / "prior" if resume else None)
+    if resume:
+        release.activate(args)
+        assert touched == ["rolling plan", "saved caches", "cache scope", "publication"]
+    else:
+        with pytest.raises(RuntimeError, match="protected file differs"):
+            release.activate(args)
+        assert touched == ["rolling plan"]
+    assert not unit.exists()
+    assert db.read_bytes() == b"live filing snapshot"
+
+
 def test_candidate_requires_exact_13f_deferrals(tmp_path, monkeypatch):
     from smartmoney import registry
     verify = runpy.run_path(str(SCRIPT.with_name("verify-quality-candidate.py")))["verify_expansion"]

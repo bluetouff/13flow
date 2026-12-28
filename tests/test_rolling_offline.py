@@ -18,6 +18,43 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD, NEW = "1" * 40, "2" * 40
 
 
+def test_rolling_plan_only_accepts_watch_metrics_with_staged_caches(tmp_path):
+    source, app = tmp_path / "source", tmp_path / "app"
+    metrics = "smartmoney/watch_metrics.py"
+    store = "smartmoney/watch_store.py"
+    frozen = [metrics, store, "requirements.txt", "server.json", "smartmoney/registry.py",
+              "deploy/apache-13flow.conf", "deploy/apache-13flow-stats.conf",
+              "deploy/apache-zen-default.conf", "deploy/13flow.service",
+              "deploy/13flow-pro.service", "mcp-server/server.mjs"]
+    for root in (source, app):
+        for name in frozen:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / name).read_bytes())
+    for unit in ("13flow", "13flow-pro"):
+        config = tmp_path / f"{unit}.service.d" / "version.conf"
+        config.parent.mkdir()
+        config.write_text(f"Environment=SMARTMONEY_GIT_SHA={OLD}\n")
+    version = tmp_path / "13flow.service.d/version.conf"
+    worker = tmp_path / "worker.env"
+    worker.write_text(f"SMARTMONEY_GIT_SHA={OLD}\n")
+
+    (app / metrics).write_text("# previous watch calculation")
+    with pytest.raises(RuntimeError, match=metrics):
+        rolling.plan(source, app, version, worker, OLD, NEW)
+    services, changes = rolling.plan(source, app, version, worker, OLD, NEW, staged_caches=True)
+    assert len(services) == 2 and changes[worker][1] == f"SMARTMONEY_GIT_SHA={NEW}\n".encode()
+
+    (app / store).write_text("# unexpected schema change")
+    with pytest.raises(RuntimeError, match=store):
+        rolling.plan(source, app, version, worker, OLD, NEW, staged_caches=True)
+    (app / store).write_bytes((source / store).read_bytes())
+    (source / metrics).unlink()
+    (source / metrics).symlink_to(app / metrics)
+    with pytest.raises(RuntimeError, match=metrics):
+        rolling.plan(source, app, version, worker, OLD, NEW, staged_caches=True)
+
+
 @pytest.mark.parametrize("failure", [OSError, RuntimeError, KeyboardInterrupt, SystemExit])
 @pytest.mark.parametrize("during", ["install", "postflight"])
 def test_rollback(failure, during):
