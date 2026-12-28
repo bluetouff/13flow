@@ -6,13 +6,15 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zipfile import BadZipFile
 
 import requests
 
 from .amendments import COMPOSITION_STATUS_SQL
+from .annual_financials_archive import MissingCompanyFacts, archive_reader
 from .annual_financials import (
     ACCESSION, CIK, DIRECTORY, MAX_BYTES, METRIC_GROUPS, SYMBOL, VERSION, as_note,
     calendar_day, filing_url, read_snapshot, snapshot_path,
@@ -225,6 +227,9 @@ def refresh(directory, conn, symbols, *, today, sec, limit, refresh_days):
                 statuses["sec_paused"] += 1
                 break
             continue
+        except MissingCompanyFacts:
+            statuses["facts_unavailable"] += 1
+            continue
         path = snapshot_path(directory, symbol)
         if len(json.dumps(snapshot, allow_nan=False).encode()) > MAX_BYTES:
             raise ValueError("Annual financial snapshot exceeds size limit")
@@ -238,26 +243,26 @@ def main():
     parser.add_argument("--db", help="Read-only market DB for universe selection and historical 13F context")
     parser.add_argument("--tickers", nargs="+", help="Explicit ticker list, separate symbols with spaces")
     parser.add_argument("--cache-dir", type=Path, default=Path(os.environ.get("SMARTMONEY_CACHE_DIR", ".")))
-    parser.add_argument("--limit", type=int, default=32, help="Maximum number of issuers checked in this batch (1–200)")
+    parser.add_argument("--limit", type=int, default=32,
+                        help="Maximum number of issuers checked (1–200 online, up to 20000 from archives)")
     parser.add_argument("--refresh-days", type=int, default=7, help="Days before rechecking a symbol (0 forces a recheck)")
+    parser.add_argument("--sec-archives", type=Path, help="Directory with the SEC submissions.zip, companyfacts.zip and company_tickers.json")
     args = parser.parse_args()
-    if ((not args.db and not args.tickers) or not 1 <= args.limit <= 200 or not 0 <= args.refresh_days <= 30):
+    max_limit = 20_000 if args.sec_archives else 200
+    if ((not args.db and not args.tickers) or not 1 <= args.limit <= max_limit or not 0 <= args.refresh_days <= 30):
         parser.error("Provide --db or --tickers and use a valid batch limit and refresh interval.")
     ua = os.environ.get("SEC_UA", "")
-    if "@" not in ua:
+    if not args.sec_archives and "@" not in ua:
         parser.error("Set SEC_UA to a descriptive User-Agent with a contact email.")
     directory = args.cache_dir / DIRECTORY
     if directory.is_symlink():
         parser.error("Annual filings directory must not be a symlink.")
     directory.mkdir(parents=True, exist_ok=True)
-    checkpoint = ConfluenceCheckpoint(directory, budget_seconds=900)
-    limiter = RateLimiter(2.0)
-    with checkpoint.locked(skip_busy=True) as acquired, requests.Session() as session, (
-        Store(args.db, read_only=True) if args.db else nullcontext()
-    ) as store:
+    checkpoint = ConfluenceCheckpoint(directory, budget_seconds=6000 if args.sec_archives else 900)
+    with checkpoint.locked(skip_busy=True) as acquired, ExitStack() as scope:
         if not acquired:
-            parser.exit(1, "An annual filing refresh is already running.\n")
-        session.headers["User-Agent"] = ua
+            parser.exit(75 if args.sec_archives else 1, "SEC ingestion is already running.\n")
+        store = scope.enter_context(Store(args.db, read_only=True)) if args.db else None
         conn = store.conn if store else None
         legacy = conn is not None and (
             "sh_prn_type" not in {r["name"] for r in conn.execute("PRAGMA table_info(holdings)")}
@@ -277,15 +282,27 @@ def main():
         if not symbols:
             parser.error("No high-confidence stock symbols available. Pass --tickers explicitly.")
 
-        def sec(url, *, limit):
-            checkpoint.check_budget()
-            return json.loads(_raw(session, limiter, url, limit=limit))
+        if args.sec_archives:
+            source = archive_reader(args.sec_archives)
+        else:
+            limiter = RateLimiter(2.0)
+            session = scope.enter_context(requests.Session())
+            session.headers["User-Agent"] = ua
 
+            def sec(url, *, limit):
+                return json.loads(_raw(session, limiter, url, limit=limit))
+
+            source = nullcontext(sec)
         try:
-            statuses = refresh(args.cache_dir, None if legacy else conn, symbols, today=datetime.now(timezone.utc).date(),
-                               sec=sec, limit=args.limit, refresh_days=args.refresh_days)
-        except (requests.RequestException, ValueError, TypeError, KeyError, ConfluencePending):
-            parser.exit(1, "SEC annual filing refresh stopped. Completed snapshots remain available.\n")
+            with source as read_sec:
+                def read(url, *, limit):
+                    checkpoint.check_budget()
+                    return read_sec(url, limit=limit)
+
+                statuses = refresh(args.cache_dir, None if legacy else conn, symbols, today=datetime.now(timezone.utc).date(),
+                                   sec=read, limit=args.limit, refresh_days=args.refresh_days)
+        except (requests.RequestException, ValueError, TypeError, KeyError, OSError, BadZipFile, ConfluencePending):
+            parser.exit(1, "Annual filing refresh stopped. Completed snapshots remain available.\n")
         print(json.dumps({"scope": len(symbols), **statuses}, sort_keys=True))
     return int(bool(statuses["failed"] or statuses["sec_paused"]))
 

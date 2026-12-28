@@ -111,6 +111,14 @@ Use `--tickers COST WMT V` for a targeted run. Successfully checked symbols are
 eligible again after seven days. An unchanged filing pair reuses its financial
 facts. Check the per-run counts for coverage, failures, and queued issuers.
 
+For an initial catch-up, run `deploy/refresh-annual-bulk.sh` as the ingest user
+with the configured SEC contact. It keeps local copies of the nightly SEC
+submissions and company facts archives, along with the ticker index. It reads
+only the archive members for eligible symbols and uses the same financial
+facts and 13F validation as the daily job. Downloading the archives leaves the
+shared SEC lock available. The archive reader waits for the lock before it
+reads the market database and publishes each verified issuer snapshot.
+
 Both fiscal-year figures come from one original 10-K using the same consolidated
 US-GAAP tag and USD unit. Fiscal period ends and both original filings are
 linked. A later amendment of the current annual report requires review before
