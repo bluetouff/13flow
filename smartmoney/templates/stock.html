@@ -58,7 +58,12 @@
       {% for move in stock.movements[:40] %}
       <tr>
         <td><a href="/funds/{{ move.cik }}">{{ move.label }}</a><div class="meta">{{ 'Préc.' if fr else 'prev' }} {{ move.previous_quarter or '-' }}</div></td>
-        <td><span class="pill">{{ move_labels.get(move.move, move.move) if fr else move.move }}</span></td>
+        <td>
+          <span class="pill">{% if move.move == 'NONE' %}{{ 'Non comparable' if fr else 'Not comparable' }}{% else %}{{ move_labels.get(move.move, move.move) if fr else move.move }}{% endif %}</span>
+          {% if move.stock_split %}
+          <div class="meta"><a href="{{ move.stock_split.source_url }}" rel="noopener" target="_blank">{{ 'Fractionnement' if fr else 'Stock split' }} {{ move.stock_split.ratio }}:1</a>{% if move.share_change_pct is not none %} · {{ pct(move.share_change_pct * 100, lang) }}{% endif %}</div>
+          {% endif %}
+        </td>
         <td class="num">{{ usd(move.prev_value_usd, lang) }}</td><td class="num">{{ usd(move.curr_value_usd, lang) }}</td>
         <td class="num">{{ pct(move.curr_weight or 0, lang) }}</td>
         <td>{% if move.sec_filing_url %}<a class="sec" href="{{ move.sec_filing_url }}" rel="noopener" target="_blank">SEC</a>{% else %}-{% endif %}</td>

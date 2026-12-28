@@ -323,6 +323,24 @@ db.py (Store, SQLite WAL) ◄ tracker.py        crosssignal.build_confluence() �
 
 **13F side:** `tracker.sync_fund` lists a fund's filings (`edgar`), parses the info-table (`parser`), resolves CUSIPs to tickers (`resolver` + `figi`/OpenFIGI, cached), and persists (`db.Store`). Each selected quarter retains every filing. Idempotent: stored filings are skipped, except legacy amendments whose SEC cover metadata has not been fetched. A `RESTATEMENT` replaces the portfolio; `NEW HOLDINGS` supplements a known chain. Incomplete chains remain available for audit and block affected signals.
 
+**Comparing positions across a documented stock split.** The movement calculation
+matches the common stock by CUSIP and checks the reported per-share values against
+the two quarter closes before comparing quantities in the same units. It retains
+the reported shares, values and weights. For affected stock movements,
+`prev_shares_comparable` identifies the previous quantity in current units,
+`share_change_pct` is a fraction, and `stock_split` links to the issuer filing.
+Ambiguous comparisons do not contribute to movement counts. The Watch panel
+continues to exclude affected comparisons.
+
+**Publishing a correction.** Prepare all three Confluence windows with the
+candidate code and the existing 13F database via `deploy/activate-confluence.py --cache-only`.
+The current code and caches remain in service during precomputation. The
+activation rolls the web workers and checks the installed Watch reader, with
+rollback of the code and caches on failure. Confluence rejects a
+cache that lacks the movement revision for the affected quarter. A code-only
+activation with the previous caches would fail the public checks. No change to
+the 13F holdings or the filing journal is needed for this correction.
+
 **Form 4 side:** the live provider (`api._StoreConfluence`) takes tickers funds **accumulated last quarter**, maps ticker → issuer CIK via `company_tickers.json`, fetches recent Form 4s, and aggregates **open-market buys only** (P/S codes; option grants/exercises excluded).
 
 ### SQLite schema

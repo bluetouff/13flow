@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .api_signals import confluence_cache_metadata
 from .db import Store
+from .stock_splits import comparison_revision
 
 
 def scan_min_funds() -> int:
@@ -140,7 +141,8 @@ def snapshot_receipt(payload, window):
         raise ValueError("Incomplete Confluence snapshot")
     return {"generated_at": payload["generated_at"], "metadata": {
         "edgar_refresh_verified": True,
-        "universe_coverage": {k: scope[k] for k in ("report_date", "input_sha256")},
+        "universe_coverage": {k: scope[k] for k in ("report_date", "input_sha256", "movement_revision")
+                               if k in scope},
         "edgar_refresh": {"oldest_source_checked_at": checks["oldest_source_checked_at"]},
     }}
 
@@ -164,7 +166,8 @@ def cache_health(db_path, window, *, payload=None, directory=None, receipt=None,
                 receipt = snapshot_receipt(payload, window)
         metadata = confluence_cache_metadata(receipt)
         scope = receipt["metadata"]["universe_coverage"]
-        if (scope["report_date"], scope["input_sha256"]) != current_inputs(db_path):
+        if ((scope["report_date"], scope["input_sha256"]) != current_inputs(db_path)
+                or scope.get("movement_revision") != comparison_revision(scope["report_date"])):
             metadata.update(cache_status="scope_changed", edgar_refresh_verified=False)
         return {**metadata, "generated_at": receipt["generated_at"]}
     except (OSError, sqlite3.Error):

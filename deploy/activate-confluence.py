@@ -84,6 +84,8 @@ def arguments(argv=None):
                        help="stage the 13F quality repair and its dependent caches on a database copy")
     modes.add_argument("--add-funds", action="store_true",
                        help="stage only new managers on an already migrated database copy")
+    modes.add_argument("--cache-only", action="store_true",
+                       help="recompute Confluence and Watch against the existing 13F snapshot, then roll web workers")
     parser.add_argument("--reuse-staged", type=Path,
                         help="revalidate a complete add-funds stage against the unchanged live baseline")
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
@@ -228,7 +230,7 @@ def release_workdir(sha, quality):
     return Path(tempfile.mkdtemp(prefix=f"13flow-cache-{sha[:7]}-", dir=parent))
 
 
-def driver_body(source, candidate, preflight, sha, quality, add_funds=False, reuse=False):
+def driver_body(source, candidate, preflight, sha, quality, add_funds=False, reuse=False, *, cache_only=False):
     db = candidate / DB.name if quality else DB
     python = shlex.quote(str(APP / ".venv/bin/python"))
     setup = (
@@ -243,6 +245,9 @@ def driver_body(source, candidate, preflight, sha, quality, add_funds=False, reu
     probe = f"{python} {shlex.quote(str(preflight))}\n"
     compute = (f'{python} -u run.py --db "$SMARTMONEY_DB" --confluence '
                f'--confluence-budget-seconds {SLICE_MINUTES * 60}')
+    if cache_only:
+        # Reuse verified, fresh Form 4 lists when available. Run only Confluence.
+        return setup + "exec " + compute + " --confluence-windows 30,90,180 --reuse-form4-lists\n"
     if not quality:
         return setup + probe + "exec " + compute + "\n"
     verify = f'exec {python} -I deploy/verify-quality-candidate.py\n'
@@ -298,31 +303,94 @@ def precompute_slices():
     raise RuntimeError(f"Confluence remains incomplete after {MAX_SLICES} slices; checkpoints retained.")
 
 
+def watch_state(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        return json.loads(db.execute("SELECT payload FROM meta WHERE id=1").fetchone()[0])
+
+
+def publish_cache_release(source, candidate, existing, args, check_watch):
+    """Keep MCP and the filing database out of the web/cache transaction."""
+    zen = runpy.run_path(str(source / "deploy/13flow-deploy"))
+    rolling = runpy.run_path(str(source / "deploy/rolling.py"))
+    live_watch = DATA / "watch-v1.db"
+    _, stream, head = zen["producer"](args.previous_sha)
+    before, after = watch_state(live_watch), watch_state(candidate / live_watch.name)
+    if (after["stream"] != stream or after["head"] != head
+            or after["input_sha256"] != before["input_sha256"]
+            or datetime.fromisoformat(after["observed"]) <= datetime.fromisoformat(before["observed"])):
+        raise RuntimeError("The recalculated Watch panel does not match the live filing snapshot.")
+    names = [*CACHES, live_watch.name]
+    anomaly = "trump-history-v1.json"
+    if snapshot_stamp(candidate / anomaly):
+        names.append(anomaly)
+    uid, gid = pwd.getpwnam("flowingest").pw_uid, grp.getgrnam("flowapp").gr_gid
+
+    def switch_caches(forward):
+        for name in names:
+            target = DATA / name
+            if forward:
+                os.replace(candidate / name, target)
+            elif (backup := existing[target]) is not None:
+                restored = candidate / ("restore-" + name)
+                shutil.copy2(backup, restored)
+                os.chown(restored, uid, gid)
+                os.replace(restored, target)
+            else:
+                target.unlink(missing_ok=True)
+
+    def validate(sha):
+        zen["run"]("bash", "deploy/smoke-public.sh", cwd=APP, user="flowapp",
+                   env={"EXPECTED_SHA": sha}, timeout=300)
+        if sha == args.sha:
+            rows = public("/api/stocks/MNST")["movements"]
+            schroder = next((row for row in rows if row["cik"] == "0001086619"
+                             and row["previous_quarter"] == "2026-06-30"
+                             and row["current_quarter"] == "2026-09-30"), None)
+            if schroder and (schroder["prev_shares"], schroder["curr_shares"]) == (9905932, 15781533):
+                if (schroder["move"] != "TRIM"
+                        or not math.isclose(schroder["share_change_pct"], -0.2034301769888992)):
+                    raise RuntimeError("The live MNST movement does not match the split-adjusted regression case.")
+        if zen["producer"](sha)[1:] != (stream, head):
+            raise RuntimeError("The filing journal changed during activation.")
+        if check_watch:
+            check_watch(sha)
+
+    rolling["deploy"](source, args.previous_sha, args.sha, validate,
+                      zen["check_jobs"], zen["run"], APP, DATA, zen["VERSION"], WORKER_ENV,
+                      switch_caches=switch_caches)
+
+
 def activate(args, *, check_watch=None):
     if args.quality_release or args.add_funds:
         if os.geteuid() != 0:
             raise SystemExit("Run this activation personally with sudo.")
         with ingest_lock():
             return _activate(args, quality=True, check_watch=check_watch)
-    return _activate(args, quality=False)
+    return _activate(args, quality=False, check_watch=check_watch)
 
 
 def _activate(args, *, quality, check_watch=None):
     SHA, PREVIOUS_SHA = args.sha, args.previous_sha
     CHECKOUT = args.source.resolve()
     reuse = getattr(args, "reuse_staged", None)
+    cache_only = getattr(args, "cache_only", False)
     if os.geteuid() != 0:
         raise SystemExit("Run this activation personally with sudo.")
     if TEMP_UNIT.exists() or TEMP_UNIT.is_symlink():
         raise SystemExit("A temporary refresh override already exists; no changes made.")
     if active("13flow-refresh.service") or active("13flow-confluence.service"):
         raise SystemExit("Ingestion is already running; no changes made.")
+    if cache_only:
+        # Refuse a busy collector before building or backing up the candidate.
+        with ingest_lock():
+            pass
     if public("/api/version").get("git_sha") != PREVIOUS_SHA:
         raise SystemExit("Unexpected production revision; no changes made.")
     run(["flock", "--version"], stdout=subprocess.DEVNULL)
     if args.add_funds:
         run(["runuser", "-u", "flowingest", "-g", "flowapp", "--", "/usr/bin/true"])
-    work = release_workdir(SHA, quality)
+    work = release_workdir(SHA, quality or cache_only)
     gid = grp.getgrnam("flowapp").gr_gid
     uid = pwd.getpwnam("flowingest").pw_uid
     os.chown(work, 0, gid)
@@ -354,7 +422,7 @@ def _activate(args, *, quality, check_watch=None):
     inputs = [DB, watch_db, cockpit, reference, *(DATA / name for name in CACHES)]
     if args.add_funds:
         inputs.append(projection)
-    stamps = {path: snapshot_stamp(path) for path in inputs} if quality else {}
+    stamps = {path: snapshot_stamp(path) for path in inputs} if quality or cache_only else {}
     existing = {}
     for index, target in enumerate([*(DATA / name for name in CACHES), cockpit, *TARGETS, *STAMPED_FILES,
                                     *CONFLUENCE_UNITS, WORKER_ENV, *([reference, projection] if args.add_funds else [])]):
@@ -389,7 +457,8 @@ def _activate(args, *, quality, check_watch=None):
     os.chown(preflight, 0, gid)
     preflight.chmod(0o640)
     driver = work / "precompute.sh"
-    driver.write_text(driver_body(source, candidate, preflight, SHA, quality, args.add_funds, reuse is not None))
+    driver.write_text(driver_body(source, candidate, preflight, SHA, quality, args.add_funds,
+                                  reuse is not None, cache_only=cache_only))
     os.chown(driver, 0, gid)
     driver.chmod(0o750)
     timer_was_active = active("13flow-refresh.timer")
@@ -446,10 +515,13 @@ def _activate(args, *, quality, check_watch=None):
         if quality:
             protections = (f"User=flowingest\nGroup=flowapp\nReadWritePaths={candidate}\n"
                            f"ReadOnlyPaths={DB} -{watch_db}\n")
+        elif cache_only:
+            protections = (f"EnvironmentFile={WORKER_ENV}\nUser=flowingest\nGroup=flowapp\n"
+                           f"ReadWritePaths={candidate} {DATA}\nReadOnlyPaths={DB} -{watch_db}\n")
         # Allow extra time for the SEC import and snapshot checks outside the scan.
         # Snapshot verification and projection warming need more memory than the
         # routine collector. Keep a bound without making the CPU check swap-bound.
-        memory = "MemoryMax=2G\n" if args.add_funds else ""
+        memory = "MemoryMax=2G\n" if args.add_funds or cache_only else ""
         TEMP_UNIT.write_text(
             f"[Service]\n{memory}TimeoutStartSec=3h\nSuccessExitStatus=75\nExecStart=\n"
             f"{protections}ExecStart=/bin/bash {driver}\n"
@@ -458,11 +530,13 @@ def _activate(args, *, quality, check_watch=None):
         run(["systemctl", "daemon-reload"])
         print("Precomputing complete SEC caches; existing production caches stay served.", flush=True)
         precompute_slices()
-        if quality:
+        if quality or cache_only:
             # Freeze names in the staging directory now that the unit has exited.
             os.chown(candidate, 0, gid)
             candidate.chmod(0o750)
-            outputs = [DB.name, watch_db.name, *CACHES]
+            outputs = [watch_db.name, *CACHES]
+            if quality:
+                outputs.append(DB.name)
             if args.add_funds and (reference.exists() or os.path.lexists(candidate / reference.name)):
                 outputs.append(reference.name)
             for name in outputs:
@@ -470,7 +544,8 @@ def _activate(args, *, quality, check_watch=None):
                 if not snapshot_stamp(staged) or staged.stat().st_uid != uid:
                     raise RuntimeError(f"Missing or unsafe candidate output: {name}")
                 staged.chmod(0o640)
-            check_snapshot(candidate / DB.name)
+            if quality:
+                check_snapshot(candidate / DB.name)
             check_snapshot(watch_target)
         for window in (30, 90, 180):
             payload = json.loads((candidate / f"confluence-{window}.json").read_text())
@@ -494,6 +569,18 @@ def _activate(args, *, quality, check_watch=None):
                               "unmapped_tickers": len((meta.get("universe_coverage") or {}).get("excluded_tickers", [])),
                               "generated_at": payload["generated_at"]}), flush=True)
         print("All three cache windows qualified.", flush=True)
+        if cache_only:
+            with ingest_lock():
+                if (public("/api/version").get("git_sha") != PREVIOUS_SHA
+                        or any(snapshot_stamp(path) != stamp for path, stamp in stamps.items())):
+                    raise RuntimeError("Served revision or input snapshots changed during calculation.")
+                TEMP_UNIT.unlink()
+                run(["systemctl", "daemon-reload"])
+                phase = "rolling cache publication"
+                publish_cache_release(source, candidate, existing, args, check_watch)
+            print(json.dumps({"activated_sha": SHA, "public_smoke": "passed",
+                              "cache_windows": [30, 90, 180], "backup_directory": str(work)}), flush=True)
+            return
         # Preserve the actual candidate's scan threshold and SEC cadence, including
         # settings inherited from host-specific refresh-service drop-ins.
         policy = meta["collection_policy"]
@@ -573,7 +660,7 @@ def _activate(args, *, quality, check_watch=None):
         print(json.dumps({"activated_sha": SHA, "public_smoke": "passed",
                           "cache_windows": [30, 90, 180], "backup_directory": str(work)}), flush=True)
     except BaseException:
-        if active("13flow-refresh.service"):
+        if (not cache_only or TEMP_UNIT.exists()) and active("13flow-refresh.service"):
             subprocess.run(["systemctl", "stop", "13flow-refresh.service"])
         if changed:
             if quality:
@@ -639,7 +726,7 @@ def main(argv=None):
     if os.geteuid() != 0 or sys.flags.optimize:
         raise SystemExit("Run this activation personally with sudo and Python checks enabled.")
     configure_host()
-    if not (args.quality_release or args.add_funds):
+    if not (args.quality_release or args.add_funds or args.cache_only):
         return locked_activation(args)
 
     # Keep the same lock order and installed-reader checks as the code launcher.
@@ -647,12 +734,14 @@ def main(argv=None):
     zen = runpy.run_path(str(Path(__file__).with_name("13flow-deploy")))
     operator = os.environ.get("SUDO_USER")
     if not operator or pwd.getpwnam(operator).pw_uid == 0 or os.uname().nodename.split(".")[0] != "zen":
-        raise SystemExit("Run the quality release personally with sudo on Zen.")
+        raise SystemExit("Run the release personally with sudo on Zen.")
     home = Path(pwd.getpwnam(operator).pw_dir)
     lock = zen["WATCH_LOCK"]
     lock.parent.mkdir(mode=0o700, exist_ok=True)
     zen["trusted"](lock.parent, True)
     with zen["lock"](lock, create=True):
+        if args.cache_only:
+            zen["check_jobs"]()
         zen["check_services"]()
         _, stream, head = zen["producer"](args.previous_sha)
         watch = zen["watch_release"](home)
@@ -663,11 +752,11 @@ def main(argv=None):
                 raise RuntimeError("Install the verified 48-page Watch V2 reader before adding funds")
         probe = Path(__file__).with_name("smoke-watch.mjs").read_bytes()
 
-        def check_watch():
+        def check_watch(revision=args.sha):
             if zen["watch_release"](home) != watch or zen["verify_watch"](watch, operator) != digest:
                 raise RuntimeError("Watch changed during staging")
-            zen["producer"](args.sha)
-            zen["run"]("./runtime/node", "--input-type=module", "-", args.sha, stream, str(head),
+            zen["producer"](revision)
+            zen["run"]("./runtime/node", "--input-type=module", "-", revision, stream, str(head),
                        user=operator, cwd=watch, input=probe, timeout=180)
 
         locked_activation(args, check_watch=check_watch)

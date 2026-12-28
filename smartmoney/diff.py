@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from .portfolio import Portfolio, Position, adjacent_quarters
+from .stock_splits import StockSplit, split_between
 
 
 class Move(str, Enum):
@@ -20,6 +21,17 @@ class Move(str, Enum):
     ADD = "ADD"            # increased share count
     TRIM = "TRIM"          # decreased share count (still holding)
     HOLD = "HOLD"          # share count unchanged
+
+
+def classify_shares(previous: float, current: float | None, hold_epsilon: float = .005) -> Move:
+    if current is None:
+        return Move.EXIT
+    if not previous:
+        return Move.NEW if current else Move.HOLD
+    relative = (current - previous) / previous
+    if abs(relative) <= hold_epsilon:
+        return Move.HOLD
+    return Move.ADD if relative > 0 else Move.TRIM
 
 
 @dataclass
@@ -34,12 +46,20 @@ class Change:
     curr_value: float
     curr_weight: float      # weight in the current portfolio (0 for exits)
     ticker: str | None = None
+    prev_shares_comparable: float | None = None
+    split: StockSplit | None = None
 
     @property
     def share_change_pct(self) -> float | None:
         if self.prev_shares == 0:
             return None  # new position; percent change is undefined
-        return (self.curr_shares - self.prev_shares) / self.prev_shares
+        previous = self.prev_shares if self.prev_shares_comparable is None else self.prev_shares_comparable
+        return (self.curr_shares - previous) / previous
+
+    def adjustment(self) -> dict:
+        if self.split is None:
+            return {}
+        return {"prev_shares_comparable": self.prev_shares_comparable, "stock_split": self.split.evidence()}
 
 
 @dataclass
@@ -90,18 +110,16 @@ def diff_portfolios(prev: Portfolio, curr: Portfolio, hold_epsilon: float = 0.00
         ref = c or p  # at least one exists
         weight = c.weight if c else 0.0
 
-        if p is None and c is not None:
-            move = Move.NEW
-        elif c is None and p is not None:
-            move = Move.EXIT
-        else:
-            rel = (curr_sh - prev_sh) / prev_sh if prev_sh else 0.0
-            if abs(rel) <= hold_epsilon:
-                move = Move.HOLD
-            elif rel > 0:
-                move = Move.ADD
-            else:
-                move = Move.TRIM
+        split = split_between(ref.cusip, prev.report_date, curr.report_date) if p and c else None
+        comparable = prev_sh
+        if split:
+            if ref.put_call:
+                # The stock split establishes no equivalence between option contracts.
+                continue
+            comparable = split.comparable_previous(prev_sh, curr_sh, prev_val, curr_val)
+            if comparable is None:
+                continue
+        move = classify_shares(comparable, curr_sh if c is not None else None, hold_epsilon)
 
         changes.append(
             Change(
@@ -115,6 +133,8 @@ def diff_portfolios(prev: Portfolio, curr: Portfolio, hold_epsilon: float = 0.00
                 curr_value=curr_val,
                 curr_weight=weight,
                 ticker=getattr(ref, "ticker", None),
+                prev_shares_comparable=comparable if split else None,
+                split=split,
             )
         )
     return DiffReport(

@@ -7,6 +7,8 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 from statistics import median
 
+from .stock_splits import split_between
+
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,11}")
 # Slash-delimited share classes are valid data keys, never URL path segments.
 INDEX_SYMBOL = re.compile(r"(?:[A-Z0-9][A-Z0-9.-]{0,11}|[A-Z]{1,6}/[A-Z]{1,2})")
@@ -84,6 +86,8 @@ def _summarize(panel, cusip, periods, splits, weights, involved, trend_funds):
             paths[cik] = path
 
     def blocked(i):
+        if split_between(cusip, periods[i+1], periods[i]):
+            return True
         if splits is not None:
             return any(periods[i+1] < day <= periods[i] for day in splits)
         return any(len(path) > i+1 and _suspect_split(path[i+1], path[i]) for path in paths.values())

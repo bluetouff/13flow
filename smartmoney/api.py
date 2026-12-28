@@ -59,7 +59,8 @@ from .annual_financials import load_note as load_annual_financials
 from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
-from .diff import Move, diff_portfolios
+from .diff import Move, classify_shares, diff_portfolios
+from .stock_splits import comparison_revision, split_between
 from .netsec import AddressError, validate_email_recipient
 from .workspace_changes import signal_delta, observation_metadata
 from .portfolio import Portfolio
@@ -284,6 +285,7 @@ class _StoreConfluence:
                 self._edgar_refresh.scope = {
                     "report_date": rd,
                     "input_sha256": input_sha256(s, trusted, rd),
+                    **({"movement_revision": revision} if (revision := comparison_revision(rd)) else {}),
                     "candidate_tickers": len(candidate_tickers),
                     "eligible_tickers": len(out),
                     "excluded_tickers": sorted(excluded.values(), key=lambda item: item["ticker"]),
@@ -389,7 +391,8 @@ class _StoreConfluence:
             from dataclasses import asdict
             from .research import current_git_sha, confluence_v1_spec
             code_hash = hashlib.sha256()
-            for name in ("api.py", "forms4.py", "crosssignal.py", "confluence_checkpoint.py", "research.py"):
+            for name in ("api.py", "diff.py", "stock_splits.py", "forms4.py", "crosssignal.py",
+                         "confluence_checkpoint.py", "research.py"):
                 with open(os.path.join(HERE, name), "rb") as source:
                     code_hash.update(source.read())
             self._checkpoint.prepare({
@@ -833,6 +836,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             "curr_value_usd": c.curr_value,
             "curr_weight": c.curr_weight,
             "share_change_pct": c.share_change_pct,
+            **c.adjustment(),
         }
 
     def sec_accession_url(cik: str, accession: str) -> str:
@@ -1673,6 +1677,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                     "ticker": c.ticker, "issuer": c.issuer, "put_call": c.put_call,
                     "value": (c.curr_value if mv != Move.EXIT else c.prev_value),
                     "pct": c.share_change_pct,
+                    **c.adjustment(),
                 } for c in rep.by_move(mv)[:50]]
 
             conviction = {}
@@ -2208,23 +2213,21 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             rows.sort(key=lambda r: (-r["value_usd"], r["cik"], r["cusip"]))
         return positions, holders, affected_by_ticker
 
-    def _stock_move(prev_pos, curr_pos) -> str:
-        if curr_pos is not None and prev_pos is None:
-            return Move.NEW.value
-        if curr_pos is None and prev_pos is not None:
-            return Move.EXIT.value
-        if curr_pos is None or prev_pos is None:
-            return "NONE"
-        prev_shares = float(prev_pos["shares"] or 0)
-        curr_shares = float(curr_pos["shares"] or 0)
-        if prev_shares <= 0:
-            return Move.NEW.value if curr_shares > 0 else Move.HOLD.value
-        change = (curr_shares - prev_shares) / prev_shares
-        if change > 0.005:
-            return Move.ADD.value
-        if change < -0.005:
-            return Move.TRIM.value
-        return Move.HOLD.value
+    def _stock_move(prev_pos, curr_pos, previous, current) -> dict:
+        prev_sh = float(prev_pos["shares"] or 0) if prev_pos is not None else 0.0
+        curr_sh = float(curr_pos["shares"] or 0) if curr_pos is not None else 0.0
+        if prev_pos is None:
+            return {"move": Move.NEW.value}
+        if curr_pos is not None:
+            split = (split_between(prev_pos["cusip"], previous, current)
+                     or split_between(curr_pos["cusip"], previous, current))
+            if split:
+                comparable = (split.comparable_previous(prev_sh, curr_sh, prev_pos["value_usd"], curr_pos["value_usd"])
+                              if prev_pos["cusip"] == curr_pos["cusip"] else None)
+                return {"move": classify_shares(comparable, curr_sh).value if comparable is not None else "NONE",
+                        "prev_shares_comparable": comparable, "stock_split": split.evidence(),
+                        "share_change_pct": (curr_sh - comparable) / comparable if comparable else None}
+        return {"move": classify_shares(max(prev_sh, 0), curr_sh if curr_pos is not None else None).value}
 
     def _stock_confidence_status(holders: list[dict], movements: list[dict],
                                  quality_flags: list[dict]) -> dict:
@@ -2240,6 +2243,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         if partials:
             status = "review"
             reasons.append("One or more holder rows have an incomplete amendment chain.")
+        if any(m.get("stock_split") and m["move"] == "NONE" for m in movements):
+            status = "review"
+            reasons.append("At least one comparison was excluded because its split basis could not be verified.")
         if not reasons:
             reasons.append("Latest holders come from active-registry 13F rows with no ticker-level quality warning.")
         return {
@@ -2330,11 +2336,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 prev_pos = positions.get((prev["accession"], t)) if prev else None
                 if curr_pos is None and prev_pos is None:
                     continue
-                move = _stock_move(prev_pos, curr_pos)
                 movements.append({
                     "cik": cik,
                     "label": (filing or prev)["label"],
-                    "move": move,
+                    **_stock_move(prev_pos, curr_pos, prev["report_date"] if prev else None, latest),
                     "previous_quarter": prev["report_date"] if prev else None,
                     "current_quarter": latest,
                     "prev_value_usd": prev_pos["value_usd"] if prev_pos is not None else 0.0,
@@ -2378,7 +2383,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             sellers = [m for m in movements if m["move"] in (Move.TRIM.value, Move.EXIT.value)]
             conviction_funds = [
                 m for m in movements
-                if m["move"] == Move.NEW.value or float(m.get("curr_weight") or 0.0) >= 0.05
+                if m["move"] != "NONE" and
+                (m["move"] == Move.NEW.value or float(m.get("curr_weight") or 0.0) >= 0.05)
             ]
             holder_weights = [float(r["weight"] or 0.0) for r in rows]
             summary = {
@@ -2522,7 +2528,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             triggers = _watchlist_triggers(stock)
             action = _watchlist_action(triggers)
             summary = stock.get("movement_summary") or {}
-            movement_codes = sorted({m["move"] for m in stock.get("movements", [])})
+            movement_codes = sorted({m["move"] for m in stock.get("movements", []) if m["move"] != "NONE"})
             items.append({
                 "ticker": ticker,
                 "action": action,
@@ -2787,14 +2793,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             for cik in sorted((current.keys() | previous.keys()).intersection(gate["comparable_ciks"])):
                 curr = current.get(cik)
                 prev = previous.get(cik)
-                move = _stock_move(prev, curr)
-                if move == "NONE":
-                    continue
                 filing = filing_payload(curr) if curr else None
                 movements.append({
                     "cik": cik,
                     "label": (curr or prev or {}).get("label") or cik,
-                    "move": move,
+                    **_stock_move(prev, curr, prev["report_date"] if prev else None, latest),
                     "previous_quarter": (prev or {}).get("report_date"),
                     "current_quarter": latest,
                     "prev_value_usd": (prev or {}).get("value_usd") or 0.0,
@@ -2819,7 +2822,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             sellers = [m for m in movements if m["move"] in (Move.TRIM.value, Move.EXIT.value)]
             conviction_funds = [
                 m for m in movements
-                if m["move"] == Move.NEW.value or float(m.get("curr_weight") or 0.0) >= 0.05
+                if m["move"] != "NONE" and
+                (m["move"] == Move.NEW.value or float(m.get("curr_weight") or 0.0) >= 0.05)
             ]
             holder_weights = [float(r["weight"] or 0.0) for r in holders]
             summary = {
@@ -2837,7 +2841,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             stock = {"movement_summary": summary, "confidence": confidence, "score": score}
             triggers = _watchlist_triggers(stock)
             action = _watchlist_action(triggers)
-            movement_codes = sorted({m["move"] for m in movements})
+            movement_codes = sorted({m["move"] for m in movements if m["move"] != "NONE"})
             items.append((rank, {
                 "ticker": ticker,
                 "action": action,

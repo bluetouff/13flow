@@ -219,7 +219,7 @@ def public_confluence_metadata(recorded: dict) -> dict:
         "edgar_refresh": ("started_at", "completed_at", "issuers_requested", "issuers_checked",
                           "issuer_failures", "issuers_reused", "filings_downloaded", "filings_cached",
                           "non_issuer_filings", "oldest_source_checked_at", "as_of_date"),
-        "universe_coverage": ("report_date", "input_sha256", "candidate_tickers", "eligible_tickers",
+        "universe_coverage": ("report_date", "input_sha256", "movement_revision", "candidate_tickers", "eligible_tickers",
                               "excluded_tickers", "ticker_aliases", "exclusion_boundary"),
         "cache_institutional_enrichment": ("report_date", "signals_enriched"),
         "institutional_enrichment": ("total_value_usd", "avg_weight_pct", "conviction_funds", "quarters_ago"),

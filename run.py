@@ -1065,7 +1065,7 @@ def main() -> None:
     ap.add_argument("--form4-cache-dir", default=None,
                     help="validated filing XML cache for --confluence (default: form4-filings next to the DB)")
     ap.add_argument("--reuse-form4-lists", action="store_true",
-                    help="for staged registry additions, reuse verified issuer lists under 20 hours old")
+                    help="for staged recalculation, reuse verified issuer lists under 20 hours old")
     ap.add_argument("--confluence-budget-seconds", type=int, default=3000,
                     help="bounded work slice (1..6000 seconds); exit 75 means checkpointed work remains")
     ap.add_argument("--confluence-if-due", action="store_true",

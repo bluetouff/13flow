@@ -14,6 +14,7 @@ from .confluence_cache import read_cache, snapshot_stamp
 from .confluence_checkpoint import atomic_json
 from .trump_profiles import PROFILES
 from .watch_metrics import _change, _suspect_split, quarters
+from .stock_splits import split_between
 from .watch_store import encode
 
 FILE = "trump-history-v1.json"
@@ -47,7 +48,8 @@ def history(panel, meta, rows, facts):
     series = {}
     for ticker, cusip in ids.items():
         splits = facts.get(ticker, {}).get("splits")
-        if splits and any(periods[-1] < day <= periods[0] for day in splits):
+        if (split_between(cusip, periods[-1], periods[0])
+                or (splits and any(periods[-1] < day <= periods[0] for day in splits))):
             continue
         paths = [(c in selected, [panel[c][q]["positions"].get(cusip) for q in periods]) for c in involved[cusip]]
         gaps = []

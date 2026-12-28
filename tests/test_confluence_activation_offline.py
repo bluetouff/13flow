@@ -38,6 +38,84 @@ def test_exact_revisions_are_required_and_running_oneshot_is_busy(release, monke
     assert release.active("13flow-refresh.service") is True
 
 
+@pytest.mark.parametrize("failure", [None, "cursor", "partial", "reader", "movement"])
+def test_cache_release_switch_preserves_filings_and_rolls_back(release, monkeypatch, tmp_path, failure):
+    from deploy.rolling import transaction
+
+    data, staged = tmp_path / "live", tmp_path / "candidate"
+    data.mkdir()
+    staged.mkdir()
+    names = [*release.CACHES, "watch-v1.db", "trump-history-v1.json"]
+    previous = {}
+    for name in names:
+        (data / name).write_bytes(b"old-" + name.encode())
+        (staged / name).write_bytes(b"new-" + name.encode())
+        backup = tmp_path / f"backup-{name}"
+        backup.write_bytes((data / name).read_bytes())
+        previous[data / name] = backup
+    (data / "13flow.db").write_bytes(b"13F snapshot")
+    journal = ("c" * 32, 5809)
+    calls = []
+
+    def watch_state(path):
+        candidate = path.parent == staged
+        head = journal[1] + int(candidate and failure == "cursor")
+        observed = "2026-12-28T11:00:00+00:00" if candidate else "2026-12-28T10:00:00+00:00"
+        return dict(stream=journal[0], head=head, observed=observed, input_sha256="same")
+
+    def verify(sha):
+        calls.append(("watch", sha))
+        if failure == "reader" and sha == SHA:
+            raise RuntimeError("reader rejected")
+
+    def roll(source, old, new, validate, check_jobs, run, app, directory, version, worker, *, switch_caches):
+        assert directory == data
+        assert (old, new) == (PREVIOUS, SHA)
+        transaction(lambda: switch_caches(True), validate, lambda: switch_caches(False), old, new)
+
+    def execute(program, *args, **kwargs):
+        assert (program, *args) == ("bash", "deploy/smoke-public.sh")
+        revision = kwargs["env"]["EXPECTED_SHA"]
+        calls.append(revision)
+        expected = b"old-" if revision == PREVIOUS else b"new-"
+        assert all((data / name).read_bytes() == expected + name.encode() for name in names)
+
+    zen = {"producer": lambda sha: (sha, *journal), "run": execute, "check_jobs": lambda: None, "VERSION": None}
+    monkeypatch.setattr(release.runpy, "run_path",
+                        lambda path: zen if path.endswith("13flow-deploy") else {"deploy": roll})
+    monkeypatch.setattr(release, "DATA", data)
+    monkeypatch.setattr(release, "watch_state", watch_state)
+    movement = dict(cik="0001086619", previous_quarter="2026-06-30", current_quarter="2026-09-30",
+                    prev_shares=9905932, curr_shares=15781533,
+                    move="ADD" if failure == "movement" else "TRIM", share_change_pct=-0.2034301769888992)
+    monkeypatch.setattr(release, "public", lambda path: {"movements": [movement]})
+    monkeypatch.setattr(release.os, "chown", lambda *args: None)
+    monkeypatch.setattr(release.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(release.grp, "getgrnam", lambda _: SimpleNamespace(gr_gid=os.getgid()))
+    if failure == "partial":
+        replace = os.replace
+
+        def partial(source, target):
+            if source == staged / "confluence-90.json":
+                raise OSError("second cache failed")
+            return replace(source, target)
+
+        monkeypatch.setattr(release.os, "replace", partial)
+    args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS)
+    if failure:
+        with pytest.raises(OSError if failure == "partial" else RuntimeError):
+            release.publish_cache_release(tmp_path, staged, previous, args, verify)
+    else:
+        release.publish_cache_release(tmp_path, staged, previous, args, verify)
+    expected = b"old-" if failure else b"new-"
+    assert all((data / name).read_bytes() == expected + name.encode() for name in names)
+    assert (data / "13flow.db").read_bytes() == b"13F snapshot"
+    assert calls == {None: [SHA, ("watch", SHA)], "cursor": [],
+                     "partial": [PREVIOUS, ("watch", PREVIOUS)],
+                     "movement": [SHA, PREVIOUS, ("watch", PREVIOUS)],
+                     "reader": [SHA, ("watch", SHA), PREVIOUS, ("watch", PREVIOUS)]}[failure]
+
+
 @pytest.mark.parametrize("available", [True, False])
 def test_deployment_resolves_sbin_with_a_minimal_launcher_environment(release, monkeypatch, available):
     monkeypatch.delenv("PATH")
@@ -59,7 +137,7 @@ def test_deployment_resolves_sbin_with_a_minimal_launcher_environment(release, m
 
 
 @pytest.mark.parametrize("changed", [False, True])
-@pytest.mark.parametrize("mode", ["--quality-release", "--add-funds"])
+@pytest.mark.parametrize("mode", ["--quality-release", "--add-funds", "--cache-only"])
 def test_quality_release_locks_watch_and_checks_its_installed_reader(release, monkeypatch, tmp_path, changed, mode):
     seen = []
     lock = tmp_path / "watch.lock"
@@ -72,7 +150,7 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
     zen = runpy.run_path(str(SCRIPT.with_name("13flow-deploy")))
     zen.update(WATCH_LOCK=lock, trusted=lambda *a: None, check_services=lambda: seen.append("services"),
                producer=lambda sha: (sha, "c" * 32, 123), watch_release=lambda _: watch,
-               verify_watch=lambda *a: next(digests))
+               verify_watch=lambda *a: next(digests), check_jobs=lambda: None)
 
     def reader(*args, **kwargs):
         assert args[-3:] == (SHA, "c" * 32, "123")
@@ -83,6 +161,7 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
     def activate(args, *, check_watch):
         assert args.quality_release == (mode == "--quality-release")
         assert args.add_funds == (mode == "--add-funds")
+        assert args.cache_only == (mode == "--cache-only")
         with pytest.raises(RuntimeError, match="occupé"), zen["lock"](lock):
             pytest.fail("unlocked")
         seen.append("activation")
@@ -353,7 +432,7 @@ def test_generated_preflight_and_driver_are_valid_and_bounded(release):
     scope = {"source": Path("/var/lib/13flow/fixture/source"), "candidate": Path("/var/lib/13flow/fixture/candidate"),
              "preflight": Path("/var/lib/13flow/fixture/preflight.py"), "APP": release.APP, "DB": release.DB,
              "SHA": SHA, "shlex": shlex, "driver_body": release.driver_body, "quality": False,
-             "args": SimpleNamespace(add_funds=False), "reuse": None}
+             "args": SimpleNamespace(add_funds=False), "reuse": None, "cache_only": False}
     checked = set()
     for node in ast.walk(ast.parse(SCRIPT.read_text())):
         if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute)
@@ -379,6 +458,12 @@ def test_generated_preflight_and_driver_are_valid_and_bounded(release):
             assert staged.index("--confluence") < staged.index("verify-quality-candidate.py")
         checked.add(name)
     assert checked == {"preflight", "driver"}
+    cache_driver = release.driver_body(scope["source"], scope["candidate"], scope["preflight"],
+                                       SHA, False, cache_only=True)
+    subprocess.run(["bash", "-n"], input=cache_driver, text=True, check=True)
+    assert f"SMARTMONEY_DB={release.DB}" in cache_driver
+    assert "--confluence-windows 30,90,180 --reuse-form4-lists" in cache_driver
+    assert not any(word in cache_driver for word in ("--sync", "quality_release", "refresh-data.sh"))
 
 
 @pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])

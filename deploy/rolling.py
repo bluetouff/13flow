@@ -339,7 +339,7 @@ def deploy_mcp(source, repo, revision, verify_consumers, run, app, *,
             shutil.rmtree(backup)
 
 
-def deploy(source, previous, revision, validate, check_jobs, run, app, data, version, worker):
+def deploy(source, previous, revision, validate, check_jobs, run, app, data, version, worker, *, switch_caches=None):
     services, changes = plan(source, app, version, worker, previous, revision)
     config = app / "gunicorn.conf.py"
     original = config.read_bytes()
@@ -378,6 +378,8 @@ def deploy(source, previous, revision, validate, check_jobs, run, app, data, ver
             elif not touched:
                 projection(app, app, data, run)
                 return
+            if switch_caches:
+                switch_caches(bool(index))
             sync_code(src, app, run)
             for path, pair in changes.items():
                 atomic(path, pair[index])

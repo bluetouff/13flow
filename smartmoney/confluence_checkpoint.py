@@ -121,7 +121,7 @@ class ConfluenceCheckpoint:
         if record.get("batch") != self.state["id"]:
             if not self.reuse_lists or self.listings is None:
                 return None
-            # Only registry staging may cross batch boundaries. The issuer list
+            # Explicit staging may cross batch boundaries. The issuer list
             # is independent of 13F inputs. A score or a ticker mapping is not.
             record = self._read(self.listings / name)
             max_age = LIST_FRESHNESS_SECONDS
