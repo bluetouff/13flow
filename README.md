@@ -92,8 +92,10 @@ compatibility endpoint and is not exposed as a canonical MCP tool.
 
 ## Annual filing context on stock pages
 
-The daily incremental refresh checks up to 32 issuers for bilingual 10-K
-comparisons after the 13F jobs. To advance the queue separately, use the
+The daily incremental refresh checks up to 200 eligible symbols for bilingual
+10-K comparisons after the 13F jobs. The 35-day display window includes a
+seven-day cooldown. Monitor completed checks and deferred symbols to make sure
+the entire queue fits in the remaining time. To advance the queue separately, use the
 bounded SEC refresh below. The web worker reads compact snapshots in
 `annual-filings/` under its existing
 `SMARTMONEY_CACHE_DIR`. The URLs are `/stocks/<ticker>#annual-filing` and
@@ -104,9 +106,9 @@ python -m smartmoney.annual_financials_refresh --db "$MARKET_DB" --cache-dir "$C
 ```
 
 Set `SEC_UA` to a descriptive User-Agent with a contact email. The DB is read
-only. By default the collector selects high-confidence stock symbols in that
-snapshot, filters them through the SEC ticker index, and checks up to 32
-issuers, with the least recently verified first.
+only. The standalone command defaults to 32 symbols. It selects high-confidence
+stock symbols in that snapshot, filters them through the SEC ticker index, and
+checks the least recently verified first.
 Use `--tickers COST WMT V` for a targeted run. Successfully checked symbols are
 eligible again after seven days. An unchanged filing pair reuses its financial
 facts. Check the per-run counts for coverage, failures, and queued issuers.

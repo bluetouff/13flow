@@ -76,6 +76,29 @@ def test_annual_pair_checks_identity_and_holds_amended_filings_for_review():
         "amendment_review", [])
 
 
+def test_late_previous_10k_may_follow_next_year_end_but_must_precede_latest_filing():
+    today = date(2026, 4, 15)
+    previous = {**filing(2024), "filed": "2026-01-26", "accession": f"{CIK}-26-000001"}
+    current = {**filing(2025), "filed": "2026-04-14", "accession": f"{CIK}-26-000002"}
+    snapshot = {
+        "status": "available", "checked": today.isoformat(), "cik": CIK,
+        "filings": [previous, current], "values": {REVENUE: [10, 20]},
+        "quarter_ends": [], "managers": [],
+    }
+    note = as_note(snapshot, today)
+    assert note["period_ends"] == ("2024-12-31", "2025-12-31")
+    assert [item.filed for item in note["filings"]] == ["2026-01-26", "2026-04-14"]
+    for first, last in (
+        ("2024-12-30", "2026-04-14"),  # previous filing before its own year end
+        ("2025-02-27", "2025-12-30"),  # current filing before its own year end
+        ("2026-04-14", "2026-04-14"),  # order unknown within the same day
+        ("2026-04-15", "2026-04-14"),  # previous report unavailable at cutoff
+        ("2026-01-26", "2026-04-16"),  # future filing
+    ):
+        filings = [{**previous, "filed": first}, {**current, "filed": last}]
+        assert as_note({**snapshot, "filings": filings}, today) is None
+
+
 def test_annual_pair_ignores_missing_document_in_older_filing():
     data = submissions(2025)
     recent = data["filings"]["recent"]
@@ -129,6 +152,26 @@ def test_13f_context_uses_only_visible_complete_single_source_same_security(tmp_
         ]
         _, revised = historical_positions(store.conn, "WMT", "2026-03-01", {good})
         assert revised[0][3][0] == 40 and revised[0][3][3]
+
+
+def test_one_invalid_issuer_does_not_block_the_next_symbol(tmp_path):
+    def sec(url, *, limit):
+        if url == SEC_TICKERS:
+            return {"0": {"ticker": "BAD", "cik_str": 1}, "1": {"ticker": "WMT", "cik_str": int(CIK)}}
+        if url.endswith("/CIK0000000001.json"):
+            raise ValueError("unreadable submission")
+        if "/submissions/" in url:
+            return submissions(2025)
+        facts = [fact(filing(2025), year, amount) for year, amount in ((2024, 10), (2025, 20))]
+        return {"cik": int(CIK), "facts": {"us-gaap": {REVENUE: {"units": {"USD": facts}}}}}
+
+    (tmp_path / DIRECTORY).mkdir()
+    today = date(2026, 3, 5)
+    status = refresh(tmp_path, None, {"BAD", "WMT"}, today=today, sec=sec, limit=200, refresh_days=7)
+    assert status["failed"] == status["available"] == 1
+    assert not status["sec_paused"] and not status["deferred"]
+    assert read_snapshot(tmp_path, "BAD") is None
+    assert as_note(read_snapshot(tmp_path, "WMT"), today)
 
 
 def test_refresh_reuses_facts_keeps_valid_output_on_failure_and_serves_bilingual_routes(tmp_path, monkeypatch):
