@@ -56,7 +56,10 @@ from .analytics import consensus_moves
 from .edgar import sec_issuer_symbol as _sec_issuer_symbol
 from .annual_filing_notes import ANNUAL_FILING_NOTES
 from .annual_financials import load_note as load_annual_financials
-from .form4_insights import stock_note as form4_stock_note
+from .form4_insights import (
+    Holding as Form4Holding, automatic_note as automatic_form4_note,
+    read_evidence as read_form4_evidence, stock_note as form4_stock_note,
+)
 from .form4_stock_notes import CASES as FORM4_STOCK_CASES
 from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
@@ -2307,7 +2310,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             preloaded_stocks[t] = version, payload
         return payload
 
-    def _stock_payloads(tickers: list[str]) -> list[dict]:
+    def _stock_payloads(tickers: list[str], *, form4_basis=False) -> list[dict]:
         # One snapshot and one quality decision for the entire validated watchlist.
         version = _market_stamp() if read_only else None
         with store() as s:
@@ -2327,10 +2330,16 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
         excluded_funds = [d for d in gate["funds"] if not d["signal_eligible"]]
         trusted = sorted(gate["comparable_ciks"])
+        if form4_basis and latest:
+            from .watch_metrics import quarters, _suspect_split
+            previous_period = quarters(latest)[1]
+        else:
+            previous_period = None
         results = []
         for t in tickers:
             rows = holders[t]
             movements: list[dict] = []
+            insider_basis = []
             for cik in trusted:
                 filing = current.get(cik)
                 prev = previous.get(cik)
@@ -2355,6 +2364,26 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                         if filing and filing.get("accession") else None
                     ),
                 })
+                if previous_period and filing and prev and prev["report_date"] == previous_period:
+                    move = movements[-1]
+                    if move["move"] in {"ADD", "NEW", "TRIM", "EXIT"}:
+                        ids = {p["cusip"] for p in (prev_pos, curr_pos) if p is not None}
+                        if len(ids) == 1:
+                            cusip = next(iter(ids))
+                            pair = (filing_payload(prev), move["filing"])
+                            if (not split_between(cusip, previous_period, latest)
+                                    and not _suspect_split(
+                                        (0, move["prev_shares"], move["prev_value_usd"]),
+                                        (0, move["curr_shares"], move["curr_value_usd"]))
+                                    and all(p["composition_status"] == "complete"
+                                            and p["form"] in {"13F-HR", "13F-HR/A"}
+                                            and p["source_accessions"] == [p["accession"]] for p in pair)
+                                    and all(0 <= v < 2**53 and v == int(v) for v in
+                                            (move["prev_shares"], move["curr_shares"]))):
+                                before, after = (Form4Holding(int(shares), p["filing_date"], p["accession"],
+                                                              p["form"] == "13F-HR/A")
+                                                 for shares, p in zip((move["prev_shares"], move["curr_shares"]), pair))
+                                insider_basis.append((move, before, after, cusip))
             movements.sort(
                 key=lambda m: (
                     m["move"] not in (Move.NEW.value, Move.ADD.value),
@@ -2419,6 +2448,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                 "quality_flags": quality_flags[:25],
                 "sec_company_search": f"https://www.sec.gov/edgar/search/#/q={t}",
             })
+            if form4_basis:
+                results[-1]["_form4_basis"] = insider_basis
         return results
 
     def _clean_watchlist_tickers(raw, limit: int = 25) -> list[str]:
@@ -7907,11 +7938,16 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         automatic_note = None if demo_mode else load_annual_financials(_cache_dir, symbol)
         if automatic_note and (not annual_note or automatic_note["filings"][-1].filed > annual_note["filings"][-1].filed):
             annual_note = automatic_note
-        has_form4_case = not demo_mode and symbol in FORM4_STOCK_CASES
-        if lang == "fr" and not (annual_note or has_form4_case):
+        evidence = None if demo_mode else read_form4_evidence(_cache_dir, symbol, datetime.now(timezone.utc).date())
+        has_form4_case = not demo_mode and evidence is None and symbol in FORM4_STOCK_CASES
+        has_form4_data = evidence is not None and evidence["status"] == "available"
+        if lang == "fr" and not (annual_note or has_form4_case or has_form4_data):
             abort(404)
-        payload = _stock_payload(ticker)
-        insider_note = form4_stock_note(payload) if has_form4_case else None
+        payload = _stock_payloads([symbol], form4_basis=True)[0] if has_form4_data else _stock_payload(ticker)
+        if has_form4_data:
+            insider_note = automatic_form4_note(payload, evidence)
+        else:
+            insider_note = form4_stock_note(payload) if has_form4_case else None
         if lang == "fr" and not (annual_note or insider_note):
             abort(404)
 

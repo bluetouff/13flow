@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh supplemental issuer Form 4 evidence in SEC work slices
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=3min
+
+[Install]
+WantedBy=timers.target

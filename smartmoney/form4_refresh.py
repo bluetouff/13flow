@@ -1,0 +1,282 @@
+"""Refresh supplemental issuer Form 4 evidence in resumable SEC work slices."""
+
+import argparse
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from zoneinfo import ZoneInfo
+
+import requests
+from defusedxml.common import DefusedXmlException
+
+from .annual_financials import ACCESSION, CIK, SYMBOL, calendar_day
+from .annual_financials_refresh import SEC_DATA, SEC_TICKERS, SUBMISSION_FILE, ticker_index
+from .confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, atomic_json
+from .db import Store
+from .edgar import RateLimiter
+from .form4_insights import CACHE_DIR, MAX_SNAPSHOT_BYTES, MAX_TRADES, _sec, read_json
+from .form4_stock_notes import CASES
+from .form4_transactions import reviewed_purchases
+from .forms4 import Form4Client, _MAX_XML_BYTES
+from .trump_evidence_refresh import _raw
+from .trump_identity import issuer_key
+
+
+_RECHECK = timedelta(days=2)
+_RETRY = timedelta(hours=12)
+_COOLDOWN = timedelta(hours=1)
+_SHARDS = 8
+_FILINGS = 400
+_FIELDS = ("accessionNumber", "filingDate", "form", "primaryDocument")
+_13F_CLASS = re.compile(r"(?:COM(?:MON)?(?: STOCK)? |CAP STK )?CL(?:ASS)? ([A-Z0-9])(?: COM| NEW)?")
+
+
+def _universe(conn):
+    """Track equity symbols from the two latest 13F quarters, regardless of buying activity."""
+    groups = defaultdict(set)
+    for symbol, cusip, name, title in conn.execute("""
+        SELECT DISTINCT UPPER(h.ticker), h.cusip, h.issuer, h.title_of_class
+        FROM holdings h JOIN latest_filings f USING(accession)
+        WHERE f.report_date IN (SELECT DISTINCT report_date FROM latest_filings
+                                ORDER BY report_date DESC LIMIT 2)
+          AND h.ticker_confidence >= .95 AND h.put_call = '' AND h.sh_prn_type = 'SH'
+    """):
+        if isinstance(symbol, str) and SYMBOL.fullmatch(symbol) and any(c.isalnum() for c in symbol):
+            class_match = _13F_CLASS.fullmatch(" ".join(title.upper().split())) if isinstance(title, str) else None
+            groups[symbol].add((cusip, issuer_key(name) if isinstance(name, str) else "",
+                                class_match[1].lower() if class_match else ""))
+    return groups
+
+
+def _entries(block, first, today):
+    columns = [block[name] for name in _FIELDS]
+    if not all(isinstance(column, list) for column in columns):
+        raise ValueError("Invalid ownership submissions")
+    for accession, filed, form, doc in zip(*columns, strict=True):
+        if form in {"4", "4/A"} and first <= calendar_day(filed) <= today:
+            if not ACCESSION.fullmatch(accession):
+                raise ValueError("Invalid ownership accession")
+            Form4Client._ownership_filename(doc)
+            yield accession, filed, form, doc
+
+
+def _issuer(sec, symbol, cik, cusip, names, share_class, today):
+    first = today - timedelta(days=89)
+    base = SEC_DATA + "/submissions/"
+    data = sec(f"{base}CIK{cik}.json", limit=8_000_000)
+    if str(data["cik"]).zfill(10) != cik or symbol not in data["tickers"]:
+        raise ValueError("Unverified ownership issuer")
+    known = CASES.get(symbol)
+    if known and (known["cik"], known["cusip"]) == (cik, cusip):
+        share_class = known["security_class"]
+    elif issuer_key(data["name"]) in names and (share_class or set(data["tickers"]) == {symbol}):
+        share_class = share_class or "common"
+    else:
+        return "identity_review", ()
+    filings = data["filings"]
+    older = [part["name"] for part in filings["files"] if calendar_day(part["filingTo"]) >= first]
+    if len(older) > _SHARDS:
+        return "history_review", ()
+    rows = list(_entries(filings["recent"], first, today))
+    for name in older:
+        if not SUBMISSION_FILE.fullmatch(name) or not name.startswith(f"CIK{cik}-"):
+            raise ValueError("Invalid ownership submissions shard")
+        rows.extend(_entries(sec(base + name, limit=8_000_000), first, today))
+    entries = {}
+    for row in rows:
+        if entries.setdefault(row[0], row) != row:
+            raise ValueError("Conflicting ownership filing metadata")
+    if len(entries) > _FILINGS:
+        return "history_review", ()
+    return share_class, tuple(sorted(entries.values(), key=lambda row: (row[1], row[0]), reverse=True))
+
+
+def _xml(cik, entry, sec, shared, own):
+    accession, _, _, doc = entry
+    own_path = own._filing_cache_path(cik, accession)
+    if (xml := own._read_filing_cache(own_path)) is not None:
+        return xml, None
+    if (xml := shared._read_filing_cache(shared._filing_cache_path(cik, accession))) is not None:
+        return xml, None
+    xml = sec(_sec(cik, accession, Form4Client._ownership_filename(doc)), limit=_MAX_XML_BYTES, raw=True)
+    return xml, own_path
+
+
+def _receipt(reports):
+    return [[*r[:-1], [list(p) for p in r.purchases]] for r in reports]
+
+
+def _pause(error, now):
+    if error.response is None or error.response.status_code not in {403, 429, 503}:
+        return None
+    requested = error.response.headers.get("Retry-After", "")
+    earliest = now + _COOLDOWN
+    try:
+        stop = now + timedelta(seconds=int(requested)) if requested.isdigit() else parsedate_to_datetime(requested)
+        return max(earliest, stop).astimezone(timezone.utc).isoformat()
+    except (ValueError, TypeError, OverflowError):
+        return earliest.isoformat()
+
+
+def _prune_xml(directory, now):
+    """Keep enough history for a complete ownership window, including retries."""
+    cutoff = (now - timedelta(days=120)).timestamp()
+    removed = 0
+    with os.scandir(directory) as entries:
+        for item in entries:
+            if re.fullmatch(r"[0-9]{10}-[0-9]{10}-[0-9]{2}-[0-9]{6}\.json", item.name):
+                info = item.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                    os.unlink(item.path)
+                    removed += 1
+                    if removed >= 1000:
+                        break
+    return removed
+
+
+def refresh(directory, universe, *, now, sec, shared, own, limit):
+    today = now.astimezone(ZoneInfo("America/New_York")).date()
+    state_path = directory / "_queue.json"
+    state = read_json(state_path, 2_000_000)
+    if not isinstance(state, dict):
+        state = {}
+    attempts = state.get("attempts", {})
+    if not isinstance(attempts, dict):
+        attempts = {}
+    paused = state.get("pause_until", "")
+    if isinstance(paused, str) and paused > now.isoformat():
+        return Counter(provider_paused=1, scope=len(universe))
+    if state.get("index_day") == today.isoformat() and isinstance(state.get("index"), dict):
+        index = state["index"]
+    else:
+        try:
+            index = ticker_index(sec(SEC_TICKERS, limit=4_000_000))
+        except requests.HTTPError as error:
+            if pause_until := _pause(error, now):
+                atomic_json(state_path, {**state, "pause_until": pause_until})
+                return Counter(provider_paused=1, scope=len(universe))
+            raise
+        state.update(index_day=today.isoformat(), index=index)
+    eligible = {}
+    class_count = Counter()
+    for symbol, securities in universe.items():
+        ids = {cusip for cusip, _, _ in securities}
+        if symbol in index and len(ids) == 1:
+            cusip, = ids
+            if isinstance(cusip, str) and re.fullmatch(r"[A-Z0-9]{9}", cusip):
+                classes = {label for _, _, label in securities if label}
+                class_count.update((index[symbol], label) for label in classes)
+                eligible[symbol] = index[symbol], cusip, {name for _, name, _ in securities if name}, classes
+    attempts = {symbol: when for symbol, when in attempts.items() if symbol in eligible and isinstance(when, str)}
+    due = sorted((s for s in eligible if attempts.get(s, "") <= now.isoformat()),
+                 key=lambda s: (attempts.get(s, ""), s not in CASES, s))
+    counts = Counter(scope=len(universe), eligible=len(eligible), queued=len(due))
+    def save_queue():
+        atomic_json(state_path, {**state, "attempts": attempts})
+
+    for symbol in due[:limit]:
+        cik, cusip, names, classes = eligible[symbol]
+        try:
+            if not CIK.fullmatch(cik) or not int(cik):
+                raise ValueError("Invalid ownership issuer index")
+            label = next(iter(classes)) if len(classes) == 1 else ""
+            if class_count[cik, label] != 1:
+                label = ""
+            known = CASES.get(symbol, {})
+            if len(classes) > 1 and (known.get("cik"), known.get("cusip")) != (cik, cusip):
+                share_class, meta = "identity_review", ()
+            else:
+                share_class, meta = _issuer(sec, symbol, cik, cusip, names, label, today)
+            status, reports = share_class, ()
+            if not share_class.endswith("_review"):
+                pending = {}
+                def documents():
+                    for entry in meta:
+                        xml, path = _xml(cik, entry, sec, shared, own)
+                        if path is not None:
+                            pending[entry[0]] = path
+                        yield entry, xml
+                def save(accession, xml):
+                    if path := pending.pop(accession, None):
+                        own._write_filing_cache(path, xml)
+                reports = reviewed_purchases(documents(), cik=cik, symbol=symbol,
+                                             security_class=share_class, as_of=today, save=save)
+                status = "available" if reports else "no_eligible_purchase"
+                if sum(len(r.purchases) for r in reports) > MAX_TRADES:
+                    status, reports = "history_review", ()
+            snapshot = dict(version=1, symbol=symbol, cik=cik, cusip=cusip, as_of=today.isoformat(),
+                            status=status, reports=_receipt(reports))
+            if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
+                raise ValueError("Ownership snapshot exceeds size limit")
+            atomic_json(directory / f"{symbol}.json", snapshot)
+            attempts[symbol] = (now + _RECHECK).isoformat()
+            counts[status] += 1
+        except ConfluencePending:
+            counts["slice_complete"] += 1
+            break
+        except requests.HTTPError as error:
+            if pause_until := _pause(error, now):
+                state["pause_until"] = pause_until
+                counts["provider_paused"] += 1
+                break
+            attempts[symbol] = (now + _RETRY).isoformat()
+            counts["failed"] += 1
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError,
+                SyntaxError, DefusedXmlException, OSError):
+            attempts[symbol] = (now + _RETRY).isoformat()
+            counts["failed"] += 1
+    if state.get("pruned_day") != today.isoformat():
+        counts["pruned"] = _prune_xml(directory / "xml", now) if (directory / "xml").is_dir() else 0
+        state["pruned_day"] = today.isoformat()
+    save_queue()
+    return counts
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", required=True, type=Path)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--limit", type=int, default=150)
+    parser.add_argument("--budget-seconds", type=int, default=360)
+    args = parser.parse_args(argv)
+    agent = os.environ.get("SEC_UA", "")
+    if not 1 <= args.limit <= 200 or not 1 <= args.budget_seconds <= 600 or "@" not in agent or "you@example.com" in agent:
+        parser.error("Provide a configured SEC contact and bounded work slice.")
+    cache = args.cache_dir or Path(os.environ.get("SMARTMONEY_CACHE_DIR", args.db.parent))
+    directory = cache / CACHE_DIR
+    if directory.is_symlink() or cache.resolve() != args.db.resolve().parent:
+        parser.error("Use a regular cache directory next to the database.")
+    directory.mkdir(exist_ok=True, mode=0o750)
+    checkpoint = ConfluenceCheckpoint(directory, budget_seconds=args.budget_seconds)
+    with checkpoint.locked(skip_busy=True) as acquired:
+        if not acquired:
+            print('{"ingest_busy": 1}')
+            return 0
+        with Store(str(args.db), read_only=True) as store:
+            universe = _universe(store.conn)
+        if not universe:
+            parser.exit(1, "No tracked share symbols in the selected database.\n")
+        # Read original Confluence cache entries without modifying them.
+        shared_dir = cache / "form4-filings"
+        shared = Form4Client(user_agent=agent, cache_dir=shared_dir if shared_dir.is_dir() else None)
+        own = Form4Client(user_agent=agent, cache_dir=directory / "xml")
+        with requests.Session() as session:
+            session.headers["User-Agent"] = agent
+            limiter = RateLimiter(1)
+            def sec(url, *, limit, raw=False):
+                checkpoint.check_budget()
+                data = _raw(session, limiter, url, limit=limit)
+                return data.decode("utf-8") if raw else json.loads(data)
+            stats = refresh(directory, universe, now=datetime.now(timezone.utc), sec=sec,
+                            shared=shared, own=own, limit=args.limit)
+    print(json.dumps(stats, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

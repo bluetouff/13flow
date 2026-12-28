@@ -1,0 +1,19 @@
+[Unit]
+Description=13FLOW supplemental issuer Form 4 collection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=flowingest
+Group=flowapp
+EnvironmentFile=/etc/13flow/13flow.env
+WorkingDirectory=/opt/13flow
+ExecStart=/opt/13flow/.venv/bin/python -B -m smartmoney.form4_refresh --db /var/lib/13flow/13flow.db
+TimeoutStartSec=10min
+MemoryMax=768M
+UMask=0027
+ReadWritePaths=/var/lib/13flow
+ProtectSystem=strict
+NoNewPrivileges=yes
+PrivateTmp=yes

@@ -1,0 +1,98 @@
+{% set note = insider_note %}
+{% set kinds = {'cluster':'Achats groupés', 'repeat':'Achats répétés', 'divergent':'Divergence avec les 13F'} if fr else
+               {'cluster':'Cluster buying', 'repeat':'Repeated buying', 'divergent':'Divergence from 13F holdings'} %}
+{% set roles = {'ceo':'Directeur général', 'cfo':'Directeur financier', 'coo':'Direction des opérations',
+                'vp':'Vice-présidence', 'officer':'Direction', 'director':'Conseil d’administration'} if fr else
+               {'ceo':'CEO', 'cfo':'CFO', 'coo':'COO', 'vp':'Vice President', 'officer':'Executive', 'director':'Director'} %}
+{% macro day(d) -%}<time datetime="{{ d }}">{{ d }}</time>{%- endmacro %}
+{% macro qty(n) -%}{{ '{:,}'.format(n)|replace(',', ' ' if fr else ',') }}{%- endmacro %}
+{% macro usd(n) -%}
+  {% set v = '{:,.2f}'.format(n) %}
+  {{ (v|replace(',', ' ')|replace('.', ',') ~ ' USD') if fr else ('$' ~ v) }}
+{%- endmacro %}
+<section class="doc-section f4" id="form4" aria-labelledby="f4-title">
+  <div class="f4-head">
+    <h2 id="f4-title">{{ 'Signaux d’achats d’initiés' if fr else 'Insider buying signals' }}</h2>
+    <span class="meta">{{ 'Form 4 vérifiés au' if fr else 'Form 4 filings checked as of' }} {{ day(note.as_of) }}</span>
+  </div>
+  {% for signal in note.blocks %}
+  <div class="f4-contrast">
+    <h3>{{ kinds[signal.kind] }}</h3>
+    <p>{{ day(signal.start) }}{% if signal.start != signal.end %} → {{ day(signal.end) }}{% endif %}
+      · {{ signal.people }} {{ ('acheteur' if signal.people == 1 else 'acheteurs') if fr else ('buyer' if signal.people == 1 else 'buyers') }}
+      · <strong>{{ qty(signal.shares) }} {{ 'actions' if fr else 'shares' }} · {{ usd(signal.amount) }}</strong>
+    </p>
+    {% if signal.kind == 'divergent' %}
+      <p>{% if fr %}Entre les clôtures du {{ day(note.quarters[0]) }} et du {{ day(note.quarters[1]) }},
+      {{ note.down }} gestionnaires comparables ont réduit ou quitté leur position, contre {{ note.up }} entrées ou renforcements.
+      Les achats d’initiés sont intervenus après la seconde clôture.
+      {% else %}Between {{ day(note.quarters[0]) }} and {{ day(note.quarters[1]) }}, {{ note.down }} comparable managers
+      reduced or exited their position and {{ note.up }} opened or increased one. The insider purchases followed the second quarter-end.{% endif %}</p>
+    {% endif %}
+    <div class="meta">{{ 'Observable dans les dépôts dès le' if fr else 'Visible in the filings from' }} {{ day(signal.threshold) }}</div>
+  </div>
+  {% endfor %}
+  {% if note.blocks|length > 1 %}
+  <p class="meta">{{ 'Un achat peut étayer plusieurs signaux. Les montants se recoupent.' if fr else 'A purchase can support several signals. The amounts can overlap.' }}</p>
+  {% endif %}
+  <details>
+    <summary>{{ 'Achats directs et dépôts SEC' if fr else 'Direct purchases and SEC filings' }} · Form 4</summary>
+    <div class="table-shell" role="region" aria-label="Form 4" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{ 'Déclarant' if fr else 'Reporting person' }}</th>
+          <th scope="col">{{ 'Achat' if fr else 'Trade date' }}</th>
+          <th scope="col">{{ 'Actions' if fr else 'Shares' }}</th>
+          <th scope="col">{{ 'Prix unitaire (USD)' if fr else 'Price per share (USD)' }}</th>
+          <th scope="col">{{ 'Dépôt SEC' if fr else 'SEC filing' }}</th>
+        </tr></thead>
+        <tbody>
+        {% for report, buy, href in note.trades %}
+          <tr>
+            <th scope="row">{{ report.name }} <span class="meta">{{ roles[report.role] }}</span></th>
+            <td data-label="{{ 'Achat' if fr else 'Trade' }}">{{ day(buy.day) }}</td>
+            <td data-label="{{ 'Actions' if fr else 'Shares' }}">{{ qty(buy.shares) }}</td>
+            <td data-label="{{ 'Prix (USD)' if fr else 'Price (USD)' }}">{{ buy.price|replace('.', ',') if fr else buy.price }}</td>
+            <td data-label="{{ 'Dépôt SEC' if fr else 'SEC filing' }}"><a href="{{ href }}" rel="noopener noreferrer">{{ day(report.filed) }}</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% if note.positions and 'divergent' in note.blocks|map(attribute='kind')|list %}
+  <details>
+    <summary>{{ 'Positions modifiées et dépôts SEC' if fr else 'Changes in holdings and SEC filings' }} · 13F</summary>
+    <p class="meta">{{ note.positions|length }} / {{ note.position_count }} {{ 'positions modifiées' if fr else 'positions changed' }}</p>
+    <div class="table-shell" role="region" aria-label="13F" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{ 'Gestionnaire' if fr else 'Manager' }}</th>
+          {% for d in note.quarters %}<th scope="col">{{ day(d) }}</th>{% endfor %}
+        </tr></thead>
+        <tbody>
+        {% for name, move, pair in note.positions %}
+          <tr>
+            <th scope="row">{{ name }}<span class="meta">{{ move_labels[move] if fr else {'ADD':'Increase','NEW':'New position','TRIM':'Decrease','EXIT':'Exit'}[move] }}</span></th>
+            {% for h, href in pair %}
+            <td data-label="{{ note.quarters[loop.index0] }}"><strong>{{ qty(h.shares) }}</strong>
+              <a class="meta" href="{{ href }}" rel="noopener noreferrer">{{ '13F/A' if h.amended else '13F' }} · {{ day(h.filed) }}</a></td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+  <details>
+    <summary>{{ 'Comment lire ces signaux' if fr else 'How to read these signals' }}</summary>
+    {% if fr %}
+    <p>Les achats groupés réunissent au moins trois déclarants en 14 jours. Les achats répétés exigent au moins trois dates d’achat par une même personne et un total d’au moins 100 000 USD en 30 jours. La divergence compare des positions 13F à deux clôtures successives avant de relever les achats d’initiés qui suivent.</p>
+    <p>Le calcul retient les achats directs de code P dans la table I des 90 derniers jours. Les déclarations liées à un plan ou dont l’attribution des achats est ambiguë sont écartées. Le code P peut inclure des opérations privées. Les montants sont estimés à partir des prix déclarés.</p>
+    {% else %}
+    <p>Cluster buying requires at least three buyers in 14 days. Repeated buying requires one person to buy on at least three dates and spend at least $100,000 in 30 days. Divergence compares holdings across two consecutive 13F quarter-ends alongside subsequent insider purchases.</p>
+    <p>The screen uses direct purchases reported under code P in Table I over the past 90 days. Purchases tied to a plan or with ambiguous attribution are excluded. Code P can include private transactions. Amounts are estimated from reported prices.</p>
+    {% endif %}
+  </details>
+</section>

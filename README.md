@@ -130,6 +130,20 @@ that were public before the 10-K filing date. The page labels unavailable
 historical context. Editorial notes take precedence for the same filing and
 newer verified annual comparisons can update covered stock pages.
 
+## Supplemental Form 4 signals
+
+The issuer collector checks equity symbols from the two latest 13F quarters.
+It serves both languages from the same dated evidence. It takes the existing
+SEC ingestion lock, reads the Confluence XML cache and keeps its own queue,
+downloads and snapshots. The standard timer runs bounded work slices. An
+isolated issuer failure can be retried while the rest of the queue advances.
+An SEC rate-limit or availability response pauses the queue. An unresolved
+issuer, ambiguous share class or incomplete source does not produce a signal.
+
+The separate systemd service and timer are in `deploy/13flow-issuer-form4.*`.
+The code deployment alone does not install or enable these units. The collector
+runs as the existing ingest user and publishes only the stock-page evidence.
+
 ## No browser accounts or checkout
 Core V1 deliberately has no browser account system, no public signup, no
 self-serve checkout and no Stripe billing flow. Pro API access is operator

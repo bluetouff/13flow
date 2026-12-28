@@ -11,7 +11,7 @@ QUARTERS = ("2026-06-30", "2026-09-30")
 
 CASES = {
     "EONR": {
-        "issuer": "EON Resources", "cik": "0001842556", "cusip": "40472A102",
+        "issuer": "EON Resources", "cik": "0001842556", "cusip": "40472A102", "security_class": "a",
         "reports": (
             Report('0001911907', 'Joseph Salvucci Jr.', 'director', '2026-12-01',
                    '0001213900-26-125654', 'xslF345X06/ownership.xml', (
@@ -47,7 +47,7 @@ CASES = {
         },
     },
     "FLNA": {
-        "issuer": "Filana Therapeutics", "cik": "0001069530", "cusip": "14817C107",
+        "issuer": "Filana Therapeutics", "cik": "0001069530", "cusip": "14817C107", "security_class": "common",
         "reports": (
             Report('0001532303', 'Eric Schoen', 'cfo', '2026-11-18',
                    '0001437749-26-037548', 'xslF345X06/rdgdoc.xml', (
@@ -104,7 +104,7 @@ CASES = {
         },
     },
     "XBIT": {
-        "issuer": "XBiotech", "cik": "0001626878", "cusip": "98400H102",
+        "issuer": "XBiotech", "cik": "0001626878", "cusip": "98400H102", "security_class": "common",
         "reports": (
             Report('0002088590', 'Thomas Kündig', 'director', '2026-11-30',
                    '0001193125-26-481480', 'xslF345X06/ownership.xml', (
