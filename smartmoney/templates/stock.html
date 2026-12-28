@@ -8,13 +8,14 @@
 {% set move_labels = {'NEW': 'Nouvelle', 'EXIT': 'Sortie', 'ADD': 'Renfort', 'TRIM': 'Réduction', 'HOLD': 'Stable'} %}
 <a class="trail" href="/stocks">{{ '← Tous les titres' if fr else '← All stocks' }}</a>
 <header class="directory-heading">
-  <h1>{{ ticker }}</h1>
+  <h1>{{ ticker }}{% if insider_note %} <span class="f4-company">{{ insider_note.issuer }}</span>{% endif %}</h1>
   <a class="pill" href="/app#consensus">{{ 'Explorer les flux →' if fr else 'Explore flows →' }}</a>
 </header>
 <p class="lede">
   {{ 'Portefeuilles 13F suivis' if fr else 'Tracked 13F portfolios' }} · {{ stock.latest_13f_quarter or '-' }}.
   <a href="{{ stock.sec_company_search }}" rel="noopener" target="_blank">{{ 'Rechercher l’émetteur sur EDGAR' if fr else 'SEC company search' }}</a>
 </p>
+{% if insider_note %}{% include 'form4-insights.html' %}{% endif %}
 {% if annual_note %}{% include 'annual-filing.html' %}{% endif %}
 <div class="doc-metrics">
   <div class="doc-metric"><b>{{ score.get('score', 0) }}</b><span>{{ 'Score de flux du titre' if fr else 'Ticker Flow Score' }}</span></div>

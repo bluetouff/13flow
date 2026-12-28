@@ -1,0 +1,137 @@
+{% set note = insider_note %}
+{% set months = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'] if fr else ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
+{% set roles = {'ceo':'Directeur général', 'cfo':'Directeur financier', 'coo':'Opérations et affaires juridiques', 'vp':'VP finances et administration', 'director':'Administrateur'} if fr else {'ceo':'CEO', 'cfo':'CFO', 'coo':'Chief Operating & Legal Officer', 'vp':'VP Finance and Administration', 'director':'Director'} %}
+{% macro day(d) -%}
+  {% set m = months[d[5:7]|int - 1] %}
+  <time datetime="{{ d }}">{{ (d[8:]|int|string ~ ' ' ~ m ~ ' ' ~ d[:4]) if fr else (m ~ ' ' ~ d[8:]|int|string ~ ', ' ~ d[:4]) }}</time>
+{%- endmacro %}
+{% macro qty(n) -%}{{ '{:,}'.format(n)|replace(',', ' ' if fr else ',') }}{%- endmacro %}
+{% macro money(n) -%}
+  {% set v = '{:,.2f}'.format(n) %}
+  {{ (v|replace(',', ' ')|replace('.', ',') ~ ' USD') if fr else ('$' ~ v) }}
+{%- endmacro %}
+<section class="doc-section f4" id="form4" aria-labelledby="f4-title">
+  <div class="f4-head">
+    <span class="eyebrow">Form 4{% if note.cluster %} · {{ 'Achats groupés' if fr else 'Cluster buying' }}{% endif %}{% if note.repeat %} · {{ 'Achats répétés' if fr else 'Repeated buying' }}{% endif %}</span>
+    <span class="meta">{{ 'Au' if fr else 'As of' }} {{ day(note.as_of) }}</span>
+  </div>
+  <div class="f4-grid">
+    <div>
+      <h2 id="f4-title">
+        {% if ticker == 'EONR' %}
+          {{ 'Cinq initiés achètent après les résultats' if fr else 'Five insiders buy after earnings' }}
+        {% elif ticker == 'FLNA' %}
+          {{ 'Deux dirigeants et un administrateur achètent à contre-courant' if fr else 'Two executives and a director buy after funds cut their stakes' }}
+        {% elif ticker == 'XBIT' %}
+          {{ 'Thomas Kündig augmente de 50 % le nombre d’actions qu’il détient en direct' if fr else 'Thomas Kündig increases his directly held shares by 50%' }}
+        {% endif %}
+      </h2>
+      <p class="f4-story">
+        {% if ticker == 'EONR' %}
+          {% if fr %}Les 27 et 30 novembre, le directeur général, deux responsables financiers et deux administrateurs ont acheté des actions de classe A, après les <a href="https://www.sec.gov/Archives/edgar/data/1842556/000143774926038204/eonr20261124_8k.htm">résultats du 24 novembre</a>. Le directeur financier est intervenu deux fois.
+          {% else %}The CEO, two finance executives and two directors bought Class A shares on November 27 and 30, following the <a href="https://www.sec.gov/Archives/edgar/data/1842556/000143774926038204/eonr20261124_8k.htm">November 24 earnings release</a>. The CFO bought twice.{% endif %}
+        {% elif ticker == 'FLNA' %}
+          {% if fr %}Le 16 novembre, Robert Cook a acheté {{ qty(note.trades[0][1].shares) }} actions et Eric Schoen {{ qty(note.trades[1][1].shares) }}. Deux jours plus tard, Robert Anderson Jr. en a acheté {{ qty(note.trades[2][1].shares) }}.
+          {% else %}On November 16, Robert Cook bought {{ qty(note.trades[0][1].shares) }} shares and Eric Schoen bought {{ qty(note.trades[1][1].shares) }}. Two days later, Robert Anderson Jr. bought another {{ qty(note.trades[2][1].shares) }}.{% endif %}
+        {% else %}
+          {% set first = note.trades[0][1] %}{% set last = note.trades[-1][1] %}
+          {% if fr %}Du 24 novembre au 10 décembre, l’administrateur a acheté à {{ note.days }} dates différentes. Sa position directe est passée de {{ qty(first.after - first.shares) }} à {{ qty(last.after) }} actions.
+          {% else %}The director bought on {{ note.days }} separate dates between November 24 and December 10. His direct holdings rose from {{ qty(first.after - first.shares) }} to {{ qty(last.after) }} shares.{% endif %}
+        {% endif %}
+      </p>
+      <dl class="f4-numbers">
+        <div><dt>{{ 'Actions achetées' if fr else 'Shares purchased' }}</dt><dd>{{ qty(note.shares) }}</dd></div>
+        <div><dt>{{ 'Montant estimé' if fr else 'Estimated value' }}</dt><dd>{{ money(note.amount) }}</dd></div>
+      </dl>
+      <p class="f4-date">
+        <span>{{ 'Signal visible dès le' if fr else 'First visible on' }} <strong>{{ day(note.threshold) }}</strong></span>
+        <a href="{{ note.last_link }}" rel="noopener noreferrer" target="_blank">{{ 'Dernier Form 4 de la séquence' if fr else 'Last Form 4 in the sequence' }} · {{ day(note.last) }}&nbsp;↗</a>
+      </p>
+    </div>
+    <div class="f4-contrast">
+      <h3>{% if note.divergent %}{{ 'Divergence avec les 13F' if fr else 'Divergence from 13F holdings' }}{% else %}{{ 'Positions 13F' if fr else '13F holdings' }}{% endif %}</h3>
+      <div class="meta">{{ day(note.quarters[0]) }} → {{ day(note.quarters[1]) }}</div>
+      <div class="f4-bar" aria-hidden="true"><span style="flex:{{ note.up }}"></span><span style="flex:{{ note.down }}"></span></div>
+      <div class="f4-key">
+        <strong>{{ note.up }} {{ ('hausse' if note.up == 1 else 'hausses') if fr else ('increase' if note.up == 1 else 'increases') }}</strong>
+        <strong>{{ note.down }} {{ ('baisse' if note.down == 1 else 'baisses') if fr else ('decrease' if note.down == 1 else 'decreases') }}</strong>
+      </div>
+      <p>
+        {% set first = note.positions[0][2] %}
+        {% if ticker == 'EONR' %}
+          {% if fr %}Seul Susquehanna a renforcé sa position, de {{ qty(first[0][0].shares) }} à {{ qty(first[1][0].shares) }} actions. Trois autres gestionnaires l’ont réduite.
+          {% else %}Only Susquehanna added shares, taking its position from {{ qty(first[0][0].shares) }} to {{ qty(first[1][0].shares) }}. Three other managers cut their stakes.{% endif %}
+        {% elif ticker == 'FLNA' %}
+          {% if fr %}{{ note.trims }} gestionnaires ont réduit leur position et {{ note.exits }} ont cessé de la déclarer. Seuls Squarepoint et SBI Securities ont renforcé la leur.
+          {% else %}{{ note.trims }} managers reduced their holdings and {{ note.exits }} stopped reporting a position. Only Squarepoint and SBI Securities added shares.{% endif %}
+        {% else %}
+          {% set second = note.positions[1][2] %}
+          {% if fr %}Renaissance Technologies a ajouté {{ qty(first[1][0].shares - first[0][0].shares) }} actions. Caitong est passé de {{ qty(second[0][0].shares) }} à {{ qty(second[1][0].shares) }} titres. Chacun compte pour une voix.
+          {% else %}Renaissance Technologies added {{ qty(first[1][0].shares - first[0][0].shares) }} shares. Caitong went from {{ qty(second[0][0].shares) }} to {{ qty(second[1][0].shares) }}. Each counts as one manager.{% endif %}
+        {% endif %}
+      </p>
+      <div class="meta">{{ 'Les 13F indiquent les positions en fin de trimestre. Les initiés ont acheté ensuite.' if fr else 'The 13Fs show quarter-end positions. The insider purchases came later.' }}</div>
+    </div>
+  </div>
+  <details>
+    <summary>{{ 'Achats directs et dépôts SEC' if fr else 'Direct purchases and SEC filings' }} · Form 4</summary>
+    <div class="table-shell" role="region" aria-label="Form 4" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{ 'Déclarant' if fr else 'Reporting person' }}</th>
+          <th scope="col">{{ 'Achat' if fr else 'Trade date' }}</th>
+          <th scope="col">{{ 'Actions' if fr else 'Shares' }}</th>
+          <th scope="col">{{ 'Prix unitaire' if fr else 'Price per share' }} (USD)</th>
+          <th scope="col">{{ 'Dépôt SEC' if fr else 'SEC filing' }}</th>
+        </tr></thead>
+        <tbody>
+        {% for report, buy, href in note.trades %}
+          <tr>
+            <th scope="row">{{ report.name }}<span class="meta">{{ roles[report.role] }}</span></th>
+            <td data-label="{{ 'Achat' if fr else 'Trade date' }}">{{ day(buy.day) }}</td>
+            <td data-label="{{ 'Actions' if fr else 'Shares' }}" class="num">{{ qty(buy.shares) }}</td>
+            <td data-label="{{ 'Prix (USD)' if fr else 'Price (USD)' }}">{{ buy.price|replace('.', ',') if fr else buy.price }}</td>
+            <td data-label="{{ 'Dépôt SEC' if fr else 'SEC filing' }}"><a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ day(report.filed) }}</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="meta">
+      {% if fr %}Achats directs d’actions ordinaires, code P en table I, sans plan 10b5-1 signalé. Le montant additionne les quantités multipliées par les prix déclarés, parfois moyens. Le code P peut inclure des opérations privées.
+      {% else %}Direct purchases of common shares, reported under code P in Table I, with no 10b5-1 plan indicated. The estimate sums shares times reported prices, which may be averages. Code P can include private purchases.{% endif %}
+      {% if ticker == 'FLNA' %}
+      {{ 'Les détentions indirectes du PDG et leurs rectificatifs sont exclus.' if fr else 'The CEO’s indirect holdings and related amendments are excluded.' }}
+      {% endif %}
+    </p>
+  </details>
+  <details>
+    <summary>{{ 'Positions modifiées et dépôts SEC' if fr else 'Changes in holdings and SEC filings' }} · 13F</summary>
+    <div class="table-shell" role="region" aria-label="13F" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{ 'Gestionnaire' if fr else 'Manager' }}</th>
+          {% for d in note.quarters %}<th scope="col">{{ day(d) }}</th>{% endfor %}
+        </tr></thead>
+        <tbody>
+        {% for name, move, pair in note.positions %}
+          <tr>
+            <th scope="row">{{ name }}<span class="meta">{{ move_labels[move] if fr else {'ADD':'Increase','NEW':'New position','TRIM':'Decrease','EXIT':'Exit'}[move] }}</span></th>
+            {% for h, href in pair %}
+            <td data-label="{{ note.quarters[loop.index0] }}"><strong>{{ qty(h.shares) }}</strong>
+              <a class="meta" href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ '13F/A' if h.amended else '13F' }} · {{ day(h.filed) }}</a></td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="meta">{{ 'Actions déclarées à chaque clôture. Les liens indiquent les dates de dépôt. Zéro signifie que le titre ne figure plus dans le portefeuille publié.' if fr else 'Reported shares at quarter-end. Links show filing dates. Zero means the security no longer appears in the disclosed portfolio.' }}</p>
+  </details>
+  <details>
+    <summary>{{ 'Comment lire ces signaux' if fr else 'How to read these signals' }}</summary>
+    <p>{% if fr %}Un achat groupé réunit au moins trois déclarants distincts en 14 jours. Les achats répétés exigent au moins trois dates d’achat par une même personne et un total de 100 000 $ ou plus en 30 jours. La divergence apparaît quand davantage de gestionnaires réduisent leur position ou sortent que de gestionnaires qui entrent ou renforcent, puis qu’un initié achète.
+    {% else %}Cluster buying requires at least three distinct buyers within 14 days. Repeated buying requires purchases by one person on at least three dates totaling at least $100,000 within 30 days. Divergence means more managers reduced or exited positions than opened or added to them, followed by insider buying.{% endif %}</p>
+    <p>{{ 'La première date correspond au jour où les Form 4 disponibles suffisaient pour identifier la séquence. Les montants incluent les dépôts suivants de la même séquence. Ces observations complètent Confluence sans modifier son score.' if fr else 'The first date reflects when the available Form 4 filings showed a qualifying pattern. Totals include later filings in the same sequence. These observations supplement Confluence and do not affect its score.' }}</p>
+  </details>
+</section>

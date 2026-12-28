@@ -56,6 +56,8 @@ from .analytics import consensus_moves
 from .edgar import sec_issuer_symbol as _sec_issuer_symbol
 from .annual_filing_notes import ANNUAL_FILING_NOTES
 from .annual_financials import load_note as load_annual_financials
+from .form4_insights import stock_note as form4_stock_note
+from .form4_stock_notes import CASES as FORM4_STOCK_CASES
 from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
@@ -7905,9 +7907,13 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         automatic_note = None if demo_mode else load_annual_financials(_cache_dir, symbol)
         if automatic_note and (not annual_note or automatic_note["filings"][-1].filed > annual_note["filings"][-1].filed):
             annual_note = automatic_note
-        if lang == "fr" and not annual_note:
+        has_form4_case = not demo_mode and symbol in FORM4_STOCK_CASES
+        if lang == "fr" and not (annual_note or has_form4_case):
             abort(404)
         payload = _stock_payload(ticker)
+        insider_note = form4_stock_note(payload) if has_form4_case else None
+        if lang == "fr" and not (annual_note or insider_note):
+            abort(404)
 
         def pct(value, language):
             formatted = f"{float(value):.2f}"
@@ -7925,10 +7931,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         ))
         body = render_template(
             "stock.html", stock=payload, ticker=payload["ticker"], lang=lang,
-            annual_note=annual_note, exposure=_exposure(payload["ticker"]), holder_rows=holder_rows,
+            annual_note=annual_note, insider_note=insider_note,
+            exposure=_exposure(payload["ticker"]), holder_rows=holder_rows,
             usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
-        paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if annual_note else None
+        paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if annual_note or insider_note else None
         return _html_response(payload["ticker"], body, lang=lang, canonical_path=paths[lang] if paths else None,
                               alternate_paths=paths)
 

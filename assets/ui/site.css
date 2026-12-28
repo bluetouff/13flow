@@ -1119,3 +1119,51 @@ select{cursor:pointer}
   .annual-filing .meta{font-size:12px}
   .annual-financials-table th:first-child{overflow-wrap:anywhere}
 }
+
+/* Reviewed insider activity on stock pages */
+.f4-company{display:inline-block;font-size:.55em;letter-spacing:-.025em;color:var(--muted)}
+.f4-head,.f4-key,.f4-numbers{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 16px}
+.f4-head .eyebrow{margin:0;font-weight:600}
+.f4-grid{display:grid;grid-template-columns:1.55fr 1fr;gap:clamp(20px,4vw,48px);margin:16px 0 22px}
+.f4-grid h2{margin:0 0 10px;font-size:clamp(23px,2.1vw,30px);text-wrap:balance}
+.f4-grid .f4-story{font-size:16px;margin:0;max-width:70ch}
+.f4-numbers{justify-content:flex-start;column-gap:clamp(28px,5vw,68px);margin:18px 0 10px}
+.f4-numbers dt,.f4-date{font-size:14px;color:var(--muted)}
+.f4-numbers dd{font:700 clamp(23px,2.15vw,31px)/1.3 var(--display);font-variant-numeric:tabular-nums;letter-spacing:-.035em;margin:2px 0}
+.f4-date{margin:0;display:flex;flex-wrap:wrap;gap:3px 16px}
+.f4-date a{display:inline-block}
+.f4-date strong{color:var(--text)}
+.f4-contrast{background:var(--panel-2);border-radius:11px;padding:18px 20px;align-self:start}
+.f4-contrast h3{margin:0 0 4px}
+.f4-contrast p{font-size:15px;margin:12px 0 7px}
+.f4-contrast .meta{font-size:13px}
+.f4-bar{display:flex;height:7px;gap:3px;margin:16px 0 6px}
+.f4-bar span{min-width:0;border-radius:4px;background:var(--purchase)}
+.f4-bar span+span{background:var(--danger)}
+.f4-key{font-size:14px;color:var(--purchase)}
+.f4-key strong+strong{color:var(--danger)}
+.f4 details{border-top:1px solid var(--line)}
+.f4 details:last-child:not([open]){margin-bottom:-10px}
+.f4 summary{padding:12px 0;font-size:15px}
+.f4 summary:hover,.f4 a.meta{color:var(--accent)}
+.f4 time,.f4 .num{white-space:nowrap}
+.f4 table :is(td,th){min-width:0;white-space:normal}
+.f4 table .meta{display:block;font-weight:400;font-size:13px}
+.f4 details p{max-width:96ch;font-size:14px}
+@media(max-width:850px){
+  .f4-grid{grid-template-columns:minmax(0,1fr)}
+  .f4-contrast{padding:15px}
+  .f4-numbers{gap:10px 24px}
+}
+@media(max-width:620px){
+  .directory-heading:has(.f4-company){flex-direction:column;align-items:flex-start}
+  .directory-heading:has(.f4-company)+.lede a{display:block}
+  .f4-head .eyebrow{letter-spacing:.055em}
+  .f4 table,.f4 tbody,.f4 tr,.f4 table :is(td,th){display:block}
+  .f4 table{min-width:0}
+  .f4 thead{position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%)}
+  .f4 tr{padding:12px;border-bottom:1px solid var(--line)}
+  .f4 table :is(td,th){padding:1px 0;border:0;text-align:left}
+  .f4 table th[scope="row"]{margin-bottom:5px}
+  .f4 td[data-label]::before{content:attr(data-label);color:var(--muted);font-weight:400;display:inline-block;min-width:40%;margin-right:5px}
+}
