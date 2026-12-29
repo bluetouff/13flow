@@ -90,6 +90,20 @@ def test_tracker_home_shortcuts_and_rankings(tmp_path, monkeypatch, engine, pref
         assert "X00" in first.inner_text()
         assert page.locator(".site-header").bounding_box()["height"] <= first.bounding_box()["y"] < height
         assert len(documents) == (4 if js_enabled else 6)
+        page.locator('.watch-levels a[href*="level=capital"]').click()
+        page.wait_for_selector("#capital-contracts")
+        page.locator("#capital-contracts summary").first.click()
+        page.locator('.capital-nav a[href="#capital-companies"]').click()
+        page.wait_for_selector("#capital-portfolio[open]")
+        page.locator('.capital-jumps a[href="#capital-links"]').click()
+        page.wait_for_url("**#capital-links")
+        assert page.locator("#capital-links").bounding_box()["y"] < height
+        assert page.locator("#capital-contracts details[open] .capital-line").count() >= 14
+        assert page.locator(".capital-reports").count() >= 8
+        assert page.locator(".watch-levels *, .capital *").evaluate_all(
+            "els => els.every(e => !e.clientWidth || e.scrollWidth <= e.clientWidth + 1)")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(documents) == (4 if js_enabled else 7)
         browser.close()
 
 

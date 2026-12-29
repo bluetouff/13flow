@@ -570,6 +570,35 @@ def _exclude_conflicts(records, notes):
         notes["disputed_awards"] = len(disputed_awards)
 
 
+def _refresh_capital(directory, work, federal, clock):
+    from . import trump_capital as capital
+
+    state = trump_spending_pause.load(work)
+    if clock.timestamp() < state["until"]:
+        print(trump_spending_pause.notice(state["until"]), flush=True)
+        return {"provider_paused": 1}
+    today = clock.date().isoformat()
+    old = capital.read_snapshot(directory)
+    capital.summarize(old, today)
+    body = {"through": today, "awards": {}}
+    try:
+        for name, (uei, _) in capital.RECIPIENTS.items():
+            rows, _ = trump_contracts.awards([uei], today, federal, direct=True, start=capital.START)
+            if not {r["id"] for r in old["awards"][name]} <= {r["id"] for r in rows}:
+                raise ValueError("Missing previously verified prime award")
+            body["awards"][name] = rows
+    except ProviderPause as error:
+        until = trump_spending_pause.defer(work, state, None, error.status, error.retry_after, math.ceil(time.time()))
+        print(trump_spending_pause.notice(until), flush=True)
+        return {"provider_paused": 1}
+    report = capital.summarize(body, today)
+    snapshot = seal(body)
+    if len(json.dumps(snapshot, allow_nan=False)) > capital.MAX_BYTES:
+        raise ValueError("Oversized capital snapshot")
+    atomic_json(Path(directory) / capital.FILE, snapshot)
+    return {"capital_awards": report["count"], "through": today}
+
+
 def collect(directory, db_path, ua, rate, sources, expected_sha=None, *, history_options=None):
     checkpoint = ConfluenceCheckpoint(db_path.parent / "trump-evidence", budget_seconds=900)
     with checkpoint.locked(skip_busy=True) as acquired, requests.Session() as edgar, requests.Session() as spending:
@@ -648,6 +677,8 @@ def _collect_locked(directory, db_path, checkpoint, edgar, spending, ua, rate, s
             raise ProviderPause("USAspending", None, failure="network", operation=operation) from None
 
     clock = datetime.now(timezone.utc)
+    if sources == ("capital",):
+        return _refresh_capital(directory, checkpoint.directory, federal, clock)
     if sources == ("history",):
         from .trump_obligations_refresh import refresh as reconstruct
         return reconstruct(directory, db_path, checkpoint, federal, clock, ProviderPause, **(history_options or {}))
@@ -663,7 +694,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("all", "contracts", "priority", "deferred", "recipients",
-                                             "purchases", "context", "context-sec", "history"), default="all")
+                                             "purchases", "context", "context-sec", "history", "capital"), default="all")
     parser.add_argument("--slices", type=int, choices=(1, 2, 3, 12), default=1)
     parser.add_argument("--expected-sha")
     parser.add_argument("--min-reused-histories", type=int, default=0,
@@ -671,8 +702,8 @@ def main():
     args = parser.parse_args()
     if args.slices > 3 and args.source not in ("contracts", "history"):
         parser.error("Extended collection is reserved for contracts.")
-    if args.source in ("deferred", "recipients") and args.slices != 1:
-        parser.error("Deferred and recipient checks require a single manual work slice.")
+    if args.source in ("deferred", "recipients", "capital") and args.slices != 1:
+        parser.error("Deferred, recipient and capital checks require a single manual work slice.")
     if args.expected_sha is not None and not re.fullmatch("[0-9a-f]{40}", args.expected_sha):
         parser.error("Expected a complete commit SHA")
     if args.min_reused_histories < 0 or (args.min_reused_histories and args.source != "history"):

@@ -382,6 +382,7 @@ runuser() {
     fake_curl = tmp_path / "curl"
     fake_curl.write_text("""#!/bin/bash
 case "${!#}" in
+  'https://13flow.eu/api/trump?level=capital') cat "$FIXTURE/capital" ;;
   'https://13flow.eu/api/trump?level=divergences') cat "$FIXTURE/listing" ;;
   'https://13flow.eu/api/trump?level=divergences&sort=cross') cat "$FIXTURE/cross" ;;
   'https://13flow.eu/api/trump?level=divergences&q=AAPL&timeline=contracts') cat "$FIXTURE/contracts" ;;
@@ -402,6 +403,7 @@ esac
                                    "--priority-only": (3, "priority", "55min"),
                                    "--retry-deferred": (1, "deferred", "20min"),
                                    "--review-recipients": (1, "recipients", "20min"),
+                                   "--capital-only": (1, "capital", "20min"),
                                    "--score-sec": (1, "context-sec", "20min"),
                                    "--score-only": (1, "context", "20min"), None: (3, "all", "55min")}.get(
                                        mode, (0, "invalid", "0min"))
@@ -451,6 +453,11 @@ esac
     result = run()
     assert result.returncode == 0 and "alignés" in result.stdout, result.stderr
     assert "agrégat Confluence l0g dégradé" in result.stderr
+    (tmp_path / "capital").write_bytes(api.get("/api/trump?level=capital").data)
+    capital = run(mode="--capital-only")
+    assert capital.returncode == 0 and "1789 Capital" in capital.stdout and "alignés" in capital.stdout, capital.stderr
+    (tmp_path / "capital").write_text("{}")
+    assert run(mode="--capital-only").returncode != 0
     contracts_only = run(mode="--contracts-only")
     assert contracts_only.returncode == 0 and "sans nouvelle collecte" in contracts_only.stdout
     targeted = run(mode="--priority-only")

@@ -75,7 +75,11 @@ def defer(work, state, number, status, retry_after, now):
     floor = {403: DAY, 429: 6 * HOUR}.get(status, HOUR)
     delay = min(DAY, floor * 2 ** (strikes - 1))
     until = max(state["until"], now + delay, _deadline(retry_after, now))
-    remember(work, {**state, "until": until, "strikes": strikes}, number)
+    updated = {**state, "until": until, "strikes": strikes}
+    if number is None:  # Direct federal recipients have no 13F issuer to rotate.
+        atomic_json(work / FILE, updated)
+    else:
+        remember(work, updated, number)
     return until
 
 

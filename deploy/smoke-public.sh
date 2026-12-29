@@ -1062,10 +1062,11 @@ for path in /trump /fr/trump; do
   else
     bad "$path summary and on-demand profiles" "missing comparison, eager details, or incomplete selection"
   fi
-  for query in 'level=markets' 'level=divergences&nearby=1'; do
+  for query in 'level=markets' 'level=divergences&nearby=1' 'level=capital'; do
     view="$out-${query%%&*}.html"
     if fetch "$path?$query" "$view" && grep -q 'level=markets#cockpit' "$view" \
         && ! grep -Eq 'attemptedAt|nextAttemptAt|l0g-watch/cftc|CREDENTIALS_DIRECTORY|provider_unavailable' "$view" \
+        && { [[ "$query" != level=capital ]] || grep -q 'id="capital-contracts"' "$view"; } \
         && { [[ "$query" != level=markets ]] || grep -q 'id="market-detection-title"' "$view"; }; then
       ok "$path $query"
     else
@@ -1073,6 +1074,17 @@ for path in /trump /fr/trump; do
     fi
   done
 done
+
+if fetch "/api/trump?level=capital" "$tmpdir/capital.json"; then
+  json_check "1789 Capital and both terms" "$tmpdir/capital.json" "
+c = data['contracts']
+ok = (data['schema'] == '13flow/trump-capital/v1' and data['coverage'] == 'partial'
+      and data['first_term'] and data['second_term'] and data['portfolio']
+      and c and c['count'] == sum(len(r['awards']) for r in c['companies']) > 0)
+"
+else
+  bad "1789 Capital and both terms" "missing data"
+fi
 
 trump="$tmpdir/trump.json"
 if fetch "/api/trump" "$trump"; then

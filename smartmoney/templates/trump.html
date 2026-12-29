@@ -51,7 +51,9 @@
     <div>
       <div class="eyebrow tracker-label">{{ icon('radar') }} Trump Tracker</div>
       <h1>{{ title }}</h1>
-      {% if fr %}
+      {% if level == "capital" %}
+      <p>{{ 'Deux mandats, des liens documentés et les participations publiées par 1789 Capital. Cette vue reste distincte du classement des 37 déclarants 13F.' if fr else 'Two terms, documented connections and the portfolio published by 1789 Capital. This view is separate from the 37-filer 13F comparison.' }}</p>
+      {% elif fr %}
       <p>37 fonds, banques et sociétés de gestion liés à l’administration Trump, à la famille Trump ou à ses soutiens. Chaque fiche précise la nature du lien et ses sources.</p>
       <p>Portefeuilles 13F, sociétés suivies par <a href="/signals">Confluence</a> et Form 4 des dirigeants.</p>
       {% else %}
@@ -69,7 +71,8 @@
       ('holdings', 'funds', 'Portefeuilles' if fr else 'Holdings', '13F · Écarts' if fr else '13F · Gaps'),
       ('issuers', 'signals', 'Sociétés détenues' if fr else 'Held companies', 'Form 4 · 90 j' if fr else 'Form 4 · 90d'),
       ('people', 'person', 'Dirigeants' if fr else 'People', 'Form 4 · 365 j' if fr else 'Form 4 · 365d'),
-      ('markets', 'bars', 'Marchés' if fr else 'Markets', 'CFTC · TFF')] %}
+      ('markets', 'bars', 'Marchés' if fr else 'Markets', 'CFTC · TFF'),
+      ('capital', 'radar', '1789 Capital', 'Deux mandats' if fr else 'Both terms')] %}
     <a href="{{ path }}?level={{ key }}#cockpit"{% if level == key and not profiles_view %} aria-current="page"{% endif %}>
       {{ icon(glyph) }}<span><small>{{ caption }}</small>{{ label }}</span><b>0{{ loop.index }}</b>
     </a>
@@ -92,7 +95,9 @@
   </nav>
   {% if not profiles_view %}
   <div>
-  {% if level == 'markets' %}
+  {% if level == 'capital' %}
+    {% include 'trump_capital.html' %}
+  {% elif level == 'markets' %}
     {% include 'trump_markets.html' %}
   {% elif level == 'divergences' %}
     {% include 'trump_evidence.html' %}
@@ -260,6 +265,7 @@
   {% endif %}
   </div>
   {% endif %}
+  {% if level != 'capital' %}
   <details id="method" class="about-data">
     <summary>{{ 'Calcul des écarts et périmètre des données' if fr else 'Gap calculation and coverage' }}</summary>
     {% if level == 'holdings' %}
@@ -297,10 +303,12 @@
     <a href="https://www.sec.gov/files/form4.pdf" rel="noreferrer">SEC · Form 4 ↗</a> ·
     <a href="https://www.sec.gov/rules-regulations/staff-guidance/frequently-asked-questions-about-form-13f" rel="noreferrer">SEC · Form 13F ↗</a> · <a href="/api/data-quality">{{ 'Qualité des données' if fr else 'Data quality' }}</a>
   </details>
+  {% endif %}
   {% if profiles_view %}
   <section id="profiles" data-panel="ready" aria-labelledby="profile-title">
     <h2 id="profile-title">{{ 'Les 37 déclarants' if fr else 'The 37 filers' }}</h2>
     <p class="lede">{{ 'Liens documentés au 16 décembre 2026. La sélection inclut les fonctions passées, les liens familiaux, les dons personnels et les relations d’affaires.' if fr else 'Connections documented as of December 16, 2026. The selection includes past roles, family ties, personal donations and business relationships.' }}</p>
+    <p><a href="{{ path }}?level=capital#capital-links">{{ 'Autres gestionnaires liés aux deux mandats et portefeuille de 1789 Capital' if fr else 'Other managers across both terms and the 1789 Capital portfolio' }} {{ icon('arrow') }}</a></p>
     <div class="filters sheet" data-js>
       <label class="filter-field">{{ icon('search') }}<input type="search" aria-label="{{ 'Rechercher un déclarant' if fr else 'Find a filer' }}" placeholder="{{ 'Fonds, personne, CIK…' if fr else 'Fund, person, CIK…' }}"></label>
       <output aria-live="polite"></output>

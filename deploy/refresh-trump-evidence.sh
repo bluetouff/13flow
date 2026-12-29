@@ -6,15 +6,20 @@ if [[ $# == 4 && $2 == --history-only && $3 == --min-reused-histories && $4 =~ ^
   history_args=("$3" "$4")
   set -- "$1" "$2"
 fi
-[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --priority-only || $2 == --retry-deferred || $2 == --review-recipients || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec || $2 == --history-only ) ]] || {
-  echo "Usage : refresh-trump-evidence.sh SHA [--priority-only | --retry-deferred | --review-recipients | --contracts-only | --score-only | --score-sec | --history-only [--min-reused-histories N]]" >&2
+[[ $# -ge 1 && $# -le 2 && $1 =~ ^[a-f0-9]{40}$ && ( $# == 1 || $2 == --capital-only || $2 == --priority-only || $2 == --retry-deferred || $2 == --review-recipients || $2 == --contracts-only || $2 == --score-only || $2 == --score-sec || $2 == --history-only ) ]] || {
+  echo "Usage : refresh-trump-evidence.sh SHA [--capital-only | --priority-only | --retry-deferred | --review-recipients | --contracts-only | --score-only | --score-sec | --history-only [--min-reused-histories N]]" >&2
   exit 2
 }
 cd /opt/13flow
 source=all
 slices=3
 runtime=55min
-if [[ ${2:-} == --priority-only ]]; then
+if [[ ${2:-} == --capital-only ]]; then
+  source=capital
+  slices=1
+  runtime=20min
+  echo "1789 Capital. Contrats directs USAspending uniquement, sans collecte SEC."
+elif [[ ${2:-} == --priority-only ]]; then
   source=priority
   echo "Achats de dirigeants. Recherche des contrats pour les sociétés en attente d’un premier contrôle."
 elif [[ ${2:-} == --retry-deferred ]]; then
@@ -83,6 +88,13 @@ def uncached(name, build, **kw):
 
 
 root = "/var/lib/13flow"
+capital_only = sys.argv[2:] == ["--capital-only"]
+if capital_only:
+    from smartmoney.trump_capital import view as capital_view
+    expected = capital_view(root)
+    if not expected["contracts"] or json.loads(fetch("/api/trump?level=capital")) != expected:
+        sys.exit("Contrats 1789 non validés en HTTPS.")
+    print("1789 Capital ·", expected["contracts"]["count"], "contrats vérifiés en HTTPS.")
 panel = read_panel(root, root + "/13flow.db", uncached)
 if not panel:
     sys.exit("Comparaison 13F indisponible.")
@@ -147,7 +159,7 @@ if targeted:
         names = [r["ticker"] for r in missing if r["contracts"].get("review") == reason]
         if names:
             print(label, "·", ", ".join(names))
-for key, label in zip(() if score_only else SOURCES, ("Contrats", "Form 4")):
+for key, label in zip(() if score_only or capital_only else SOURCES, ("Contrats", "Form 4")):
     if targeted and key == "contracts":
         continue
     if key == "purchases" and (targeted or sys.argv[2:] == ["--contracts-only"]):

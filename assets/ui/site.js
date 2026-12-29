@@ -182,7 +182,8 @@
     let rendered = location.search;
     let pending;
     const sections = new Set(["#cockpit", "#gaps", "#moves", "#divergences", "#market-detection-title",
-      "#evidence-intro", "#evidence-results", "#score-title", "#timeline", "#method", "#profiles"]);
+      "#evidence-intro", "#evidence-results", "#score-title", "#timeline", "#method", "#profiles",
+      "#capital-links", "#capital-contracts", "#capital-companies", "#capital-exits", "#capital-listings"]);
     const isSection = hash => sections.has(hash) || /^#cik-\d{10}$/.test(hash)
       || /^#symbol-[A-Z0-9./-]{1,12}$/.test(hash);
     const rows = [".watch-levels", ".compare-tabs", ".gap-overview > .gap-head .compare-switch",
@@ -199,6 +200,9 @@
         container.querySelector(url.hash.startsWith("#cik-") ? "#profiles" : "#evidence-intro, #moves");
       if (!target || !container.contains(target)) return;
       if (target.id === "method") target.open = true;
+      if (target.id === "capital-companies" || target.id === "capital-exits") {
+        target.closest("details").open = true;
+      }
       const header = document.querySelector(".site-header").getBoundingClientRect().bottom;
       const inset = Math.max(header, parseFloat(getComputedStyle(root).scrollPaddingTop) || 0);
       const focus = control?.querySelector("a[aria-current], th[aria-sort] a") || target;

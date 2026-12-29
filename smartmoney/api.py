@@ -948,9 +948,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                                   "503": {"description": "No verified weight panel"}}}},
                 "/api/trump": {"get": {
                     "summary": "13F comparisons, held companies and reporting-owner Form 4 disclosures",
-                    "description": "Holdings compares net movements as a percentage of comparable filers. The summary and SIC groups cover all symbols for the chosen base, independent of detail filters. Absolute and signed means and medians are equally weighted by symbol in percentage points. Sectors are null if unavailable. Fund shares and unmatched symbols are separate from industries. Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents. Divergences lists the top 100 absolute net filer gaps against the other funds, with dated prime federal awards and officer purchases since January 20, 2025. Use an exact symbol in q for the timeline. Monetary amounts are USD decimal strings when available.",
+                    "description": "Holdings compares net movements as a percentage of comparable filers. The summary and SIC groups cover all symbols for the chosen base, independent of detail filters. Absolute and signed means and medians are equally weighted by symbol in percentage points. Sectors are null if unavailable. Fund shares and unmatched symbols are separate from industries. Issuers shows 90-day activity in held stocks (fund, kind P/S). People filters 365 days of distinct filings by fund, person or transaction code. Joint filings show all lines. Amendments are separate documents. Divergences lists the top 100 absolute net filer gaps against the other funds, with dated prime federal awards and officer purchases since January 20, 2025. Use an exact symbol in q for the timeline. Monetary amounts are USD decimal strings when available. Capital accepts only level and returns an independent dated review of 1789 Capital and manager links across both Trump terms. Coverage is partial. Prime awards are grouped by signature date relative to public financing announcements. Net obligations include later revisions through the stated review date. Contracts are null if validation fails.",
                     "parameters": [
-                        {"name": "level", "in": "query", "schema": {"type": "string", "enum": ["holdings", "issuers", "people", "divergences"], "default": "holdings"}},
+                        {"name": "level", "in": "query", "schema": {"type": "string", "enum": ["holdings", "issuers", "people", "divergences", "capital"], "default": "holdings"}},
                         {"name": "fund", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
                         {"name": "person", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]{10}$"}},
                         {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["P", "S", "A", "M", "F", "G", "C", "D", "J"]}},
@@ -967,7 +967,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                          "schema": {"type": "string", "enum": ["desc", "asc"], "default": "desc"}},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 12}},
                         {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}],
-                    "responses": {"200": {"description": "Up to 12 securities or filings, or up to 24 events for a divergence timeline"},
+                    "responses": {"200": {"description": "Up to 12 securities or filings, up to 24 events for a divergence timeline, or a single 13flow/trump-capital/v1 review for level=capital"},
                                   "400": {"description": "Invalid filter"},
                                   "503": {"description": "Requested data unavailable or expired"}}}},
                 "/api/watch/v1/confluence": {"get": {
@@ -7728,6 +7728,8 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         profiles_view = section == "profiles"
         allowed = {"holdings": {"base", "view", "sector"}, "issuers": {"fund", "kind"},
                    "people": {"fund", "person", "kind"}, "divergences": {"timeline"}}
+        if level == "capital" and set(request.args) == {"level"}:
+            allowed["capital"] = set()
         if request.path != "/api/trump":
             allowed["holdings"].update(("measure", "display", "detail", "section"))
             if level == "markets" and set(request.args) == {"level"}:
@@ -7763,7 +7765,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         data = None
         futures = None
         lang = "fr" if request.path == "/fr/trump" else "en"
-        if not demo_mode and not _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
+        if level == "capital":
+            from .trump_capital import view as capital_view
+            data = capital_view(_cache_dir)
+        elif not demo_mode and not _truthy(os.environ.get("SMARTMONEY_CONFLUENCE_DEMO")):
             if level == "markets":
                 from .trump_cftc import view as futures_context
                 panel = read_panel(_cache_dir, db_path, _cached_public_payload)

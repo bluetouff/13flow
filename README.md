@@ -597,6 +597,17 @@ filers with the other comparable filers or the full panel. `issuers` intersects
 current share positions with the verified 90-day Confluence snapshot for the
 same input fingerprint. These views reuse the published Watch data.
 
+The optional `level=capital` view accepts no other filters. It documents
+1789 Capital, individual disclosures and links across both Trump terms outside
+the 37-filer sample. The dated portfolio, financing announcements, listings
+and Form 4 examples are curated. A listing date does not date a fund exit.
+Only direct prime contracts for reviewed recipients can be refreshed separately
+with `--capital-only` on the existing evidence launcher. Each award is counted
+once by signature date relative to the documented financing announcement,
+including a distinct same-day bucket. The totals are revised net obligations
+at review, not historical disbursements. Unverified coverage stays unavailable.
+Neither the comparison scores nor the Watch panel consume this review.
+
 For holdings, `summary` and `sectors.groups` report equally weighted means
 and medians of the **unrounded** gaps in percentage points. For each symbol,
 subtract the benchmark net rate from the selection net rate. Use the absolute

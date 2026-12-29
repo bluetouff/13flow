@@ -1,0 +1,152 @@
+{% macro source(url, label) -%}
+  <a href="{{ url }}" rel="noreferrer">{{ label }} ↗</a>
+{%- endmacro %}
+{% macro reports(item) %}
+  {% if item.related_13f %}
+    {% set pair = item.related_13f %}
+    <div class="capital-reports">{{ source(item.source, pair.filer) if item.source else pair.filer }} · {{ pair.cik }}
+    {% for filing in pair.reports %}
+      {{ source(filing.source, '13F ' ~ ('T' if fr else 'Q') ~ (loop.index + 1) ~ ' 2026') }}
+    {% endfor %}</div>
+  {% endif %}
+{% endmacro %}
+{% macro people(items) %}
+  {% for item in items %}
+  <article class="capital-link">
+    <div><h4>{{ item.firm }}</h4>{{ item.person }}<small>{{ date_label(item.event_date) }}</small></div>
+    <div>{{ item[lang] }}
+    {% for url in item.sources %}{{ source(url, url.split('/')[2]|replace('www.', '')) }} {% endfor %}
+    {{ reports(item) }}</div>
+  </article>
+  {% endfor %}
+{% endmacro %}
+{% set terms = {'first': 'Trump I', 'between': 'Entre les mandats' if fr else 'Between terms', 'second': 'Trump II'} %}
+{% set timing = {'before': 'Avant' if fr else 'Before', 'same_day': 'Le jour même' if fr else 'Same day', 'after': 'Après' if fr else 'After'} %}
+{% set exits = data.portfolio|selectattr('exit_reported')|list %}
+{% set federal = data.contracts %}
+<section class="capital" data-panel="ready" aria-labelledby="capital-title">
+  <header class="sheet capital-intro">
+    <div>
+      <div class="eyebrow">{{ 'Relevé partiel' if fr else 'Partial review' }} · {{ date_label(data.reviewed) }}</div>
+      <h2 id="capital-title">1789 Capital</h2>
+      <p>{{ source(data.partner_source, data.partner) }} {{ 'a rejoint la société de capital-risque en novembre 2024 comme associé.' if fr else 'joined the venture firm as a partner in November 2024.' }}</p>
+    </div>
+    <div class="capital-nav">
+      <a href="#capital-companies"><b>{{ data.portfolio|length }}</b>{{ 'sociétés citées' if fr else 'companies listed' }}</a>
+      <a href="#capital-contracts"><b>{{ federal.count if federal else 'N/D' if fr else 'N/A' }}</b>{{ 'contrats directs' if fr else 'prime awards' }}</a>
+      <a href="#capital-exits"><b>{{ exits|length }}</b>{{ 'sorties déclarées' if fr else 'reported exits' }}</a>
+    </div>
+  </header>
+  <div class="capital-jumps">
+    <a href="#capital-links">{{ 'Autres liens documentés' if fr else 'Other documented ties' }} · Trump I ({{ data.first_term|length + data.consultation.members|length }}) · Trump II ({{ data.second_term|length }}) ↓</a>
+    <a href="#capital-listings">{{ 'Cotations et Form 4' if fr else 'Listings and Form 4' }} ↓</a>
+    <a href="/api/trump?level=capital">API JSON ↗</a>
+  </div>
+  <section id="capital-contracts" aria-labelledby="capital-contract-title">
+    <h3 id="capital-contract-title">{{ 'Contrats signés avant et après l’annonce du financement' if fr else 'Federal contracts signed before and after the funding announcement' }}</h3>
+    {% if federal %}
+    <p>{{ federal.companies|length }} / {{ data.portfolio|length }} {{ 'sociétés vérifiées dans USAspending' if fr else 'companies reviewed in USAspending' }} · {{ date_label(federal.since) }} → {{ date_label(federal.through) }}.</p>
+    <p>{{ 'Les montants regroupent les engagements nets révisés par date de signature. La date réelle de l’investissement peut précéder l’annonce. Les contrats du premier mandat sont antérieurs à la création de' if fr else 'Revised net obligations are grouped by signature date. Investments may predate announcements. First-term contracts predate the formation of' }} {{ source(data.fund_i.source, '1789 Capital Fund I') }} ({{ data.fund_i.formed }}).</p>
+    <div class="capital-cards">
+      {% for company in federal.companies %}
+      {% set event = data.announcements[company.name] %}
+      <article class="sheet">
+        <h4>{{ company.name }}</h4>
+        {{ source(event.source, 'Annonce du financement' if fr else 'Funding announcement') }} · {{ date_label(event.date) }}
+        <div class="capital-stats">
+        {% for key, label in timing.items() %}
+          {% set group = company.by_announcement[key] %}
+          {% if key != 'same_day' or group.count %}
+          <div>{{ label }}<b>{{ evidence_amount(group.net_usd, fr, compact=True) if group.count else '0 contrat' if fr else 'No awards' }}</b>
+            {% if group.count %}{{ group.count }} {{ 'contrat' if fr else 'award' }}{{ 's' if group.count > 1 }}{% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+        </div>
+        {% if event.participation_source %}
+          <p>{{ source(event.participation_source, 'ProPublica') }} {{ 'rattache l’entrée de 1789 au tour de juillet 2025. Hadrian cite le fonds lors du' if fr else 'links 1789’s first investment to the July 2025 round. Hadrian named the firm in the' }}
+          {{ source(event.follow_on_source, 'tour suivant' if fr else 'next round') }} · {{ date_label(event.follow_on_date) }}.</p>
+        {% endif %}
+        {% for key, label in terms.items() %}
+          {% set group = company.by_term[key] %}
+          <div class="capital-line"><span>{{ label }} · {{ group.count }}</span>
+            <strong>{{ evidence_amount(group.net_usd, fr) if group.count else 'Aucun contrat' if fr else 'No awards' }}</strong></div>
+        {% endfor %}
+        <details>
+          <summary>{{ company.awards|length }} {{ 'contrat' if fr else 'award' }}{{ 's' if company.awards|length > 1 }} · USAspending</summary>
+          <p>{{ company.recipient }} · UEI {{ company.uei }}</p>
+          {% for award in company.awards %}
+          <div class="capital-line">
+            <span>{{ date_label(award.date) }} · {{ 'NASA' if award.agency == 'National Aeronautics and Space Administration' else award.agency }}<br>
+              {{ source(award.source, award.number) }}</span>
+            <span>{{ evidence_amount(award.amount_usd, fr) }}<small>{{ timing[award.timing] }} · {{ terms[award.term] }}</small></span>
+          </div>
+          {% endfor %}
+        </details>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p>{{ 'Contrats indisponibles. Le relevé n’a pas pu être vérifié.' if fr else 'Contracts unavailable. The snapshot could not be verified.' }}</p>
+    {% endif %}
+  </section>
+  <details id="capital-portfolio" class="sheet capital-box">
+    <summary>{{ 'Portefeuille publié' if fr else 'Published portfolio' }} · {{ data.portfolio|length }} {{ 'sociétés dont' if fr else 'companies including' }} {{ exits|length }} {{ 'sorties' if fr else 'exits' }}</summary>
+    <p id="capital-companies">1789 Capital Fund I, LP · {{ source(data.fund_i.source, 'SEC Form D') }} · {{ 'Constitution en' if fr else 'Formed in' }} {{ data.fund_i.formed }} · {{ 'Première souscription' if fr else 'First sale' }} {{ date_label(data.fund_i.first_sale) }}.</p>
+    <p>{{ source(data.portfolio_source, '1789 Capital') }} · {{ 'Le gestionnaire indique les sorties sans les dater. Le poids et la détention actuelle des autres lignes restent inconnus.' if fr else 'The manager flags exits without dates. Current ownership and weights for the other names are unknown.' }}</p>
+    <p id="capital-exits"><strong>{{ 'Sorties signalées' if fr else 'Reported exits' }}</strong> · {{ exits|map(attribute='name')|join(' · ') }}</p>
+    <p>{{ data.portfolio|rejectattr('exit_reported')|map(attribute='name')|join(' · ') }}</p>
+    <h4>{{ 'Financements documentés' if fr else 'Documented funding rounds' }}</h4>
+    {% for name, event in data.announcements.items() %}
+      <div class="capital-line">{{ source(event.source, name) }} {{ date_label(event.date) }}</div>
+    {% endfor %}
+  </details>
+  <section class="sheet capital-box" id="capital-listings">
+    <h3>{{ 'Premières cotations et déclarations individuelles' if fr else 'First trading dates and individual disclosures' }}</h3>
+    {% for item in data.listings %}
+      <div class="capital-line">{{ source(item.source, item.name ~ ' · ' ~ item.ticker) }}
+        <span>Nasdaq · {{ date_label(item.first_trade) }}</span></div>
+    {% endfor %}
+    <p>{{ 'Ces dates ne permettent pas de dater les sorties de 1789. Les Form 4 ci-dessous décrivent des opérations personnelles.' if fr else 'Listing dates do not establish when 1789 exited. The Form 4 records below describe individual transactions.' }}</p>
+    {% for item in data.form4 %}
+      <div class="capital-line">
+        <div><strong>{{ item.owner }} · {{ item.issuer }} ({{ item.ticker }})</strong><br>
+          {{ date_label(item.date) }} ·
+          {% if item.code == 'S' %}
+            {{ 'Vente de' if fr else 'Sale of' }} {{ count(item.shares) }} {{ 'actions, plan 10b5-1 du' if fr else 'shares under a 10b5-1 plan adopted' }} {{ date_label(item.plan_adopted) }}.
+          {% elif item.code == 'A' %}
+            {{ 'Attribution de' if fr else 'Grant of' }} {{ count(item.unvested_rsus) }} {{ 'unités d’actions conditionnelles, hors portefeuille publié.' if fr else 'unvested RSUs, outside the published portfolio.' }}
+          {% endif %}
+        </div>
+        <span>{{ source(item.source, 'Form 4 · ' ~ item.code) }}<small>{{ 'Dépôt' if fr else 'Filed' }} {{ date_label(item.filed) }}</small></span>
+      </div>
+    {% endfor %}
+  </section>
+  <section id="capital-links" class="sheet capital-box">
+    <div class="eyebrow">{{ 'Autres gestionnaires' if fr else 'Other managers' }} · Trump I · 2017–2021</div>
+    <h3>{{ 'Premier mandat et parcours des responsables' if fr else 'First term and officials’ careers' }}</h3>
+    <p>{{ 'Chaque date correspond à un événement public. Le lien peut passer par un ancien employeur. Les dépôts 13F identifient le déclarant juridique et ne préjugent pas de son éligibilité au classement.' if fr else 'Dates refer to the events described. An appointment does not imply endorsement by a former employer. The 13F links identify the legal filer.' }}</p>
+    {{ people(data.first_term) }}
+    <h4>{{ 'Consultation économique de 2020' if fr else '2020 economic consultation' }}</h4>
+    <p>{{ source(data.consultation.source, 'Maison-Blanche' if fr else 'White House') }} · {{ date_label(data.consultation.event_date) }}.
+    {{ 'Les six dirigeants figurent dans les groupes de relance annoncés par la Maison-Blanche. Leur présence sur la liste ne confirme ni une participation effective ni un soutien politique.' if fr else 'Six names on the economic revival roster. Listing alone establishes neither participation nor political support.' }}</p>
+    <div class="capital-cards">
+      {% for item in data.consultation.members %}
+        <div class="capital-member"><strong>{{ item.firm }}</strong> · {{ item.person }} {{ reports(item) }}</div>
+      {% endfor %}
+    </div>
+    <div class="eyebrow">Trump II · {{ 'depuis 2025' if fr else 'since 2025' }}</div>
+    <h3>{{ 'Deuxième mandat' if fr else 'Second term' }}</h3>
+    {{ people(data.second_term) }}
+  </section>
+  <details id="method" class="about-data">
+    <summary>{{ 'Périmètre et dates' if fr else 'Scope and dates' }}</summary>
+    {% if fr %}
+    <p>Les participations, les cotations, les Form 4 et les liens institutionnels font l’objet d’une revue datée et partielle. Ils ne modifient ni les 37 déclarants, ni les scores. Un 13F décrit des positions à la fin du trimestre.</p>
+    <p>USAspending couvre ici les contrats principaux des bénéficiaires identifiés par UEI, hors filiales, prêts et subventions. Les périodes sont de durées différentes. Chaque contrat compte une fois, à la date de signature. Les engagements nets incluent les révisions disponibles à la date du relevé. Ils diffèrent des paiements et des plafonds. Le premier mandat s’arrête le 20 janvier 2021 exclu, le deuxième commence le 20 janvier 2025. Une proximité de dates ne démontre aucun lien causal.</p>
+    {% else %}
+    <p>Holdings, listings, Form 4 records and institutional ties are a dated, partial review. They leave the 37 filers and scores unchanged. Form 13F reports quarter-end holdings.</p>
+    <p>USAspending coverage is limited to direct prime contracts matched by recipient UEI, excluding subsidiaries, loans and grants. Period lengths vary. Each award counts once at signature. Net obligations include revisions available at review and differ from payments and ceilings. The first term ends before January 20, 2021, and the second begins on January 20, 2025. Timing alone does not establish causality.</p>
+    {% endif %}
+  </details>
+</section>
