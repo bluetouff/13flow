@@ -63,12 +63,17 @@ def protected():
             signal.signal(sig, prior)
 
 
-def probe(address, revision, run, *, socket=None, screen=None):
-    def get(path):
+def probe(address, revision, run, *, socket=None, screen=None, warmup=False):
+    def get(path, seconds=12):
         args = ("--unix-socket", socket) if socket else ()
-        data = run("curl", "-qfsS", "--max-time", "12", "--max-filesize", "5000000",
-                   *args, "-w", "%{http_code}", address + path, capture=True, user="flowapp",
-                   stderr=subprocess.DEVNULL)
+        try:
+            data = run("curl", "-qfsS", "--max-time", str(seconds), "--max-filesize", "5000000",
+                       *args, "-w", "%{http_code}", address + path, capture=True, user="flowapp",
+                       stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError as exc:
+            if socket:
+                raise RuntimeError(f"Sonde privée {path} en échec (curl {exc.returncode})") from None
+            raise
         require(data.endswith(b"200"))
         if screen and screen(data[:-3].decode()):
             raise PermissionError("Public output rejected")
@@ -76,6 +81,15 @@ def probe(address, revision, run, *, socket=None, screen=None):
 
     version = json.loads(get("/api/version"))
     require(version["git_sha"] == revision and version["public_state"] == "LIVE")
+    if warmup:
+        # A code change invalidates the live projection. Populate the two shared
+        # read models once, on the private worker only, before the timed checks.
+        require(socket and screen)
+        for route in ("/alternatives", "/trust-artifact"):
+            start = time.monotonic()
+            require(b"<footer" in get(route, seconds=90))
+            print(f"Préchauffage privé {route} {time.monotonic() - start:.1f} s", flush=True)
+        return
     if screen:
         for route in ("/alternatives", "/trust-artifact", "/fr/alternatives", "/fr/trust-artifact"):
             require(b"<footer" in get(route))
@@ -94,6 +108,22 @@ def await_ready(check, alive, timeout=60):
     raise RuntimeError("Service non prêt")
 
 
+def check_candidate(proc, sock, revision, run, screen):
+    def listening():
+        require(sock.is_socket())
+        probe("http://localhost", revision, run, socket=sock)
+
+    start = time.monotonic()
+    try:
+        await_ready(listening, lambda: proc.poll() is None, timeout=150)
+    except RuntimeError:
+        reason = "délai dépassé" if proc.poll() is None else "processus arrêté"
+        raise RuntimeError(f"Démarrage privé non validé ({reason})") from None
+    print(f"Démarrage privé {time.monotonic() - start:.1f} s", flush=True)
+    probe("http://localhost", revision, run, socket=sock, screen=screen, warmup=True)
+    probe("http://localhost", revision, run, socket=sock, screen=screen)
+
+
 def candidate(stage, app, data, revision, run):
     account = pwd.getpwnam("flowapp")
     screen = runpy.run_path(str(stage / "deploy/check_public_output.py"))["contains_private_details"]
@@ -105,14 +135,13 @@ def candidate(stage, app, data, revision, run):
         env = dict(PATH=os.defpath, HOME=tmp, TMPDIR=tmp, SMARTMONEY_DB_READONLY="1", SMARTMONEY_OPEN="1",
                    SMARTMONEY_CACHE_DIR=str(data), SMARTMONEY_DB=str(data / "13flow.db"),
                    SMARTMONEY_GIT_SHA=revision, PYTHONDONTWRITEBYTECODE="1")
-        with subprocess.Popen([app / ".venv/bin/gunicorn", "--workers", "1", "--bind",
+        with subprocess.Popen([app / ".venv/bin/gunicorn", "--workers", "1", "--timeout", "100", "--bind",
                                "unix:" + str(sock), "--umask", "63", "wsgi:app"],
                               cwd=stage, env=env, user=account.pw_uid, group=account.pw_gid,
                               extra_groups=[], start_new_session=True, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL) as proc:
             try:
-                await_ready(lambda: probe("http://localhost", revision, run, socket=sock, screen=screen),
-                            lambda: proc.poll() is None)
+                check_candidate(proc, sock, revision, run, screen)
             finally:
                 proc.terminate()
                 try:

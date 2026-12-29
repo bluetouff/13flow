@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,6 +96,75 @@ def test_candidate_rejects_private_body_without_echoing_it(capsys):
         rolling.probe("", OLD, fake)
 
 
+def test_slow_candidate_warms_once_then_checks_both_languages(monkeypatch):
+    elapsed = 0
+    requests = []
+    proc = SimpleNamespace(poll=lambda: None)
+    sock = SimpleNamespace(is_socket=lambda: elapsed >= 75)
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(rolling, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+
+    def run(*args, **kwargs):
+        assert args[args.index("--unix-socket") + 1] is sock and kwargs["user"] == "flowapp"
+        path = args[-1].removeprefix("http://localhost")
+        limit = int(args[args.index("--max-time") + 1])
+        cold = path in ("/alternatives", "/trust-artifact") and (path, 90) not in requests
+        requests.append((path, limit))
+        if cold:
+            assert limit > 40
+            advance(40)
+        if path == "/api/version":
+            return json.dumps(dict(git_sha=NEW, public_state="LIVE")).encode() + b"200"
+        return b"<footer>200"
+
+    rolling.check_candidate(proc, sock, NEW, run, lambda body: False)
+    assert [path for path, limit in requests if limit > 12] == ["/alternatives", "/trust-artifact"]
+    assert requests[-5:] == [(path, 12) for path in (
+        "/api/version", "/alternatives", "/trust-artifact", "/fr/alternatives", "/fr/trust-artifact")]
+
+
+@pytest.mark.parametrize("failure", ["private", "timeout", "wrong-sha", "missing-footer"])
+def test_candidate_rejects_failed_warmup_or_final_check(failure, capsys):
+    proc = SimpleNamespace(poll=lambda: None)
+    sock = SimpleNamespace(is_socket=lambda: True)
+    warmed = False
+
+    def run(*args, **kwargs):
+        nonlocal warmed
+        if args[-1].endswith("/api/version"):
+            sha = OLD if warmed and failure == "wrong-sha" else NEW
+            return json.dumps(dict(git_sha=sha, public_state="LIVE")).encode() + b"200"
+        if not warmed:
+            if failure == "private":
+                return b"<footer>private-canary200"
+            if failure == "timeout":
+                raise subprocess.CalledProcessError(28, ["private-canary"])
+            warmed = True
+        if failure == "missing-footer" and args[-1].endswith("/fr/trust-artifact"):
+            return b"200"
+        return b"<footer>200"
+
+    with pytest.raises(PermissionError if failure == "private" else RuntimeError) as err:
+        rolling.check_candidate(proc, sock, NEW, run, lambda body: "private-canary" in body)
+    if failure == "timeout":
+        assert "/alternatives" in str(err.value) and "curl 28" in str(err.value)
+    assert "private-canary" not in str(err.value) + str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("exited", [True, False])
+def test_candidate_startup_stays_bounded(exited, monkeypatch):
+    ticks = iter([0, 0, 151])
+    monkeypatch.setattr(rolling, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    proc = SimpleNamespace(poll=lambda: 1 if exited else None)
+    sock = SimpleNamespace(is_socket=lambda: False)
+    with pytest.raises(RuntimeError, match="processus arrêté" if exited else "délai dépassé"):
+        rolling.check_candidate(proc, sock, NEW, None, None)
+
+
 def test_candidate_socket_is_private_and_outside_operator_tempdir(tmp_path, monkeypatch):
     private = tmp_path / "operator-only"
     private.mkdir(mode=0o700)
@@ -111,6 +181,7 @@ def test_candidate_socket_is_private_and_outside_operator_tempdir(tmp_path, monk
         assert home.stat().st_mode & 0o777 == 0o700
         assert owned == [(str(home), user, group)]
         assert "unix:" + str(home / "probe.sock") in command
+        assert int(command[command.index("--timeout") + 1]) > 90
         raise InterruptedError("stop before launching")
 
     monkeypatch.setattr(subprocess, "Popen", inspect)
