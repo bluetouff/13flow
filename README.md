@@ -10,7 +10,7 @@ for the threat model and audit.
 
 ## Setup
 ```bash
-pip install -r requirements.txt   # or: pip install requests defusedxml flask
+python -m pip install -r requirements.txt
 export SEC_UA="SmartMoney/1.0 you@example.com"   # SEC requires a contact email or 403s you
 export OPENFIGI_APIKEY="..."                       # optional, free; lifts FIGI rate limits
 python run.py --list                 # tracked funds
@@ -45,7 +45,7 @@ hard-maps stubborn names at top confidence.
 ## Dashboard (web UI)
 A read-only Flask API exposes the store as JSON, and a single-file dashboard consumes it.
 ```bash
-pip install flask
+python -m pip install -r requirements.txt
 python -m smartmoney.api --db smartmoney.db            # serves http://localhost:5000
 python -m smartmoney.api --db smartmoney.db --value     # also enable live valuation (stooq)
 ```

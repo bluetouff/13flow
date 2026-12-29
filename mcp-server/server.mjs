@@ -14,10 +14,6 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod';
 import { AgentTelemetry } from './telemetry.mjs';
 
 function booleanEnv(name, fallback = false) {
@@ -182,6 +178,17 @@ if (X402.enabled && !(X402.payTo && X402.facilitator && INTERNAL_PRO_TOKEN)) {
   throw new Error('x402 was enabled without payTo, facilitator and internal Pro token');
 }
 
+// Reject invalid configuration before loading the SDK and its dependencies.
+const CURRENT_SHA = activeGitSha();
+const [
+  { McpServer, ResourceTemplate }, { StreamableHTTPServerTransport }, { ErrorCode, McpError }, { z },
+] = await Promise.all([
+  import('@modelcontextprotocol/sdk/server/mcp.js'),
+  import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+  import('@modelcontextprotocol/sdk/types.js'),
+  import('zod'),
+]);
+
 const PREMIUM_TOOLS = new Set(PRO_TOOLS_ENABLED
   ? ['pro.list_funds', 'pro.get_fund', 'pro.get_data_quality']
   : []);
@@ -221,7 +228,6 @@ function activeGitSha() {
   }
 }
 
-const CURRENT_SHA = activeGitSha();
 const SHA_STATUS = /^[0-9a-f]{40}$/i.test(CURRENT_SHA) ? 'verified-hex' : 'unknown';
 const SERVER_INFO = {
   name: '13flow.eu',

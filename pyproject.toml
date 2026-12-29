@@ -11,8 +11,11 @@ description = "Smart-money 13F superinvestor tracker (EDGAR parsing, portfolios,
 requires-python = ">=3.10"
 dependencies = [
     "requests>=2.31",
+    "certifi>=2026.10.18",
+    "urllib3>=2.8.0",
     "defusedxml>=0.7",
     "flask>=3.0",
+    "werkzeug>=3.1.9",
 ]
 
 [project.optional-dependencies]

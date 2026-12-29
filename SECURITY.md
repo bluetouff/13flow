@@ -20,7 +20,7 @@ code, and the fixed ones have regression tests in `tests/test_security_offline.p
 | 1 | High | Flask `debug=True` on the runner — Werkzeug debugger is RCE if exposed | **Fixed** — `debug=False`, binds `127.0.0.1` by default, warns on non-local bind |
 | 2 | High | SSRF: webhook delivery POSTed to any user-supplied URL (cloud metadata, internal services) | **Fixed** — `netsec.validate_public_url` blocks loopback/private/link-local/reserved IPs + `localhost`/`.internal`/`.local`; checked at subscribe time and at send; redirects disabled |
 | 3 | High | XSS: dashboard rendered API/filing strings into `innerHTML` unescaped | **Fixed** — `esc()` HTML-escapes every dynamic field (issuer, label, manager, ticker, cusip, target, …) |
-| 4 | Med | XML parsing via stdlib ElementTree — billion-laughs / XXE exposure | **Fixed** — prefers `defusedxml`; hardened fallback refuses DTD/ENTITY + size cap |
+| 4 | Med | XML parsing via stdlib ElementTree — billion-laughs / XXE exposure | **Fixed** — requires `defusedxml` with DTDs, entities and external references forbidden, plus input size limits |
 | 5 | Med | Email header injection via recipient/subject (CRLF) | **Fixed** — `validate_email_recipient` rejects CRLF/control chars; `EmailMessage` + subject CRLF-stripped; verified TLS context |
 | 6 | Med | Massive API key sent in URL query string (leaks to logs/proxies/Referer) | **Fixed** — moved to `Authorization: Bearer` header |
 | 7 | Med | No authn/authz on the API; `Tier` was caller-asserted, not server-enforced | **Fixed** — full accounts/sessions system; tier read from the DB user row; paid features gated server-side (see below) |
@@ -76,7 +76,8 @@ The Pro API is intentionally separate from browser sessions. It is disabled unle
 
 Operational requirements:
 - Put `SMARTMONEY_PRO_DB` outside the code tree, owned by the dedicated `flowpro` service
-  user, mode `0640` or as restrictive as your backup/ops model allows.
+  user, mode `0640` or stricter. New stores are created with mode `0600`.
+  Existing stores retain their operator-managed permissions.
 - Set `SMARTMONEY_PRO_KEY_PEPPER` to a long random server-only secret in
   `/etc/13flow/13flow-pro.env`, set `SMARTMONEY_PRO_REQUIRE_KEY_PEPPER=1`, and never commit
   or print that pepper. Keep `SMARTMONEY_PRO_ACCEPT_LEGACY_SHA256_KEYS=0` after rotation so
@@ -145,7 +146,7 @@ The dormant optional x402 profile is not approved for the public Registry daemon
 external facilitator requires a separate unit, egress policy and security review.
 
 ## Deployment hardening checklist
-- [ ] `pip install defusedxml` (activates the strongest XML parse path).
+- [ ] Install the declared dependencies, including the required `defusedxml` parser.
 - [ ] Run the API behind auth + TLS (reverse proxy); never `--host 0.0.0.0` without it.
 - [ ] Keep `debug=False` (default). Never enable the Werkzeug debugger in production.
 - [ ] Put outbound webhook/email traffic behind an **egress allowlist/proxy** — this closes
@@ -229,10 +230,10 @@ surface. `SMARTMONEY_OPEN=1` is retained for compatibility.
 - **The web process cannot write the DB.** `SMARTMONEY_DB_READONLY=1` opens SQLite
   `mode=ro`; filesystem ownership (ingest user writes, web user reads) enforces it again. The
   ingest job runs separately and checkpoints the WAL so the served file is self-contained.
-- **Hardened error surface.** Bad query params (e.g. `min_funds=abc`) return a uniform JSON
-  **400**, not a 500; all `HTTPException`s render as `{"error": …}` and any uncaught
-  exception is logged and returned as a generic JSON **500** — no stack traces, no HTML error
-  pages, no framework/version leakage.
+- **Hardened error surface.** Invalid query parameters return JSON **400**.
+  HTTP errors use the `{"error": …}` format. For unhandled failures the application
+  logs the exception type and returns a generic JSON **500** without the exception
+  message or stack trace.
 - **systemd sandbox + TLS reverse proxy.** See `deploy/` — non-root service,
   `ProtectSystem=strict`, no capabilities, `MemoryDenyWriteExecute`, syscall allow-list;
   bound to `127.0.0.1` behind Apache TLS with HSTS.

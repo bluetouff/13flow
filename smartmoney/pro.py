@@ -274,6 +274,16 @@ class APIKey:
 
 class ProAPIStore:
     def __init__(self, path: str):
+        # SQLite derives its WAL and shared-memory modes from the main file.
+        # Protect new stores before opening them, without changing the process
+        # umask or the operator's permissions on an existing store.
+        if path and path != ":memory:":
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode = WAL")

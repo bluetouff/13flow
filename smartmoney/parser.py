@@ -16,13 +16,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-# Prefer defusedxml (blocks XXE, entity-expansion / billion-laughs, external DTDs).
-# Fall back to a hardened stdlib path that refuses any DTD/ENTITY declaration.
-try:
-    from defusedxml.ElementTree import fromstring as _safe_fromstring  # type: ignore
-    _HAVE_DEFUSED = True
-except ImportError:  # pragma: no cover - depends on environment
-    _HAVE_DEFUSED = False
+from defusedxml.ElementTree import fromstring as _safe_fromstring
 
 # 13F info tables are bounded; cap input to stop a hostile/oversized payload up front.
 _MAX_XML_BYTES = 64 * 1024 * 1024
@@ -31,16 +25,9 @@ _MAX_XML_BYTES = 64 * 1024 * 1024
 def _parse_xml(xml: str) -> ET.Element:
     if xml is None:
         raise ValueError("empty XML")
-    if len(xml.encode("utf-8", "ignore")) > _MAX_XML_BYTES:
+    if len(xml.encode("utf-8")) > _MAX_XML_BYTES:
         raise ValueError("XML exceeds size limit")
-    if _HAVE_DEFUSED:
-        return _safe_fromstring(xml)
-    # Hardened fallback: ElementTree resolves no external entities, but a DTD with
-    # internal entity definitions still enables billion-laughs. Refuse them outright.
-    head = xml[:4096].upper()
-    if "<!DOCTYPE" in head or "<!ENTITY" in head:
-        raise ValueError("XML DTD/ENTITY declarations are not allowed")
-    return ET.fromstring(xml)
+    return _safe_fromstring(xml, forbid_dtd=True, forbid_entities=True, forbid_external=True)
 
 
 @dataclass

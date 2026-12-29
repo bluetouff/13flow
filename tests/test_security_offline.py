@@ -82,7 +82,53 @@ def test_xml_normal_still_parses():
     assert len(rows) == 1 and rows[0].cusip == "037833100"
 
 
+@pytest.mark.parametrize("kind", ["13f", "form4"])
+def test_sec_xml_requires_no_dtd_and_observes_byte_limit(kind, monkeypatch):
+    from defusedxml.common import DTDForbidden
+    from smartmoney import forms4, parser
+
+    module, parse = ((parser, parser._parse_xml) if kind == "13f"
+                     else (forms4, forms4._safe_xml))
+    with pytest.raises(DTDForbidden):
+        parse("<!DOCTYPE report><report/>")
+    document = "<report>été</report>"
+    size = len(document.encode("utf-8"))
+    monkeypatch.setattr(module, "_MAX_XML_BYTES", size)
+    assert parse(document).text == "été"
+    if kind == "form4":
+        assert parse(document.encode("utf-8")).text == "été"
+    with pytest.raises(ValueError, match="size limit"):
+        parse(document + " ")
+
+
 # ---- API input validation + headers --------------------------------------
+def test_api_failure_keeps_exception_details_private(tmp_path, caplog, monkeypatch):
+    from smartmoney.api import _StoreConfluence, create_app
+
+    db = str(tmp_path / "empty.db")
+    app = create_app(db)
+    marker = "private-error-detail"
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError(marker)
+
+    app.add_url_rule("/test-error", view_func=unavailable)
+    client = app.test_client()
+    response = client.get("/test-error")
+    assert response.status_code == 500
+    assert response.get_json() == {"error": "internal_error"}
+    assert "no-store" in response.headers["Cache-Control"]
+    monkeypatch.setattr("requests.get", unavailable)
+    assert _StoreConfluence(db, "test")._issuer_index() == {}
+    monkeypatch.setattr("smartmoney.confluence_cache.database_stamp", unavailable)
+    dashboard = client.get("/app")
+    assert dashboard.status_code == 200 and marker not in dashboard.get_data(as_text=True)
+    assert marker not in caplog.text
+    for event in ("unhandled error", "SEC issuer index fetch failed",
+                  "dashboard live-status injection failed"):
+        assert any(event in msg and "RuntimeError" in msg for msg in caplog.messages)
+
+
 def test_api_validation_and_headers():
     flask = pytest.importorskip("flask")  # noqa: F841
     from smartmoney.api import create_app
@@ -130,6 +176,15 @@ def test_mcp_modsecurity_parser_bug_is_bounded_without_disabling_inspection():
 
 def test_dependency_security_floors_are_pinned():
     root = Path(__file__).resolve().parents[1]
+    requirements = {
+        line.partition("#")[0].strip()
+        for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    }
+    project = (root / "pyproject.toml").read_text(encoding="utf-8")
+    for minimum in ("certifi>=2026.10.18", "urllib3>=2.8.0", "werkzeug>=3.1.9"):
+        assert minimum in requirements
+        assert f'"{minimum}"' in project
+
     package = json.loads(
         (root / "mcp-server" / "package.json").read_text(encoding="utf-8")
     )

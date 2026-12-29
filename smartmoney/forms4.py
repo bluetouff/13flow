@@ -38,31 +38,21 @@ from email.utils import parsedate_to_datetime
 from typing import Iterable, Optional
 
 import requests
-
-try:  # hardened XML; falls back loudly rather than parsing untrusted XML unsafely
-    from defusedxml.ElementTree import fromstring as _xml_fromstring
-    _HAVE_DEFUSED = True
-except Exception:  # pragma: no cover - defusedxml is a declared dependency
-    from xml.etree.ElementTree import fromstring as _xml_fromstring  # noqa: S405
-    _HAVE_DEFUSED = False
+from defusedxml.ElementTree import fromstring as _xml_fromstring
 
 # Form 4 ownership docs are tiny; cap input up front to stop a hostile/oversized payload.
 _MAX_XML_BYTES = 8 * 1024 * 1024
 
 
 def _safe_xml(data):
-    """Parse untrusted EDGAR XML. Uses defusedxml when available; otherwise enforces a
-    size cap and refuses any DTD/ENTITY declaration (billion-laughs / XXE) before parsing."""
+    """Parse bounded EDGAR documents without DTDs or entity declarations."""
     raw = data.encode("utf-8") if isinstance(data, str) else data
     if raw is None or len(raw) == 0:
         raise ValueError("empty XML")
     if len(raw) > _MAX_XML_BYTES:
         raise ValueError("XML exceeds size limit")
-    if not _HAVE_DEFUSED:
-        head = raw[:4096].upper()
-        if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
-            raise ValueError("XML DTD/ENTITY declarations are not allowed")
-    return _xml_fromstring(raw)
+    return _xml_fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+
 
 WWW_HOST = "https://www.sec.gov"
 DATA_HOST = "https://data.sec.gov"

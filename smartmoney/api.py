@@ -214,7 +214,7 @@ class _StoreConfluence:
                 self._issuer_ciks = index
             except Exception as e:   # pragma: no cover - network
                 app_logger = __import__("logging").getLogger("smartmoney.api")
-                app_logger.warning("SEC issuer index fetch failed: %s", e)
+                app_logger.warning("SEC issuer index fetch failed (%s)", type(e).__name__)
         return self._issuer_ciks
 
     def _institutional(self, issuer_index: dict | None = None):
@@ -1587,7 +1587,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     @app.errorhandler(Exception)
     def _json_unhandled(e):
-        app.logger.exception("unhandled error")
+        app.logger.error("unhandled error (%s)", type(e).__name__)
         return jsonify({"error": "internal_error"}), 500
 
     # ---- fund cards -----------------------------------------------------
@@ -7239,7 +7239,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             status = _dashboard_live_status(*_market_stamp())
             is_live = status["src_text"] == "LIVE · EDGAR"
         except Exception as e:  # noqa: BLE001
-            app.logger.warning("dashboard live-status injection failed: %s", e)
+            app.logger.warning("dashboard live-status injection failed (%s)", type(e).__name__)
             is_live = False
             status = {
                 "src_text": "VERIFYING DATA",
@@ -10300,7 +10300,9 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
         if filename not in {"site.css", "site.js", "cockpit.css", "confluence.js", "mark.svg", "flow.svg",
                             "trump-tracker.webp"}:
             abort(404)
-        return send_from_directory(os.path.join(APP_ROOT, "assets", "ui"), filename)
+        # Minimal systems may lack a WebP entry in their MIME database.
+        mimetype = "image/webp" if filename == "trump-tracker.webp" else None
+        return send_from_directory(os.path.join(APP_ROOT, "assets", "ui"), filename, mimetype=mimetype)
 
     @app.get("/assets/fonts/<path:filename>")
     def font_asset(filename):

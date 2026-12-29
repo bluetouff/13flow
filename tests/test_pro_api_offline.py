@@ -4,7 +4,9 @@ Offline Pro API tests: API-key auth, scopes, persistent rate limits, and audit.
 
 import csv
 import io
+import os
 import sqlite3
+import stat
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,6 +35,27 @@ def _client(monkeypatch, tmpdir, *, scopes=("funds:read", "quality:read"),
         monkeypatch.setenv("SMARTMONEY_PRO_MAX_WATCHLISTS_PER_KEY", str(max_watchlists))
     app = create_app(data_db, secure_cookies=False, open_mode=True)
     return app.test_client(), token, key, pro_db
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_new_pro_database_and_wal_are_private(tmp_path):
+    database = tmp_path / "pro.db"
+    with ProAPIStore(str(database)) as store:
+        assert store.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        for suffix in ("", "-wal", "-shm"):
+            path = tmp_path / ("pro.db" + suffix)
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    database.chmod(0o640)
+    with ProAPIStore(str(database)):
+        assert stat.S_IMODE(database.stat().st_mode) == 0o640
+
+
+def test_pro_memory_store_does_not_create_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with ProAPIStore(":memory:") as store:
+        assert store.conn.execute("SELECT COUNT(*) FROM api_keys").fetchone()[0] == 0
+    assert not list(tmp_path.iterdir())
 
 
 def test_pro_api_requires_api_key_and_scope(monkeypatch):

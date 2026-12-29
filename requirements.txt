@@ -1,9 +1,13 @@
 # Core (always needed)
 requests>=2.31
+# Security minimums for the HTTP client dependencies
+certifi>=2026.10.18
+urllib3>=2.8.0
 defusedxml>=0.7          # hardens 13F XML parsing (see SECURITY.md)
 
 # Web dashboard / API
 flask>=3.0
+werkzeug>=3.1.9
 
 # Production server (server install only)
 gunicorn>=21
