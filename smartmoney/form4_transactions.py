@@ -60,10 +60,10 @@ def _role(owner):
     return "director" if flag("isDirector") else ""
 
 
-def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=None):
+def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=None, audit=None, after_day=None):
     """Keep distinct direct lots. Omit ambiguous amendments and related holdings."""
     seen = {}
-    corrections = set()
+    quarantined = set()
     lots = defaultdict(list)
     uncertain = set()
     balances = defaultdict(set)
@@ -92,10 +92,17 @@ def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=No
         if form == "4/A":
             # Quarantine this owner's in-window originals. A partial amendment
             # cannot be distinguished safely from a full replacement by its date alone.
-            corrections.update(accounts)
+            quarantined.update(accounts)
             continue
         if _txt(issuer, "issuerTradingSymbol").upper() != symbol:
             continue
+        if audit is not None and audit.get("multiple_listings") and not audit.get("class_witness"):
+            table = root.find("{*}nonDerivativeTable")
+            if table is not None and any(
+                row.tag.rsplit("}", 1)[-1] in {"nonDerivativeHolding", "nonDerivativeTransaction"}
+                and common_class(_value_of(row, "securityTitle")) == security_class for row in table
+            ):
+                audit["class_witness"] = accession
         plan = _txt(root, "aff10b5One").lower()
         role = _role(owners[0])
         notes = {n.get("id"): " ".join(n.itertext()) for n in root.findall(".//{*}footnote")}
@@ -109,7 +116,14 @@ def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=No
             day = _value_of(row, "transactionDate")
             day = re.sub(r"(Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)$", "", day)
             if calendar_day(day) > calendar_day(filed):
-                raise ValueError("Ownership trade after filing")
+                # There is no reliable replacement date. Quarantine every named
+                # account across filings, including any mirrored direct lots.
+                quarantined.update(accounts)
+                if audit is not None:
+                    audit.setdefault("trade_after_filing", []).append(accession)
+                continue
+            if after_day and day <= after_day:
+                continue
             shares = _quantity(_amount(row, "transactionShares"))
             price = _quantity(_amount(row, "transactionPricePerShare"))
             after = _quantity(_amount(row, "sharesOwnedFollowingTransaction"))
@@ -140,7 +154,7 @@ def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=No
             continue
         by_owner = defaultdict(list)
         for account, meta, purchase, owner, role in candidates:
-            if (account[0] not in corrections and (account[0], purchase.day) not in uncertain
+            if (account[0] not in quarantined and (account[0], purchase.day) not in uncertain
                     and len(balances[account[0], purchase.day, purchase.after]) == 1):
                 by_owner[account[0]].append((meta, purchase, owner, role))
         for account, rows in by_owner.items():

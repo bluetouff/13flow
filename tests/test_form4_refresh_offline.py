@@ -174,3 +174,60 @@ def test_refresh_rotates_past_invalid_issuer_checkpoints_and_respects_sec_pause(
     assert refresh(cache, scope, now=NOW + timedelta(hours=13), sec=sec, shared=shared, own=own, limit=2)[
         "provider_paused"] == 1
     assert not calls
+
+
+def test_post_filing_trade_quarantines_all_named_accounts_only():
+    good = filing(1, 2001)
+    meta, xml = filing(2, 2001, "2026-12-24")
+    early = (meta[0], "2026-11-25", *meta[2:])
+    # Two reporting owners mirror acquisitions in separate filings.
+    extra = "<reportingOwner><rptOwnerCik>2002</rptOwnerCik></reportingOwner>"
+    xml = xml.replace("<nonDerivativeTable>", extra + "<nonDerivativeTable>")
+    for sequence in ([good, (early, xml)], [(early, xml), good]):
+        audit = {}
+        result = reviewed_purchases([*sequence, filing(3, 2002), filing(4, 2003)], cik=CIK,
+                                    symbol=SYMBOL, security_class="common", as_of=TODAY, audit=audit)
+        assert [r.owner for r in result] == ["0000002003"]
+        assert audit == {"trade_after_filing": [meta[0]]}
+
+
+def test_sysco_successor_is_separate_from_predecessor_and_requires_dated_evidence(tmp_path):
+    from smartmoney.form4_identity import SYSCO_CIK, SYSCO_CUSIP
+    client = Form4Client(user_agent="Test contact@example.org", cache_dir=tmp_path / "xml")
+    docs = {}
+    for i, day in enumerate(("2026-12-15", "2026-12-16", "2026-12-17"), 1):
+        meta, xml = filing(i, 2001, day)
+        docs[meta] = xml.replace(CIK, SYSCO_CIK).replace(SYMBOL, "SYY")
+    proof = [(("0001104659-26-137625", "2026-12-16", "8-K12B", "cover.htm"), ""),
+             (("0001140361-26-048879", "2026-12-18", "SCHEDULE 13D", "primary_doc.xml"), "")]
+    data = _submissions("SYY", SYSCO_CIK, [*docs.items(), *proof])
+    data.update(name="Sysco Holdings Corp", tickers=[])
+
+    def sec(url, *, limit, raw=False):
+        if url == SEC_TICKERS:
+            return {"0": {"ticker": "SYY", "cik_str": int(SYSCO_CIK)}}
+        if not raw:
+            assert url.endswith("CIK0002134688.json")
+            return data
+        assert "/data/2134688/" in url
+        return next(v for k, v in docs.items() if k[0].replace("-", "") in url)
+
+    folder = tmp_path / CACHE_DIR
+    folder.mkdir()
+    stats = refresh(folder, {"SYY": {("871829107", "SYSCO", "")}}, now=NOW,
+                    sec=sec, shared=client, own=client, limit=1)
+    assert stats["available"] == 1
+    record = read_evidence(tmp_path, "SYY", TODAY)
+    assert record["cik"] == SYSCO_CIK and record["cusip"] == SYSCO_CUSIP
+    assert [p.day for r in record["reports"] for p in r.purchases] == ["2026-12-17"]
+    assert automatic_note({"ticker": "SYY", "holders": [{"cusip": "871829107"}]}, record) is None
+
+    def resolve(cusip="871829107", day=TODAY):
+        return _issuer(sec, "SYY", SYSCO_CIK, cusip, {"SYSCO"}, "", day, audit={})[0]
+    assert resolve("123456789") == "identity_review"
+    assert resolve(day=date(2026, 12, 17)) == "identity_review"
+    data["tickers"] = ["OTHER"]
+    assert resolve() == "identity_review"
+    data["tickers"] = ["SYY"]
+    data["filings"]["recent"]["accessionNumber"][-1] = "0001140361-26-048880"
+    assert resolve() == "identity_review"

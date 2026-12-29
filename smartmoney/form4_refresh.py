@@ -19,10 +19,15 @@ from .annual_financials_refresh import SEC_DATA, SEC_TICKERS, SUBMISSION_FILE, t
 from .confluence_checkpoint import ConfluenceCheckpoint, ConfluencePending, atomic_json
 from .db import Store
 from .edgar import RateLimiter
+from .form4_identity import (
+    SYSCO_CIK, SYSCO_CLOSE, SYSCO_CUSIP, schedule_proof, share_support, sysco_successor,
+)
 from .form4_insights import CACHE_DIR, MAX_SNAPSHOT_BYTES, MAX_TRADES, _sec, read_json
 from .form4_stock_notes import CASES
 from .form4_transactions import reviewed_purchases
 from .forms4 import Form4Client, _MAX_XML_BYTES
+from .quality import quality_gate_report
+from .registry import active_ciks
 from .trump_evidence_refresh import _raw
 from .trump_identity import issuer_key
 
@@ -65,19 +70,34 @@ def _entries(block, first, today):
             yield accession, filed, form, doc
 
 
-def _issuer(sec, symbol, cik, cusip, names, share_class, today):
+def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None, own=None, audit=None):
     first = today - timedelta(days=89)
     base = SEC_DATA + "/submissions/"
     data = sec(f"{base}CIK{cik}.json", limit=8_000_000)
-    if str(data["cik"]).zfill(10) != cik or symbol not in data["tickers"]:
+    if str(data["cik"]).zfill(10) != cik or not isinstance(data["tickers"], list):
         raise ValueError("Unverified ownership issuer")
     known = CASES.get(symbol)
-    if known and (known["cik"], known["cusip"]) == (cik, cusip):
+    if symbol == "SYY" and cik == SYSCO_CIK and sysco_successor(data, cusip, today):
+        if audit is None:
+            return "identity_review", ()
+        audit.update(successor_from=SYSCO_CLOSE, succession="0001104659-26-137625",
+                     security="0001140361-26-048879")
+        share_class = "common"
+    elif symbol not in data["tickers"] or (symbol == "SYY" and cik == SYSCO_CIK and cusip != SYSCO_CUSIP):
+        return "identity_review", ()
+    elif known and (known["cik"], known["cusip"]) == (cik, cusip):
         share_class = known["security_class"]
     elif issuer_key(data["name"]) in names and (share_class or set(data["tickers"]) == {symbol}):
         share_class = share_class or "common"
     else:
-        return "identity_review", ()
+        if (support is None or support.cusip != cusip or own is None or audit is None
+                or (share_class and support.label != share_class)):
+            return "identity_review", ()
+        proof = schedule_proof(data["filings"]["recent"], cik, support, today, sec, own)
+        if not proof:
+            return "identity_review", ()
+        audit.update(schedule=proof, multiple_listings=set(data["tickers"]) != {symbol})
+        share_class = support.label
     filings = data["filings"]
     older = [part["name"] for part in filings["files"] if calendar_day(part["filingTo"]) >= first]
     if len(older) > _SHARDS:
@@ -139,7 +159,7 @@ def _prune_xml(directory, now):
     return removed
 
 
-def refresh(directory, universe, *, now, sec, shared, own, limit):
+def refresh(directory, universe, *, now, sec, shared, own, limit, support=None):
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     state_path = directory / "_queue.json"
     state = read_json(state_path, 2_000_000)
@@ -162,6 +182,8 @@ def refresh(directory, universe, *, now, sec, shared, own, limit):
                 return Counter(provider_paused=1, scope=len(universe))
             raise
         state.update(index_day=today.isoformat(), index=index)
+    support = support or {}
+    supported_classes = Counter((index[s], item.label) for s, item in support.items() if s in index)
     eligible = {}
     class_count = Counter()
     for symbol, securities in universe.items():
@@ -188,10 +210,17 @@ def refresh(directory, universe, *, now, sec, shared, own, limit):
             if class_count[cik, label] != 1:
                 label = ""
             known = CASES.get(symbol, {})
+            audit = {}
+            share = support.get(symbol)
+            if share and (supported_classes[cik, share.label] != 1 or (classes and classes != {share.label})):
+                share = None
             if len(classes) > 1 and (known.get("cik"), known.get("cusip")) != (cik, cusip):
                 share_class, meta = "identity_review", ()
             else:
-                share_class, meta = _issuer(sec, symbol, cik, cusip, names, label, today)
+                share_class, meta = _issuer(sec, symbol, cik, cusip, names, label, today,
+                                            support=share, own=own, audit=audit)
+                if audit.get("successor_from"):
+                    cusip = SYSCO_CUSIP
             status, reports = share_class, ()
             if not share_class.endswith("_review"):
                 pending = {}
@@ -205,12 +234,17 @@ def refresh(directory, universe, *, now, sec, shared, own, limit):
                     if path := pending.pop(accession, None):
                         own._write_filing_cache(path, xml)
                 reports = reviewed_purchases(documents(), cik=cik, symbol=symbol,
-                                             security_class=share_class, as_of=today, save=save)
+                                             security_class=share_class, as_of=today, save=save,
+                                             audit=audit, after_day=audit.get("successor_from"))
                 status = "available" if reports else "no_eligible_purchase"
+                if audit.get("multiple_listings") and not audit.get("class_witness"):
+                    status, reports = "identity_review", ()
                 if sum(len(r.purchases) for r in reports) > MAX_TRADES:
                     status, reports = "history_review", ()
             snapshot = dict(version=1, symbol=symbol, cik=cik, cusip=cusip, as_of=today.isoformat(),
                             status=status, reports=_receipt(reports))
+            if audit:
+                snapshot["review"] = audit
             if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
                 raise ValueError("Ownership snapshot exceeds size limit")
             atomic_json(directory / f"{symbol}.json", snapshot)
@@ -259,6 +293,9 @@ def main(argv=None):
             return 0
         with Store(str(args.db), read_only=True) as store:
             universe = _universe(store.conn)
+            now = datetime.now(timezone.utc)
+            comparable = quality_gate_report(store, active_ciks=active_ciks())["comparable_ciks"]
+            support = share_support(store.conn, now.astimezone(ZoneInfo("America/New_York")).date(), set(comparable))
         if not universe:
             parser.exit(1, "No tracked share symbols in the selected database.\n")
         # Read original Confluence cache entries without modifying them.
@@ -272,7 +309,7 @@ def main(argv=None):
                 checkpoint.check_budget()
                 data = _raw(session, limiter, url, limit=limit)
                 return data.decode("utf-8") if raw else json.loads(data)
-            stats = refresh(directory, universe, now=datetime.now(timezone.utc), sec=sec,
+            stats = refresh(directory, universe, now=now, sec=sec, support=support,
                             shared=shared, own=own, limit=args.limit)
     print(json.dumps(stats, sort_keys=True))
     return 0
