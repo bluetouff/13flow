@@ -20,7 +20,8 @@ from .edgar import Filing
 from .filing_checks import refresh_units
 from .portfolio import Portfolio
 from .quality import data_quality_report, quality_gate_report
-from .registry import ADDITIONAL_MANAGERS, ARCHIVES, VERIFIED_CIKS, VERIFIED_MANAGERS, Fund, active_ciks, by_label
+from .registry import (ADDITIONAL_MANAGERS, ARCHIVES, TRUMP_CIKS, VERIFIED_CIKS,
+                       VERIFIED_MANAGERS, Fund, active_ciks, by_label)
 from .repair import RepairClient, match_stored, repair_pending, verified_portfolio
 from .tracker import Tracker
 
@@ -315,6 +316,11 @@ def main(argv=None):
         report = expand_registry(store, client, add_funds=args.add_funds)
         print(json.dumps(report), flush=True)
         if args.add_funds:
+            # A quarantined filing remains reviewable. A failed transfer must
+            # stop staging before the expensive Confluence rebuild.
+            profiles = TRUMP_CIKS.intersection(f.cik.zfill(10) for f in ADDITIONAL_MANAGERS)
+            if any(not store.stored_accessions(cik) for cik in profiles):
+                raise ValueError("Missing 13F filings for a new cockpit profile")
             check_watch_expansion(store, path.parent)
             atomic_json(path.parent / ".pending-13f.json", report["pending_ciks"])
 

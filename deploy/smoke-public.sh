@@ -1057,7 +1057,11 @@ for path in /trump /fr/trump; do
       && grep -q 'class="compare-line detail-link"' "$out" \
       && ! grep -qE 'class="compare-detail"|data-group="' "$out" \
       && fetch "$path?section=profiles" "$profiles" \
-      && [[ $(grep -c 'data-group="' "$profiles") == 37 ]]; then
+      && [[ $(grep -c 'data-group="' "$profiles") == 45 ]] \
+      && [[ $(grep -c 'data-group="first_office"' "$profiles") == 2 ]] \
+      && [[ $(grep -c 'data-group="first_fed"' "$profiles") == 1 ]] \
+      && [[ $(grep -c 'data-group="first_employer"' "$profiles") == 1 ]] \
+      && [[ $(grep -c 'data-group="first_roster"' "$profiles") == 4 ]]; then
     ok "$path summary and on-demand profiles"
   else
     bad "$path summary and on-demand profiles" "missing comparison, eager details, or incomplete selection"
@@ -1096,7 +1100,7 @@ s, sectors = data['summary'], data['sectors']
 ok = (
     data['schema'] == '13flow/trump/v1' and data['base'] == 'others'
     and data['periods'] == panel['periods'][:2] and data['observed'] == panel['observed']
-    and 0 < a <= 37 and b > 0 and a + b == panel['funds']
+    and 0 < a <= 45 and b > 0 and a + b == panel['funds']
     and a == len(set(data['selection_ciks'])) and b == len(set(data['other_ciks']))
     and not set(data['selection_ciks']).intersection(data['other_ciks'])
     and data['symbols'] == sum(panel['segments']['all']) and data['rows']
@@ -1427,6 +1431,11 @@ msg = 'Public 13F views disagree.'
 quality="$tmpdir/_api_data-quality.json"
 if [[ -s "$quality" ]]; then
   json_check "Quality gate, comparison scope and snapshots" "$quality" "
+import json, pathlib, re, sys
+directory = pathlib.Path(sys.argv[1]).parent
+cockpit = json.loads((directory / 'trump.json').read_text())
+profiles = [set(re.findall(r'<article id=\"cik-([0-9]{10})\" data-group=', (directory / name).read_text()))
+            for name in ('_trump-profiles.html', '_fr_trump-profiles.html')]
 gate = data['quality_gate']
 trusted = set(gate['trusted_ciks'])
 excluded = set(gate['excluded_ciks'])
@@ -1435,6 +1444,10 @@ windows = {r['window_days']:r['status'] for r in data['confluence_caches']}
 ok = (
     gate['current_quarter'] == data['summary']['current_quarter']
     and bool(comparable) and comparable <= trusted and not trusted & excluded
+    and len(profiles[0]) == 45 and profiles[0] == profiles[1]
+    and profiles[0] <= (trusted | excluded)
+    and set(cockpit['selection_ciks']) == profiles[0] & comparable
+    and set(cockpit['other_ciks']) == comparable - profiles[0]
     and len(trusted | excluded) == gate['summary']['active_funds']
     and not {r['cik'] for r in data['reporting_changes']} & (trusted | excluded)
     and all(r['fund']['cik'] in excluded for r in data['portfolio_warnings'] + data['amendment_warnings']

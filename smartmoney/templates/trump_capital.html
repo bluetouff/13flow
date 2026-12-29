@@ -5,6 +5,7 @@
   {% if item.related_13f %}
     {% set pair = item.related_13f %}
     <div class="capital-reports">{{ source(item.source, pair.filer) if item.source else pair.filer }} · {{ pair.cik }}
+    {% if pair.cik in profiles %}<a href="{{ profile_link(pair.cik) }}">{{ 'Fiche et statut 13F' if fr else 'Profile and 13F status' }} {{ icon('arrow') }}</a>{% endif %}
     {% for filing in pair.reports %}
       {{ source(filing.source, '13F ' ~ ('T' if fr else 'Q') ~ (loop.index + 1) ~ ' 2026') }}
     {% endfor %}</div>
@@ -142,10 +143,10 @@
   <details id="method" class="about-data">
     <summary>{{ 'Périmètre et dates' if fr else 'Scope and dates' }}</summary>
     {% if fr %}
-    <p>Les participations, les cotations, les Form 4 et les liens institutionnels font l’objet d’une revue datée et partielle. Ils ne modifient ni les 37 déclarants, ni les scores. Un 13F décrit des positions à la fin du trimestre.</p>
+    <p>Les participations, les cotations, les Form 4 et les liens institutionnels font l’objet d’une revue datée et partielle. Les liens institutionnels servent à documenter la sélection. Ils ne donnent aucun bonus dans les scores. Un 13F décrit des positions à la fin du trimestre.</p>
     <p>USAspending couvre ici les contrats principaux des bénéficiaires identifiés par UEI, hors filiales, prêts et subventions. Les périodes sont de durées différentes. Chaque contrat compte une fois, à la date de signature. Les engagements nets incluent les révisions disponibles à la date du relevé. Ils diffèrent des paiements et des plafonds. Le premier mandat s’arrête le 20 janvier 2021 exclu, le deuxième commence le 20 janvier 2025. Une proximité de dates ne démontre aucun lien causal.</p>
     {% else %}
-    <p>Holdings, listings, Form 4 records and institutional ties are a dated, partial review. They leave the 37 filers and scores unchanged. Form 13F reports quarter-end holdings.</p>
+    <p>Holdings, listings, Form 4 records and institutional ties are a dated, partial review. Institutional ties document the selection and carry no scoring bonus. Form 13F reports quarter-end holdings.</p>
     <p>USAspending coverage is limited to direct prime contracts matched by recipient UEI, excluding subsidiaries, loans and grants. Period lengths vary. Each award counts once at signature. Net obligations include revisions available at review and differ from payments and ceilings. The first term ends before January 20, 2021, and the second begins on January 20, 2025. Timing alone does not establish causality.</p>
     {% endif %}
   </details>

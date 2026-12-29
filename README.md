@@ -533,8 +533,9 @@ Keep the launching terminal connected until final verification completes.
 
 ### Adding reporting managers
 
-Add verified CIKs to `VERIFIED_MANAGERS` in `smartmoney/registry.py`. The general
-ranking and the 37 profiles in the Trump cockpit have separate membership.
+Limit `ADDITIONAL_MANAGERS` to the new legal filers for the release. Retain
+prior batches in `VERIFIED_MANAGERS`. The general ranking and the Trump
+cockpit share the quality gate. Only documented profiles also enter the cockpit.
 Once the launcher supports `--add-funds`, use it with the full commit containing
 the additions at the tip of main.
 
@@ -544,9 +545,11 @@ sudo /opt/13flow/deploy/13flow-deploy --add-funds "$SHA"
 
 The staged release backs up the market database and works on a copy. It requests
 the latest two reporting periods and their amendments only for verified managers
-with no stored filings. The release stops before publication if any new manager
-lacks two usable comparable quarters. The scheduled 13F sync continues to check
-existing managers for revisions.
+with no stored filings. Managers need two usable consecutive quarters to enter
+the comparison. A new cockpit profile requires filings on file even if the
+quality gate excludes it. The release checks the accepted set against Watch,
+preserves existing exclusions and rejects an entirely ineligible batch.
+The scheduled 13F sync continues to check existing managers for revisions.
 Repeating an already active commit runs verification only.
 
 The first normal Confluence run populates `form4-filings/listings/`. During staging,
@@ -598,9 +601,13 @@ current share positions with the verified 90-day Confluence snapshot for the
 same input fingerprint. These views reuse the published Watch data.
 
 The optional `level=capital` view accepts no other filters. It documents
-1789 Capital, individual disclosures and links across both Trump terms outside
-the 37-filer sample. The dated portfolio, financing announcements, listings
-and Form 4 examples are curated. A listing date does not date a fund exit.
+1789 Capital, individual disclosures and links across both Trump terms.
+The first-term profiles distinguish administration roles, a Federal Reserve
+nomination, a previous employer and a White House consultation roster.
+Only the explicitly registered 13F filers can enter the comparison.
+The Sequoia notice points to SC US (TTGP) and adds no separate portfolio.
+The dated portfolio, financing announcements, listings and Form 4 examples
+are curated. A listing date does not date a fund exit.
 Only direct prime contracts for reviewed recipients can be refreshed separately
 with `--capital-only` on the existing evidence launcher. Each award is counted
 once by signature date relative to the documented financing announcement,
@@ -653,7 +660,7 @@ reports the feed unavailable until the next successful refresh.
 
 For the first code-only deployment on Zen, let the registry activation finish.
 The deployment checks the installed registry and the presence of filings for
-all 37 managers under the release locks, before stopping any service. A single
+all 45 managers under the release locks, before stopping any service. A single
 quarter qualifies for this presence check. Comparison eligibility still comes
 from the Watch panel. After the code deployment, run `sudo /opt/13flow/deploy/refresh-owners.sh`
 to load the named filings and check the public page and API against the snapshot.

@@ -188,7 +188,7 @@ def test_cockpit_renders_dates_links_and_amounts_without_touching_watch(tmp_path
     watch_before = page(api)
     baseline = api.get("/api/trump").json
     original_bytes = hashlib.sha256(db.read_bytes()).digest()
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()
     source = _snapshot(db, today)
     target = tmp_path / trump_evidence.FILE
     target.write_text(json.dumps(trump_evidence.seal(source)))
@@ -343,7 +343,7 @@ def test_collector_reads_existing_panel_and_only_replaces_its_own_snapshot(tmp_p
 
 def test_timeline_leaves_ambiguous_awards_unpublished(tmp_path):
     db = seed(tmp_path)
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()
     report = _snapshot(db, today)
     copy_of = copy.deepcopy(report["issuers"]["AAPL"])
     copy_of["cik"] = "0000789019"

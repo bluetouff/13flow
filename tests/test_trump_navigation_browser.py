@@ -1,6 +1,6 @@
 """Offline regressions for comparison navigation with local Playwright browsers."""
 from copy import deepcopy
-from datetime import date
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from smartmoney import trump_evidence
+from smartmoney.trump_profiles import PROFILES
 from smartmoney.watch_store import refresh
 from tests.test_trump_evidence_offline import _snapshot
 from tests.test_trump_offline import seed
@@ -160,7 +161,12 @@ def test_filings_and_profiles_load_only_on_request(tmp_path, monkeypatch, prefix
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.locator(".comparison-intro a[href*='section=profiles']").click()
         page.wait_for_url("**?section=profiles#profiles")
-        assert page.locator("#profiles article").count() == 37
+        assert page.locator("#profiles article").count() == len(PROFILES)
+        if js_enabled:
+            page.locator("#profiles select").select_option("first_roster")
+            assert page.locator("#profiles article:visible").count() == 4
+            page.locator("#profiles input").fill("Sequoia")
+            assert page.locator("#profiles article:visible").get_attribute("id") == "cik-0001607841"
         assert page.locator(".compare-detail").count() == 0
         assert len(reads) == 3 and len(documents) == (1 if js_enabled else 3)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -174,7 +180,7 @@ def test_comparison_changes_in_place_and_keeps_first_result_visible(tmp_path, mo
     refresh(db, tmp_path)
     api = client(tmp_path, monkeypatch)
     monkeypatch.setattr(trump_evidence, "PAGE_SIZE", 1)
-    source = _snapshot(db, date.today().isoformat())
+    source = _snapshot(db, datetime.now(timezone.utc).date().isoformat())
     other = deepcopy(source["issuers"]["AAPL"])
     other.update(cik="0000789019", name="Second fixture", contracts=None)
     other["purchases"]["events"][0]["shares"] = "10"

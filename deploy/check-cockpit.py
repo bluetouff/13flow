@@ -6,14 +6,14 @@ import sys
 
 
 def verify(path, expected):
-    if len(expected) != 37 or path.is_symlink() or not path.is_file():
-        raise SystemExit("Intégration des 37 fonds non confirmée. Déploiement annulé.")
+    if len(expected) != 45 or path.is_symlink() or not path.is_file():
+        raise SystemExit("Intégration des 45 déclarants non confirmée. Déploiement annulé.")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         present = {row[0] for row in db.execute("SELECT DISTINCT cik FROM filings")}
     count = len(expected.intersection(present))
     if count != len(expected):
-        raise SystemExit(f"Dépôts 13F présents pour {count}/37 fonds. Déploiement annulé.")
-    print("37/37 fonds présents dans la base 13F en lecture seule.")
+        raise SystemExit(f"Dépôts 13F présents pour {count}/{len(expected)} déclarants. Déploiement annulé.")
+    print(f"{count}/{len(expected)} déclarants présents dans la base 13F en lecture seule.")
 
 
 if __name__ == "__main__":
@@ -21,5 +21,5 @@ if __name__ == "__main__":
     sys.path.insert(0, "/opt/13flow")
     from smartmoney import registry
 
-    expected = getattr(registry, "TRUMP_CIKS", getattr(registry, "VERIFIED_CIKS", frozenset()))
+    expected = getattr(registry, "TRUMP_CIKS", frozenset())
     verify(Path("/var/lib/13flow/13flow.db"), expected)

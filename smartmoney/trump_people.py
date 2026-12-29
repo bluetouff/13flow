@@ -62,6 +62,15 @@ PEOPLE = (
     Person("Rick Wurster", "0001889263", ("0000884546",), "Directeur général du groupe", "Group CEO"),
     Person("Khaldoon Al Mubarak", None, ("0001704268",), "Dirigeant du groupe", "Group executive"),
     Person("Carlos Obeid", "0001966902", ("0001704268",), "Directeur financier du groupe", "Group CFO"),
+    # Historical associations only. Do not query Form 4 by name or by manager CIK.
+    Person("Justin Muzinich", None, ("0001618824",), "Ancien président", "Former president"),
+    Person("Randal Quarles", None, ("0001763409", "0001527166"), "Cofondateur de Cynosure, ancien associé de Carlyle",
+           "Cynosure co-founder, former Carlyle partner"),
+    Person("Richard Staropoli", None, ("0001380393",), "Ancien responsable de la sécurité informatique", "Former CISO"),
+    Person("Abigail Johnson", None, ("0000315066",), "Liste de 2020 · Fidelity", "2020 roster · Fidelity"),
+    Person("Barry Sternlicht", None, ("0001388788",), "Liste de 2020 · Starwood", "2020 roster · Starwood"),
+    Person("Robert Smith", None, ("0001569532",), "Liste de 2020 · Vista", "2020 roster · Vista"),
+    Person("Doug Leone", None, ("0001607841",), "Liste de 2020 · Sequoia", "2020 roster · Sequoia"),
 )
 
 OWNERS = {person.cik: person for person in PEOPLE if person.cik}

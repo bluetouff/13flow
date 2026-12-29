@@ -1,6 +1,6 @@
 """Officer purchase days and federal awards. All fixtures are local and illustrative."""
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
@@ -126,7 +126,7 @@ def test_public_review_escapes_text_handles_missing_data_and_follows_timeline(tm
     api = client(tmp_path, monkeypatch)
     route = "/fr/trump?level=divergences&nearby=1"
     assert "Données insuffisantes" in api.get(route).text
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()
     source = _snapshot(db, today)
     target = tmp_path / evidence.FILE
     item = source["issuers"]["AAPL"]
@@ -153,7 +153,7 @@ def test_focused_timeline_keeps_only_the_selected_buy_and_its_awards(tmp_path, m
     db = seed(tmp_path)
     refresh(db, tmp_path)
     api = client(tmp_path, monkeypatch)
-    source = _snapshot(db, date.today().isoformat())
+    source = _snapshot(db, datetime.now(timezone.utc).date().isoformat())
     item = source["issuers"]["AAPL"]
     item["contracts"]["events"][1]["date"] = "2025-01-31"
     item["purchases"]["events"][1]["owner"] = "Later officer"

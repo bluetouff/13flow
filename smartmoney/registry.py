@@ -85,6 +85,19 @@ SUPERINVESTORS: list[Fund] = [
 
 # Reporting managers with full-submission checks on ingestion. A 13F-NT
 # referencing one of these managers does not constitute another portfolio.
+# This release's incremental import is deliberately limited to these CIKs.
+# Verification concerns identity. The normal two-quarter gate decides eligibility.
+FIRST_TERM_MANAGERS = [
+    Fund("Muzinich & Co.", "Muzinich & Co., Inc.", "1618824", "Muzinich & Co., Inc."),
+    Fund("Cynosure Group", "Cynosure Group, LLC", "1763409", "Cynosure Group, LLC"),
+    Fund("Carlyle Group", "The Carlyle Group Inc.", "1527166", "Carlyle Group Inc."),
+    Fund("Fortress Investment Group", "Fortress Investment Group LLC", "1380393", "Fortress Investment Group LLC"),
+    Fund("Fidelity Investments (FMR)", "FMR LLC", "315066", "FMR LLC"),
+    Fund("Starwood Capital Group", "Starwood Capital Group Management, L.L.C.", "1388788", "Starwood Capital Group Management"),
+    Fund("Vista Equity Partners", "Vista Equity Partners Management, LLC", "1569532", "Vista Equity Partners Management"),
+    Fund("SC US (TTGP) · Sequoia Capital", "SC US (TTGP), Ltd.", "1607841", "SC US (TTGP), Ltd."),
+]
+
 TRUMP_MANAGERS = [
     Fund("Cantor Fitzgerald", "Cantor Fitzgerald, L.P.", "1024896", "Cantor Fitzgerald, L. P."),
     Fund("Cantor Fitzgerald Investment Advisors", "CFIA", "1710477", "Cantor Fitzgerald Investment Advisors"),
@@ -124,6 +137,8 @@ TRUMP_MANAGERS = [
     Fund("Susquehanna", "Susquehanna International Group", "1446194", "Susquehanna International Group"),
     Fund("Schwab Investment Management", "Charles Schwab Investment Management", "884546", "Charles Schwab Investment Management"),
 ]
+ADDITIONAL_MANAGERS = FIRST_TERM_MANAGERS
+TRUMP_MANAGERS.extend(FIRST_TERM_MANAGERS)
 TRUMP_CIKS = frozenset(f.cik.zfill(10) for f in TRUMP_MANAGERS)
 VERIFIED_MANAGERS = [
     *TRUMP_MANAGERS,
@@ -1210,7 +1225,7 @@ VERIFIED_MANAGERS += [
 # General directory only. Two complete reconciled 13F-HR holdings reports
 # per manager for June and September 2026; EDGAR index checked through 2026-12-23.
 # Ordered by September reported share value excluding options.
-ADDITIONAL_MANAGERS = [
+VERIFIED_MANAGERS += [
     Fund("Peak Retirement Planning, Inc.", "Peak Retirement Planning, Inc.", "2056697", "Peak Retirement Planning, Inc."),
     Fund("Rivermont Capital Management LP", "Rivermont Capital Management LP", "1965613", "Rivermont Capital Management LP"),
     Fund("MARKET STREET WEALTH MANAGEMENT ADVISORS LLC", "MARKET STREET WEALTH MANAGEMENT ADVISORS LLC", "1767601", "MARKET STREET WEALTH MANAGEMENT ADVISORS LLC"),
@@ -1512,7 +1527,6 @@ ADDITIONAL_MANAGERS = [
     Fund("VALUEWORKS LLC", "VALUEWORKS LLC", "1282189", "VALUEWORKS LLC"),
     Fund("TOWARZYSTWO FUNDUSZY INWESTYCYJNYCH PZU SA", "TOWARZYSTWO FUNDUSZY INWESTYCYJNYCH PZU SA", "2071170", "TOWARZYSTWO FUNDUSZY INWESTYCYJNYCH PZU SA"),
 ]
-VERIFIED_MANAGERS.extend(ADDITIONAL_MANAGERS)
 VERIFIED_CIKS = frozenset(f.cik.zfill(10) for f in VERIFIED_MANAGERS)
 SUPERINVESTORS.extend(VERIFIED_MANAGERS)
 

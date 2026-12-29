@@ -198,7 +198,7 @@ def test_context_does_not_change_api_scores_order_or_priorities(tmp_path, monkey
     db = seed(tmp_path)
     refresh(db, tmp_path)
     api = client(tmp_path, monkeypatch)
-    atomic_json(tmp_path / evidence.FILE, c.seal(_snapshot(db, date.today().isoformat())))
+    atomic_json(tmp_path / evidence.FILE, c.seal(_snapshot(db, datetime.now(timezone.utc).date().isoformat())))
     urls = ["/api/trump?level=divergences" + suffix for suffix in ("", "&sort=cross", "&sort=anomaly")]
     before = [api.get(url).data for url in urls]
     route = "/fr/trump?level=divergences&nearby=1"
@@ -228,7 +228,7 @@ def test_context_does_not_change_api_scores_order_or_priorities(tmp_path, monkey
 
 def test_detector_only_links_verified_quarterly_purchases_and_independent_market_changes(tmp_path, monkeypatch):
     db = seed(tmp_path)
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()
     source = _snapshot(db, today)
     issuer = source["issuers"]["AAPL"]
     issuer["contracts"] = None
@@ -273,7 +273,7 @@ def test_real_score_and_13f_form4_divergence_are_independent(tmp_path, monkeypat
     src["issuers"]["X00"]["purchases"]["events"][0].update(price_verified=True, unit_price_usd="10")
     atomic_json(tmp_path / evidence.FILE, c.seal(src))
     atomic_json(tmp_path / trump_context.FILE, c.seal({
-        **src, "as_of": date.today().isoformat(), "issuers": {CIK: refs()}}))
+        **src, "as_of": datetime.now(timezone.utc).date().isoformat(), "issuers": {CIK: refs()}}))
     api = client(tmp_path, monkeypatch)
     cross = TARGET + "&sort=cross"
     scores = api.get(cross).json

@@ -7830,8 +7830,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     @app.get("/funds")
     def static_funds():
+        from .trump_profiles import PROFILES
         return _html_response("Funds", render_template(
             "directory.html", kind="funds", title="Funds", rows=_fund_directory(), trump_title=TRUMP_TITLE["en"],
+            tracker_count=len(PROFILES),
             description="Each manager’s latest 13F portfolio. Reporting dates may differ. Values are in USD.",
             usd=_fmt_usd_html, sparkline=_fund_trace,
         ))

@@ -34,7 +34,7 @@ def test_zen_cockpit_requires_installed_registry_and_distinct_filings(tmp_path):
     with db:
         db.execute("CREATE TABLE filings (cik TEXT)")
         db.executemany("INSERT INTO filings VALUES (?)", [(i,) for i in ids[1:] + [ids[-1], "0000000001"]])
-    with pytest.raises(SystemExit, match="36/37"):
+    with pytest.raises(SystemExit, match="44/45"):
         verify(path, TRUMP_CIKS)
     with db:
         db.execute("INSERT INTO filings VALUES (?)", (ids[0],))
@@ -47,7 +47,7 @@ def test_zen_cockpit_requires_installed_registry_and_distinct_filings(tmp_path):
 
 
 def test_roster():
-    assert len(PROFILES) == 37 and set(PROFILES) == TRUMP_CIKS <= VERIFIED_CIKS
+    assert len(PROFILES) == 45 and set(PROFILES) == TRUMP_CIKS <= VERIFIED_CIKS
     for profile in PROFILES.values():
         assert profile.en and profile.fr and profile.name and profile.group in GROUPS
         assert len(profile.sources) >= 2
@@ -122,6 +122,7 @@ def test_watch_title_and_form4_scope(tmp_path, monkeypatch):
             assert page_html.count(f'href="{route[lang]}" class="tracker-nav"') == 2
             if path == "/funds":
                 assert f"<strong>{title}</strong>" in page_html
+                assert f"{len(PROFILES)} tracked filers" in page_html
                 continue
             feature = page_html.split('class="tracker-feature"')[1].split('</section>')[0]
             assert f'href="{route[lang]}"' in feature and str(len(PROFILES)) in feature
@@ -142,7 +143,7 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
     assert 'data-panel="unavailable"' in html and '?section=profiles#profiles' in html
     assert 'data-group="' not in html
     profiles = api.get("/fr/trump?section=profiles").text
-    assert profiles.count('data-group="') == 37
+    assert profiles.count('data-group="') == len(PROFILES)
     assert 'href="/funds/0001024896"' in profiles and 'href="/funds/0001710477"' not in profiles
     refresh(path, tmp_path)
     prior = page(api)
@@ -161,7 +162,7 @@ def test_pages_api_and_isolation(tmp_path, monkeypatch):
         assert 'id="symbol-AAPL" open' in details.text
         assert 'Test &lt;2&gt;' in details.text and "Test <2>" not in details.text
         assert 'href="/funds/0002059583"' in details.text
-        assert api.get(prefix + "/trump?section=profiles").text.count('data-group="') == 37
+        assert api.get(prefix + "/trump?section=profiles").text.count('data-group="') == len(PROFILES)
         assert f'href="{prefix}/trump"' in api.get(prefix or "/").text
     report = api.get("/api/trump?view=opposite&q=aapl").json
     assert report["selection_size"] == 2 and report["benchmark_size"] == 1

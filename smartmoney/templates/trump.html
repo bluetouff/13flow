@@ -4,6 +4,7 @@
   'trims': 'Allègements' if fr else 'Trims', 'exits': 'Sorties' if fr else 'Exits',
   'holds': 'Stables' if fr else 'Holds'
 } %}
+{% set all_profiles = ('Les ' ~ profiles|length ~ ' déclarants') if fr else ('All ' ~ profiles|length ~ ' filers') %}
 {% set left = 'Sélection' if fr else 'Selection' %}
 {% set others = 'Autres' if fr else 'Others' %}
 {% set right = others if base == 'others' else '13FLOW' %}
@@ -52,17 +53,17 @@
       <div class="eyebrow tracker-label">{{ icon('radar') }} Trump Tracker</div>
       <h1>{{ title }}</h1>
       {% if level == "capital" %}
-      <p>{{ 'Deux mandats, des liens documentés et les participations publiées par 1789 Capital. Cette vue reste distincte du classement des 37 déclarants 13F.' if fr else 'Two terms, documented connections and the portfolio published by 1789 Capital. This view is separate from the 37-filer 13F comparison.' }}</p>
+      <p>{{ 'Deux mandats, des liens documentés et les participations publiées par 1789 Capital. Seuls les déclarants avec deux 13F comparables entrent dans le calcul des écarts.' if fr else 'Two terms, documented connections and the portfolio published by 1789 Capital. Only filers with two comparable 13F reports enter the gap calculation.' }}</p>
       {% elif fr %}
-      <p>37 fonds, banques et sociétés de gestion liés à l’administration Trump, à la famille Trump ou à ses soutiens. Chaque fiche précise la nature du lien et ses sources.</p>
+      <p>{{ profiles|length }} fonds, banques et sociétés de gestion suivis sur les deux mandats. Chaque fiche précise la nature du lien avec l’administration Trump, la famille Trump ou son entourage.</p>
       <p>Portefeuilles 13F, sociétés suivies par <a href="/signals">Confluence</a> et Form 4 des dirigeants.</p>
       {% else %}
-      <p>13FLOW tracks 37 funds, banks and asset managers. Each profile documents direct or indirect ties to the Trump administration, the Trump family or their supporters.</p>
+      <p>13FLOW tracks {{ profiles|length }} funds, banks and asset managers across both terms. Each profile documents the connection to the Trump administration, the Trump family or their associates.</p>
       <p>Quarterly holdings (13F), companies covered by <a href="/signals">Confluence</a> and individual disclosures (Form 4).</p>
       {% endif %}
     </div>
     <div class="actions">
-      <a class="pill" href="{{ profile_link() }}">{{ 'Les 37 déclarants' if fr else 'All 37 filers' }} {{ icon('arrow') }}</a>
+      <a class="pill" href="{{ profile_link() }}">{{ all_profiles }} {{ icon('arrow') }}</a>
       <a class="pill" href="#method">{{ 'Méthode' if fr else 'Method' }}</a>
     </div>
   </header>
@@ -216,6 +217,7 @@
             <a href="/funds/{{ f.cik }}">{{ profiles[f.cik].name if inside else funds.get(f.cik, {}).get('label', f.cik) }}</a>
             <span>{{ labels[f.move] }}</span>
             <a href="{{ sec_url(f.cik, f.accession) }}{{ f.accession }}-index.htm" rel="noreferrer">13F ↗</a>
+            {% if inside %}<small><a href="{{ profile_link(f.cik) }}">{{ groups[profiles[f.cik].group][lang] }} {{ icon('arrow') }}</a></small>{% endif %}
             {% if f.change_bp is defined %}
             <small><a href="{{ sec_url(f.cik, f.previous_accession) }}{{ f.previous_accession }}-index.htm" rel="noreferrer">{{ ('%.3f'|format(f.previous_pct))|replace('.', ',' if fr else '.') }} %</a> → {{ ('%.3f'|format(f.current_pct))|replace('.', ',' if fr else '.') }} % · {{ number(f.change_bp) }} {{ bp }}</small>
             {% endif %}
@@ -286,11 +288,11 @@
     {% endif %}
     {% if fr %}
     <p>Pour chaque titre, on additionne entrées et renforcements, puis on soustrait allègements et sorties. On divise ce solde par le nombre total de déclarants comparables du groupe, y compris ceux sans position sur le titre. L’écart en points est le taux de la sélection moins celui de la référence, avant arrondi.</p>
-    <p>« Sens opposés » exige un solde strictement positif d’un côté et négatif de l’autre. « Tout 13FLOW » inclut la sélection. Chaque déclarant SEC compte une fois, même si plusieurs appartiennent à un même groupe. La sélection ne modifie aucun score.</p>
+    <p>« Sens opposés » exige un solde strictement positif d’un côté et négatif de l’autre. « Tout 13FLOW » inclut la sélection. Chaque déclarant SEC compte une fois, même si plusieurs appartiennent à un même groupe. La nature du lien ne donne aucun poids supplémentaire au déclarant.</p>
     <p>Deux fins de trimestre consécutives sont requises. Les variations portent sur les quantités d’actions déclarées, hors options et dette. Une variation de 0,5 % ou moins est classée stable. Les symboles ambigus et les divisions d’actions détectées sont exclus. Un 13F ne date pas les transactions. Les Form 4, suivis par société cotée dans <a href="/signals">Confluence</a>, n’entrent pas dans ce calcul.</p>
     {% else %}
     <p>For each security, add entries and increases, then subtract trims and exits. Divide by the total number of comparable filers in that group, including those without a position. The gap in percentage points is the selection rate minus the benchmark rate, before rounding.</p>
-    <p>Opposite directions require strictly opposite signs. All 13FLOW includes the selection. Each SEC filer counts once, including affiliates that file separately. Inclusion does not affect scores.</p>
+    <p>Opposite directions require strictly opposite signs. All 13FLOW includes the selection. Each SEC filer counts once, including affiliates that file separately. The type of connection gives a filer no additional weight.</p>
     <p>Two consecutive quarter ends are required. Changes use reported share counts, excluding options and debt. A change of 0.5% or less counts as a hold. Ambiguous symbols and detected stock splits are excluded. A 13F does not date trades. Form 4 disclosures are tracked by issuer in <a href="/signals">Confluence</a> and do not enter this calculation.</p>
     {% endif %}
     {% if fr %}
@@ -306,9 +308,9 @@
   {% endif %}
   {% if profiles_view %}
   <section id="profiles" data-panel="ready" aria-labelledby="profile-title">
-    <h2 id="profile-title">{{ 'Les 37 déclarants' if fr else 'The 37 filers' }}</h2>
-    <p class="lede">{{ 'Liens documentés au 16 décembre 2026. La sélection inclut les fonctions passées, les liens familiaux, les dons personnels et les relations d’affaires.' if fr else 'Connections documented as of December 16, 2026. The selection includes past roles, family ties, personal donations and business relationships.' }}</p>
-    <p><a href="{{ path }}?level=capital#capital-links">{{ 'Autres gestionnaires liés aux deux mandats et portefeuille de 1789 Capital' if fr else 'Other managers across both terms and the 1789 Capital portfolio' }} {{ icon('arrow') }}</a></p>
+    <h2 id="profile-title">{{ all_profiles }}</h2>
+    <p class="lede">{{ 'Liens documentés au 29 décembre 2026. Une ancienne fonction ou une inscription sur une liste de consultation ne permet pas de déduire un soutien politique.' if fr else 'Connections documented as of December 29, 2026. A former role or inclusion on a consultation list does not establish political support.' }}</p>
+    <p><a href="{{ path }}?level=capital#capital-links">{{ 'Liens documentés sur les deux mandats et portefeuille de 1789 Capital' if fr else 'Connections across both terms and the 1789 Capital portfolio' }} {{ icon('arrow') }}</a></p>
     <div class="filters sheet" data-js>
       <label class="filter-field">{{ icon('search') }}<input type="search" aria-label="{{ 'Rechercher un déclarant' if fr else 'Find a filer' }}" placeholder="{{ 'Fonds, personne, CIK…' if fr else 'Fund, person, CIK…' }}"></label>
       <output aria-live="polite"></output>
@@ -320,9 +322,12 @@
     <div class="profile-list">
       {% for cik, profile in profiles.items() %}
       <article id="cik-{{ cik }}" data-group="{{ profile.group }}" class="card">
-        <div class="eyebrow">{{ '%02d'|format(loop.index) }} · {{ groups[profile.group][lang] }}</div>
+        <div class="eyebrow">{{ '%02d'|format(loop.index) }} · {{ groups[profile.group][lang] }}{% if profile.event_date %} · {{ date_label(profile.event_date) }}{% endif %}</div>
         <h3>{{ profile.name }}</h3>
         <p>{{ profile[lang] }}</p>
+        {% if data and cik not in data.selection_ciks %}
+        <p>{{ 'Hors calcul. Deux 13F consécutifs validés sont nécessaires.' if fr else 'Excluded from comparisons. Two consecutive verified 13F reports are required.' }} <a href="/api/data-quality">{{ 'Qualité des données' if fr else 'Data quality' }}</a></p>
+        {% endif %}
         <div class="profile-links">
           {% if data and level != "people" %}<span class="pill">{{ 'Comparable' if cik in data.selection_ciks else ('En observation' if fr else 'Watching') }}</span>{% endif %}
           {% if cik in funds %}<a href="/funds/{{ cik }}">{{ 'Portefeuille' if fr else 'Portfolio' }} ↗</a>{% endif %}
@@ -352,7 +357,7 @@
   {% else %}
   <section id="profiles" aria-label="{{ 'Déclarants suivis' if fr else 'Tracked filers' }}">
     <a class="sheet evidence-entry" href="{{ profile_link() }}">
-      <span><strong>{{ 'Les 37 déclarants' if fr else 'All 37 filers' }}</strong>
+      <span><strong>{{ all_profiles }}</strong>
       <small>{{ 'Fiches, types de liens et sources' if fr else 'Profiles, connections and sources' }}</small></span>
       {{ icon('arrow') }}
     </a>

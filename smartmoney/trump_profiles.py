@@ -1,5 +1,8 @@
-"""Dated editorial selection, separate from the 13F registry and scoring rules."""
+"""Documented links for selected 13F filers. Eligibility follows the common quality gate."""
 from dataclasses import dataclass
+
+from . import trump_capital_links as links
+from .registry import FIRST_TERM_MANAGERS
 
 
 @dataclass(frozen=True)
@@ -9,6 +12,7 @@ class Profile:
     fr: str
     en: str
     sources: tuple[str, ...]
+    event_date: str | None = None
 
 
 GROUPS = {
@@ -17,9 +21,13 @@ GROUPS = {
     "councils": {"fr": "Conseils et forums", "en": "Councils and forums"},
     "politics": {"fr": "Entourage et dons", "en": "Political ties and donations"},
     "business": {"fr": "Contrats et partenariats", "en": "Contracts and partnerships"},
+    "first_office": {"fr": "Trump I · Administration", "en": "Trump I · Administration"},
+    "first_fed": {"fr": "Trump I · Nomination à la Fed", "en": "Trump I · Fed nomination"},
+    "first_employer": {"fr": "Trump I · Ancien employeur", "en": "Trump I · Former employer"},
+    "first_roster": {"fr": "Trump I · Consultation de 2020", "en": "Trump I · 2020 consultation"},
 }
 
-# One profile per SEC filer, keyed by its CIK. Reviewed 2026-12-16.
+# Initial selection reviewed 2026-12-16. First-term additions reviewed 2026-12-29.
 PROFILES = {
     "0002059583": Profile(
         "Affinity Partners GP", "kushner",
@@ -385,3 +393,37 @@ PROFILES = {
         ),
     ),
 }
+
+
+def _first_term_profiles():
+    # A connection or a newly documented SEC cover never enrolls a manager.
+    # Limit the join to the explicitly reviewed roster, by legal filer CIK.
+    by_cik = {item["related_13f"]["cik"]: item
+              for item in (*links.FIRST, *links.CONSULTATION["members"]) if item.get("related_13f")}
+    groups = {"treasury": "first_office", "homeland_security": "first_office",
+              "fed_nomination": "first_fed", "prior_employer": "first_employer"}
+    for fund in FIRST_TERM_MANAGERS:
+        cik = fund.cik.zfill(10)
+        item = by_cik[cik]
+        pair = item["related_13f"]
+        if "kind" in item:
+            group = groups[item["kind"]]
+            date = item["event_date"]
+            fr, en = item["fr"], item["en"]
+            sources = list(item["sources"])
+        else:
+            group = "first_roster"
+            date = links.CONSULTATION["event_date"]
+            name, firm = item["person"], item["firm"]
+            fr = (f"La Maison-Blanche cite {name} pour {firm} dans ses groupes de relance. "
+                  "Cette liste ne confirme ni participation effective ni soutien politique.")
+            en = (f"The White House listed {name} for {firm} in its economic revival groups. "
+                  "The list alone establishes neither participation nor political support.")
+            sources = [links.CONSULTATION["source"]]
+            if item.get("source"):
+                sources.append(item["source"])
+        sources.extend(report["source"] for report in pair["reports"])
+        yield cik, Profile(pair["filer"], group, fr, en, tuple(sources), date)
+
+
+PROFILES.update(_first_term_profiles())

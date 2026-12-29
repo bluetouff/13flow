@@ -1,4 +1,4 @@
-"""Documented links outside the fixed comparison. Dates refer to the public event."""
+"""Documented links with separate SEC filer identities where reviewed. Dates refer to the public event."""
 _ARCHIVE = "https://trumpwhitehouse.archives.gov/"
 _SEC = "https://www.sec.gov/Archives/edgar/data/"
 _MNUCHIN = _ARCHIVE + "people/steven-mnuchin/"
@@ -23,22 +23,22 @@ def _link(firm, person, event, kind, fr, en, sources, reports=None):
 
 FIRST = [
     _link("Muzinich & Co.", "Justin Muzinich", "2017-03-10", "treasury",
-          "Ancien président de Muzinich & Co., il rejoint le Trésor comme conseiller de Steven Mnuchin.",
-          "Treasury announced the former firm president as counselor to Steven Mnuchin.",
+          "Justin Muzinich, ancien président de Muzinich & Co., rejoint le Trésor comme conseiller de Steven Mnuchin.",
+          "Justin Muzinich, the former president of Muzinich & Co., joined Treasury as counselor to Steven Mnuchin.",
           ["https://home.treasury.gov/news/press-releases/sm0025"],
           _pair("Muzinich & Co., Inc.", "0001618824", "000161882426000006/xslForm13F_X02", "000161882426000007/xslForm13F_X02")),
     _link("Cynosure Group", "Randal Quarles", "2017-07-10", "fed_nomination",
-          "Trump propose le cofondateur de Cynosure à la vice-présidence de la Fed chargée de la supervision. Il prend ses fonctions en octobre. La Fed est indépendante.",
-          "Trump nominated the Cynosure co-founder for vice chair for supervision at the independent Federal Reserve. He took office in October.",
+          "Trump propose Randal Quarles, cofondateur de Cynosure, à la vice-présidence de la Fed chargée de la supervision. Il prend ses fonctions en octobre. La Fed est indépendante.",
+          "Trump nominated Cynosure co-founder Randal Quarles for vice chair for supervision at the independent Federal Reserve. He took office in October.",
           [_QUARLES, "https://www.federalreserve.gov/newsevents/pressreleases/other20211108a.htm"],
           _pair("Cynosure Group, LLC", "0001763409", "000117266126003081/xslForm13F_X02", "000117266126004814/xslForm13F_X02")),
     _link("The Carlyle Group", "Randal Quarles", "2017-07-10", "prior_employer",
-          "Avant de fonder Cynosure, Quarles était associé chez Carlyle. La Maison-Blanche le précise en annonçant sa candidature à la Fed.",
-          "The White House nomination notice identifies Quarles as a former Carlyle partner before Cynosure.",
+          "Avant de cofonder Cynosure, Randal Quarles était associé chez Carlyle. La Maison-Blanche le précise en annonçant sa candidature à la Fed.",
+          "The White House nomination notice identifies Randal Quarles as a former Carlyle partner before he co-founded Cynosure.",
           [_QUARLES], _pair("The Carlyle Group Inc.", "0001527166", "000089843226000602", "000089843226000769/xslForm13F_X02")),
     _link("Fortress Investment Group", "Richard Staropoli", "2017-04-28", "homeland_security",
-          "La Maison-Blanche annonce le choix de l’ancien responsable de la sécurité informatique de Fortress pour diriger les systèmes d’information du département de la Sécurité intérieure.",
-          "The White House announced the former Fortress information security chief as the Department of Homeland Security’s chief information officer.",
+          "La Maison-Blanche annonce que Richard Staropoli, ancien responsable de la sécurité informatique chez Fortress, dirigera les systèmes d’information du département de la Sécurité intérieure.",
+          "The White House named Richard Staropoli, formerly head of information security at Fortress, as chief information officer at the Department of Homeland Security.",
           [_ARCHIVE + "presidential-actions/president-donald-j-trump-announces-key-additions-administration-24/"],
           _pair("Fortress Investment Group LLC", "0001380393", "000108514626000610/xslForm13F_X02", "000138039326000001/xslForm13F_X02")),
     _link("Bridgewater Associates", "David Bohigian", "2017-08-09", "prior_employer",

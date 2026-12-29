@@ -120,7 +120,7 @@ def test_daily_poll_keeps_published_consensus_until_a_real_change(tmp_path, monk
 
 
 def test_registry_and_existing_confluence_fingerprint(monkeypatch):
-    assert len(ADDITIONAL_MANAGERS) == 300
+    assert len(ADDITIONAL_MANAGERS) == 8
     assert {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS} <= VERIFIED_CIKS
     assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
     assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
@@ -139,6 +139,55 @@ def test_registry_and_existing_confluence_fingerprint(monkeypatch):
         assert input_sha256(store, [OLD], Q2) != old_hash
         gate = quality_gate_report(store)
         assert gate["trusted_ciks"] == [OLD] and gate["excluded_ciks"] == [CIK]
+
+
+def test_first_term_batch_only_imports_new_filings_and_gates_both_rankings(tmp_path, monkeypatch):
+    from smartmoney.trump_profiles import PROFILES
+
+    groups = {"0001618824": "first_office", "0001380393": "first_office",
+              "0001763409": "first_fed", "0001527166": "first_employer",
+              "0000315066": "first_roster", "0001388788": "first_roster",
+              "0001569532": "first_roster", "0001607841": "first_roster"}
+    ciks = {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
+    assert {cik: PROFILES[cik].group for cik in ciks} == groups
+    assert "0001913045" not in active_ciks()  # Sequoia notice, not the reporting portfolio
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS)
+    sec, path = Archive(), tmp_path / "market.db"
+    fmr = "0000315066"
+    for cik in sorted(ciks):
+        for i, quarter in enumerate((Q1, Q2)):
+            sec.add(quarter, [(AAPL, 100 + 50 * i, 10 + 5 * i, "")], cik=cik, mismatch=cik == fmr)
+    with Store(str(path)) as store:
+        seed(store)
+        previous = store.stored_accessions(OLD)
+        result = quality_release.expand_registry(store, sec, add_funds=True)
+        assert result["new_comparable"] == 7 and result["pending_ciks"] == [fmr]
+        assert store.stored_accessions(OLD) == previous
+        assert set(quality_gate_report(store)["comparable_ciks"]) == (ciks - {fmr}) | {OLD}
+        with pytest.raises(ValueError, match="No new verified"):
+            quality_release.expand_registry(store, sec, add_funds=True)
+    assert sorted(sec.listed) == sorted(ciks) and sec.reads == 16
+    refresh(path, tmp_path)
+    http = client(tmp_path, monkeypatch)
+    manifest = http.get("/api/watch/v2/panel").get_json()
+    journal = http.get("/api/events/filings").get_json()
+    assert manifest["head"] == journal["head"] and manifest["stream"] == journal["stream_id"]
+    assert manifest["funds"] == 8
+    qualified = {f.label for f in ADDITIONAL_MANAGERS if f.cik.zfill(10) != fmr}
+    buys = http.get("/api/consensus/buys?min_funds=2").get_json()["rows"]
+    assert len(buys) == 1 and buys[0]["n_funds"] == 8
+    assert set(buys[0]["funds"]) == qualified | {"Berkshire Hathaway"}
+    comparison = http.get("/api/trump").get_json()
+    assert set(comparison["selection_ciks"]) == ciks - {fmr} and comparison["other_ciks"] == [OLD]
+    assert ciks <= {r["cik"] for r in http.get("/api/funds").get_json()}
+    for prefix in ("", "/fr"):
+        profiles = http.get(prefix + "/trump?section=profiles").text
+        card = profiles.split(f'id="cik-{fmr}"')[1].split("</article>")[0]
+        assert "Abigail Johnson" in card and "2020-04-14" in card
+        assert ("En observation" if prefix else "Watching") in card
+        assert "Comparable" not in card
+        assert f'href="{prefix}/trump?section=profiles#cik-0001763409"' in http.get(
+            prefix + "/trump?detail=AAPL").text
 
 
 def test_atomic_chain_overlap_and_restatement():
@@ -425,6 +474,25 @@ def test_staging_rejects_live_paths_and_skips_completed_migration(tmp_path, monk
     assert source.read_bytes() == fingerprint
     with Store(str(path), read_only=True) as store:
         assert len(store.stored_accessions(CIK)) == 2
+
+
+def test_missing_profile_blocks_staging_before_watch_rebuild(tmp_path, monkeypatch):
+    path = tmp_path / "market.db"
+    with Store(str(path)) as store:
+        seed(store)
+    sec = Archive()
+    for quarter in (Q1, Q2):
+        sec.add(quarter, [(AAPL, 100, 10, "")], cik=ADDITIONAL_MANAGERS[0].cik.zfill(10))
+    monkeypatch.setattr(quality_release, "PARENT", OLD)
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS[:2])
+    monkeypatch.setattr(quality_release, "RepairClient", lambda ua: sec)
+    monkeypatch.setattr(quality_release, "check_watch_expansion", lambda *args: pytest.fail("partial panel"))
+    monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("SEC_UA", "offline")
+    monkeypatch.setenv("MASSIVE_API_KEY", "fixture")
+    with pytest.raises(ValueError, match="Missing 13F filings for a new cockpit profile"):
+        quality_release.main(["--db", str(path), "--add-funds"])
+    assert not (tmp_path / ".pending-13f.json").exists()
 
 
 def test_unit_correction_invalidates_existing_watch_observation():

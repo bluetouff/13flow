@@ -33,7 +33,19 @@ def test_capital_routes_are_separate_and_bilingual(tmp_path, monkeypatch):
         assert all(capital._term(item["event_date"]) == term for item in data[term + "_term"])
     pairs = [item["related_13f"] for item in links if item.get("related_13f")]
     assert len({row["cik"] for row in pairs}) == 8
-    assert not set(PROFILES).intersection(row["cik"] for row in pairs) and len(PROFILES) == 37
+    profiled = {cik for cik, profile in PROFILES.items() if profile.event_date}
+    assert {row["cik"] for row in pairs} == profiled
+    assert "0001913045" not in PROFILES and "0001965234" not in PROFILES
+    for item in links:
+        if pair := item.get("related_13f"):
+            profile = PROFILES[pair["cik"]]
+            assert profile.name == pair["filer"]
+            assert profile.event_date == item.get("event_date", data["consultation"]["event_date"])
+            assert {r["source"] for r in pair["reports"]} <= set(profile.sources)
+            if item in data["consultation"]["members"]:
+                assert profile.group == "first_roster" and data["consultation"]["source"] in profile.sources
+            else:
+                assert set(item["sources"]) <= set(profile.sources)
     for row in pairs:
         assert [r["quarter"] for r in row["reports"]] == ["2026-06-30", "2026-09-30"]
         for report in row["reports"]:
@@ -49,6 +61,8 @@ def test_capital_routes_are_separate_and_bilingual(tmp_path, monkeypatch):
         assert "237" in resp.text and "PSQH" in resp.text and "10b5-1" in resp.text
         assert data["fund_i"]["source"] in resp.text
         assert "13F" in resp.text and "SC US (TTGP)" in resp.text
+        for cik in profiled:
+            assert f'href="{path}?section=profiles#cik-{cik}"' in resp.text
     for suffix in ("&level=capital", "&q=ABC", "&page=1", "&base=others", "&nearby=1", "&section=profiles"):
         assert api.get(url + suffix).status_code == 400
         assert api.get("/trump?level=capital" + suffix).status_code == 400
