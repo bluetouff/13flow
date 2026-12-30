@@ -546,8 +546,6 @@ def _activate(args, *, quality, check_watch=None):
     readers = ["13flow-mcp", "13flow-pro", "13flow"]
     phase = "precompute"
     try:
-        if traffic:
-            traffic.prepare()
         run(["systemctl", "stop", "13flow-refresh.timer"])
         if confluence_timer_was_active:
             run(["systemctl", "stop", "13flow-confluence.timer"])
@@ -689,6 +687,8 @@ def _activate(args, *, quality, check_watch=None):
                 if any(snapshot_stamp(path) != stamp for path, stamp in stamps.items()):
                     raise RuntimeError("Data changed while warming the standby")
                 zen["check_jobs"]()
+                traffic.prepare(work)
+                traffic.probe(True, PREVIOUS_SHA)
                 traffic.switch(True)
             readers_stopped = True
             run(["systemctl", "stop", *readers])
@@ -803,12 +803,14 @@ def _activate(args, *, quality, check_watch=None):
     finally:
         TEMP_UNIT.unlink(missing_ok=True)
         run(["systemctl", "daemon-reload"])
-        if traffic:
-            traffic.close()
-        if timer_was_active and not (traffic and traffic.routed_maybe):
-            run(["systemctl", "start", "13flow-refresh.timer"])
-        if confluence_timer_was_active and not (traffic and traffic.routed_maybe):
-            run(["systemctl", "start", "13flow-confluence.timer"])
+        try:
+            if traffic:
+                traffic.close()
+        finally:
+            if timer_was_active and not (traffic and traffic.routed_maybe):
+                run(["systemctl", "start", "13flow-refresh.timer"])
+            if confluence_timer_was_active and not (traffic and traffic.routed_maybe):
+                run(["systemctl", "start", "13flow-confluence.timer"])
     if quality:
         return
     run(["systemctl", "enable", "--now", "13flow-confluence.timer"])

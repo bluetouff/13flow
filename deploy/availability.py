@@ -6,6 +6,7 @@ import os
 import pwd
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import socket
@@ -19,6 +20,7 @@ VHOST = Path("/etc/apache2/sites-available/13flow.conf")
 ENABLED = Path("/etc/apache2/sites-enabled/13flow.conf")
 MONITOR = Path("/etc/apache2/conf-enabled/13flow-release-drain.conf")
 SYSTEMD = Path("/run/systemd/system")
+RELAY = "13flow-route-relay.service"
 SERVICES = (
     ("13flow.service", "13flow-standby.service", 8000, 18000),
     ("13flow-pro.service", "13flow-pro-standby.service", 8001, 18001),
@@ -28,24 +30,50 @@ ROUTES = (("/", "/", 8000, 18000), ("/api/pro/", "/api/pro/", 8001, 18001),
           ("/api/mcp", "/mcp", 8849, 18849), ("/api/agent-stats", "/stats", 8849, 18849))
 
 
-def route_to_standby(config):
-    for path, target, old, new in ROUTES:
-        for directive in (b"ProxyPass", b"ProxyPassReverse"):
-            address = f"http://127.0.0.1:{old}{target}".encode()
-            pattern = rb"(?m)^(\s*" + directive + rb"[ \t]+" + re.escape(path.encode()) + rb"[ \t]+)" + re.escape(address) + rb"(?=[ \t]*$|[ \t])"
-            config, count = re.subn(pattern, lambda m: m[1] + f"http://127.0.0.1:{new}{target}".encode(), config)
-            if count != 1:
-                raise RuntimeError(f"Unexpected Apache route for {path}")
+def route_to_relay(config, ports):
+    for path, target, old, alternate in ROUTES:
+        port = ports[old]
+        address = f"http://127.0.0.1:{old}{target}".encode()
+        key = re.escape(path.encode()) + rb"[ \t]+"
+        pattern = rb"(?m)^([ \t]*ProxyPass[ \t]+" + key + rb")" + re.escape(address) + rb"([ \t][^\n]+)$"
+        proxy = f"http://127.0.0.1:{port}{target}".encode()
+        config, count = re.subn(pattern, lambda m: m[1] + proxy + m[2] + b" disablereuse=On", config)
+        reverse = rb"(?m)^([ \t]*ProxyPassReverse[ \t]+" + key + rb")" + re.escape(address) + rb"$"
+        fallback = f"http://127.0.0.1:{alternate}{target}".encode()
+        config, reverse_count = re.subn(reverse, lambda m: m[0] + b"\n" + m[1] + fallback, config)
+        if count != 1 or reverse_count != 1:
+            raise RuntimeError(f"Unexpected Apache route for {path}")
     return config
 
 
 def scoreboard(body):
-    """mod_status emits the generation for each occupied worker slot."""
-    gens = re.findall(r"<dt>Parent Server MPM Generation: ([0-9]+)</dt>", body)
-    rows = re.findall(r"<tr><td><b>[0-9]+-([0-9]+)</b></td><td>([0-9]+|-)</td>", body)
-    if len(gens) != 1 or not rows or "<th>Srv</th>" not in body:
-        raise RuntimeError("Apache status does not identify worker generations")
-    return int(gens[0]), {int(gen) for gen, pid in rows if pid.isdigit() and int(pid) > 0}
+    """Match occupied event MPM processes to worker generations, failing closed."""
+    current, = map(int, re.findall(r"<dt>Parent Server MPM Generation: (\d+)</dt>", body))
+    table, = re.findall(r'<th rowspan="2">Slot</th><th rowspan="2">PID</th>'
+                        r'<th rowspan="2">Stopping</th>.*?</table>', body, re.S)
+    rows = re.findall(r"<tr><td>(\d+)</td><td>([1-9]\d*)</td><td>(yes|no)( \(old gen\))?</td>"
+                      r"<td>\d+</td><td>(yes|no)</td>", table)
+    total, = map(int, re.findall(r"<tr><td>Sum</td><td>(\d+)</td>", table))
+    if not rows or len(rows) != total or len({row[1] for row in rows}) != total:
+        raise ValueError("Incomplete Apache process list")
+    details = {}
+    for slot, gen, pid in re.findall(r"<tr><td><b>(\d+)-(\d+)</b></td><td>([1-9]\d*)</td>", body):
+        details.setdefault((slot, pid), set()).add(int(gen))
+    generations = set()
+    ready = False
+    for slot, pid, stopping, old, accepting in rows:
+        gens = details.get((slot, pid), set())
+        if old:
+            gen, = gens
+            if gen >= current:
+                raise ValueError("Inconsistent old Apache process generation")
+        else:
+            if gens and gens != {current}:
+                raise ValueError("Inconsistent Apache process generation")
+            gen = current
+            ready |= stopping == "no" and accepting == "yes"
+        generations.add(gen)
+    return current, generations, ready
 
 
 def unit_text(text, original, alternate, port, secondary, root, state, env):
@@ -95,7 +123,7 @@ def owned_file(path):
 
 
 class Availability:
-    def __init__(self, source, app, run, atomic, version, projection):
+    def __init__(self, source, app, run, atomic, version, projection, *, relay_source=None):
         self.app, self.run, self.atomic = app, run, atomic
         self.version, self.projection = version, projection
         if (b'PRESERVE_13FLOW_ROUTE' not in (app / "deploy/deploy-code-safe.sh").read_bytes()
@@ -122,7 +150,15 @@ class Availability:
             if (not before.is_file() or not after.is_file()
                     or before.read_bytes() != after.read_bytes()):
                 raise RuntimeError(f"Separate activation required for {path}")
-        self.routed = route_to_standby(self.normal)
+        self.relay_source = relay_source or source / "deploy/route-relay.py"
+        owned_file(self.relay_source)
+        relay = runpy.run_path(str(self.relay_source))
+        if relay["TARGETS"] != tuple(tuple(row[index] for row in SERVICES) for index in (2, 3)):
+            raise RuntimeError("Relay and application port assignments differ")
+        self.ports = relay["PORTS"]
+        self.routed = route_to_relay(self.normal, dict(zip(relay["TARGETS"][0], self.ports, strict=True)))
+        if run("systemctl", "show", RELAY, "-p", "LoadState", "--value", capture=True).strip() != b"not-found":
+            raise RuntimeError("A previous 13FLOW relay needs inspection")
         self.units = {}
         for original, alternate, _, _ in SERVICES:
             if os.path.lexists(SYSTEMD / alternate):
@@ -137,18 +173,18 @@ class Availability:
         mods = run("apache2ctl", "-M", capture=True)
         if b"status_module" not in mods or b"mpm_event_module" not in mods:
             raise RuntimeError("Apache event MPM and mod_status are required for graceful drainage")
-        for port in (18000, 18001, 18849, 18080):
+        for port in (18000, 18001, 18849, 18080, *self.ports):
             with socket.socket() as test:
                 test.bind(("127.0.0.1", port))
         self.created = []
         self.running = []
         self.scratch = []
-        self.monitor_ready = False
-        self.monitor_created = False
+        self.attached = False
+        self.forwarded = False
+        self.relay_started = False
         self.routed_maybe = False
-        self.confirmed = False
-        self.monitor_path = "/" + secrets.token_hex(24)
-        self.local_status = "http://127.0.0.1:18080" + self.monitor_path
+        self.configs = {self.normal}
+        self.monitors = []
         self.previous_mcp = self._mcp_revision(8849)
 
     def _generation(self):
@@ -161,7 +197,7 @@ class Availability:
             raise RuntimeError("Apache status response exceeds limit")
         return scoreboard(body.decode("utf-8", "replace"))
 
-    def _await(self, ready, seconds=100):
+    def _await(self, ready, *, seconds=100, interval=.2, error="13FLOW backend did not become ready"):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             try:
@@ -169,8 +205,8 @@ class Availability:
                     return
             except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError):
                 pass
-            time.sleep(.2)
-        raise RuntimeError("Apache generation did not become ready or drain")
+            time.sleep(interval)
+        raise RuntimeError(error)
 
     def _reload(self):
         self.run("apache2ctl", "configtest", timeout=15)
@@ -207,25 +243,93 @@ class Availability:
         if self._mcp_revision(mcp_alt if standby else mcp) != expected_mcp:
             raise RuntimeError("Unexpected MCP backend revision")
 
-    def prepare(self):
-        monitor = f"""Listen 127.0.0.1:18080
+    def _apache_route(self, config, label):
+        if owned_file(VHOST) not in self.configs:
+            raise RuntimeError("Apache route changed outside the release")
+        path = "/" + secrets.token_hex(24)
+        self.local_status = "http://127.0.0.1:18080" + path
+        monitor = f"""
+Listen 127.0.0.1:18080
 <VirtualHost 127.0.0.1:18080>
     ServerName localhost
+    ProxyPassInherit Off
+    ProxyPass / !
     <Location "/">
         Require all denied
     </Location>
-    <LocationMatch "^{self.monitor_path}$">
+    <LocationMatch "^{path}$">
         SetHandler server-status
         Require local
     </LocationMatch>
     CustomLog /dev/null common
 </VirtualHost>
 """
-        new_file(MONITOR, monitor.encode())
-        self.monitor_created = True
+        # The route and its private monitor include are installed together.
+        # Older Apache configurations cannot answer the new monitor URL.
+        fragment = VHOST.parent / (".13flow-release-" + secrets.token_hex(12) + ".conf")
+        new_file(fragment, monitor.encode())
+        self.monitors.append(fragment)
+        rendered = config + f'\nInclude "{fragment}"\n'.encode()
+        self.configs.add(rendered)
+        self.atomic(VHOST, rendered)
         self._reload()
-        self._await(lambda: self._generation()[0] >= 0, seconds=15)
-        self.monitor_ready = True
+        first = None
+
+        def drained():
+            nonlocal first
+            generation, processes, ready = self._generation()
+            if first is None:
+                first = generation
+            return ready and min(processes) >= first
+
+        print(f"Apache {label}: waiting for processes that predate this route.", flush=True)
+        self._await(drained, seconds=1200, interval=2,
+                    error=f"Apache {label}: previous route may still be in use")
+        print(f"Apache {label}: previous route drained.", flush=True)
+        return rendered
+
+    def prepare(self, work):
+        account = pwd.getpwnam("flowapp")
+        directory = work / "relay"
+        directory.mkdir(mode=0o750)
+        os.chown(directory, 0, account.pw_gid)
+        directory.chmod(0o750)
+        control = directory / "control"
+        control.mkdir(mode=0o700)
+        os.chown(control, account.pw_uid, account.pw_gid)
+        self.control = control / "socket"
+        self.selection = directory / "selection"
+        new_file(self.selection, b"0", 0o640)
+        os.chown(self.selection, 0, account.pw_gid)
+        self.selection.chmod(0o640)
+        relay = directory / "relay.py"
+        new_file(relay, owned_file(self.relay_source), 0o640)
+        os.chown(relay, 0, account.pw_gid)
+        relay.chmod(0o640)
+        self.relay_started = True
+        self.run("systemd-run", "--quiet", "--collect", f"--unit={RELAY}",
+                 "--property=Type=exec", "--property=User=flowapp", "--property=Restart=on-failure",
+                 "--property=NoNewPrivileges=yes", "--property=ProtectSystem=strict",
+                 "--property=ProtectHome=yes", "--property=PrivateTmp=yes",
+                 f"--property=ReadWritePaths={control}", "--property=RestrictAddressFamilies=AF_INET AF_UNIX",
+                 "--property=IPAddressDeny=any", "--property=IPAddressAllow=localhost",
+                 "--property=SocketBindDeny=any",
+                 *(f"--property=SocketBindAllow=tcp:{port}" for port in self.ports),
+                 "/usr/bin/python3", "-I", "-B", relay, directory, timeout=30)
+        self._await(lambda: self._route_status() == (0, 0, 0), seconds=20)
+        self.attached = True
+        self.relay_config = self._apache_route(self.routed, "attach")
+        self.forwarded = True
+
+    def _route_status(self):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(self.control))
+            with client.makefile("rb") as stream:
+                selected, main, standby = json.loads(stream.readline(128))
+        if selected not in (0, 1) or type(main) is not int or type(standby) is not int or min(main, standby) < 0:
+            raise ValueError("Invalid 13FLOW relay status")
+        return selected, main, standby
 
     def start(self, work, paths):
         market = work / "standby-data"
@@ -268,41 +372,39 @@ class Availability:
         self._await(lambda: self.probe(True, self.version) is None, seconds=180)
 
     def switch(self, standby):
-        if not self.monitor_ready:
-            raise RuntimeError("Apache drain monitor is unavailable")
-        baseline, _ = self._generation()
-        config = self.routed if standby else self.normal
-        installed = owned_file(VHOST)
-        if installed not in (self.normal, self.routed):
-            raise RuntimeError("Apache route changed outside the release")
-        if getattr(self, "confirmed", None) is standby and installed == config:
-            return
+        if not self.forwarded or owned_file(VHOST) != self.relay_config:
+            raise RuntimeError("13FLOW relay route is unavailable")
         self.routed_maybe = True
-        self.confirmed = None
-        self.atomic(VHOST, config)
-        self._reload()
+        selected = int(standby)
+        self.atomic(self.selection, str(selected).encode())
 
         def drained():
-            generation, workers = self._generation()
-            return generation > baseline and workers == {generation}
+            state = self._route_status()
+            return state[0] == selected and state[2 - selected] == 0
 
-        self._await(drained)
+        self._await(drained, seconds=90, error="13FLOW backend still has live connections")
         self.routed_maybe = standby
-        self.confirmed = standby
 
     def close(self):
         if self.routed_maybe:
-            print("Standby retained because Apache may still route requests to it.", flush=True)
+            print("Standby retained because 13FLOW requests may still use it.", flush=True)
             return
+        if self.attached:
+            self.forwarded = False
+            self._apache_route(self.normal, "detach")
+            self.atomic(VHOST, self.normal)
+            self._reload()
+            self.attached = False
+        for fragment in self.monitors:
+            fragment.unlink()
+        if self.relay_started:
+            self.run("systemctl", "stop", RELAY, timeout=30)
         if self.running:
             self.run("systemctl", "stop", *reversed(self.running), timeout=180)
         for path in self.created:
             path.unlink()
         if self.created:
             self.run("systemctl", "daemon-reload", timeout=30)
-        if self.monitor_created:
-            MONITOR.unlink()
-            self._reload()
         for path in self.scratch:
             if path.exists():
                 shutil.rmtree(path)

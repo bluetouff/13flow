@@ -258,7 +258,7 @@ def _messages(db):
     (True, "precompute", False), (True, "smoke", False), (True, "concurrent", False),
     (True, "sidecar", False), (True, "publish", False), (True, "version", False),
     (True, "reader", False), (True, None, False),
-    (True, None, True), (True, "smoke", True), (True, "standby", True),
+    (True, None, True), (True, "smoke", True), (True, "standby", True), (True, "attach", True),
 ])
 def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpoints(
         release, tmp_path, monkeypatch, quality, failure_phase, continuous):
@@ -311,8 +311,11 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         def __init__(self, *args):
             pass
 
-        def prepare(self):
+        def prepare(self, work):
+            assert work.parent == data
             events.append("prepare")
+            if failure_phase == "attach":
+                raise RuntimeError("Apache still has a direct route")
 
         def start(self, work, paths):
             assert _messages(release.DB) == ["live market"]
@@ -326,7 +329,10 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
             events.append("standby-routed" if standby else "native-routed")
 
         def probe(self, standby, revision, *, mcp_revision=None):
-            assert not standby
+            if standby:
+                assert events[-1] == "prepare" and revision == PREVIOUS
+                events.append("standby-probed")
+                return
             expected = ["live market"] + (["new market"] if revision == SHA else [])
             assert _messages(release.DB) == expected
             events.append(revision)
@@ -440,7 +446,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
 
     if failure_phase:
         error = {"concurrent": RuntimeError, "sidecar": RuntimeError, "version": RuntimeError,
-                 "reader": RuntimeError, "standby": RuntimeError,
+                 "reader": RuntimeError, "standby": RuntimeError, "attach": RuntimeError,
                  "publish": OSError}.get(failure_phase, subprocess.CalledProcessError)
         with pytest.raises(error):
             release.activate(args, check_watch=check_watch if failure_phase == "reader" else None)
@@ -466,14 +472,16 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     deploys = [cmd for cmd in commands if cmd[0] == "bash" and cmd[1].endswith("deploy-code-safe.sh")]
     assert len(deploys) == {"smoke": 2, "reader": 2, None: 1}.get(failure_phase, 0)
     if continuous:
-        assert events[:2] == ["prepare", "standby-ready"]
         assert events[-1] == "closed"
         if failure_phase == "standby":
-            assert events == ["prepare", "standby-ready", "closed"]
+            assert events == ["standby-ready", "closed"]
+        elif failure_phase == "attach":
+            assert events == ["standby-ready", "prepare", "closed"]
         else:
-            assert events[2:6] == ["standby-routed", "native-stopped", SHA, "native-routed"]
+            assert events[:7] == ["standby-ready", "prepare", "standby-probed",
+                                  "standby-routed", "native-stopped", SHA, "native-routed"]
             if failure_phase == "smoke":
-                assert events[6:] == ["standby-routed", "native-stopped", PREVIOUS, "native-routed", "closed"]
+                assert events[7:] == ["standby-routed", "native-stopped", PREVIOUS, "native-routed", "closed"]
     if quality:
         assert _messages(next(data.glob("13flow-cache-*/saved/market.db"))) == ["live market"]
         added = ["other writer"] if failure_phase == "concurrent" else []
