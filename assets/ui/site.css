@@ -1208,3 +1208,30 @@ select{cursor:pointer}
   .f4 table th[scope="row"]{margin-bottom:5px}
   .f4 td[data-label]::before{content:attr(data-label);color:var(--muted);font-weight:400;display:inline-block;min-width:40%;margin-right:5px}
 }
+
+/* Historical relative conviction on stock pages. */
+.relative-note .f4-grid{grid-template-columns:1.55fr minmax(340px,1fr);margin-bottom:18px}
+.rc-lead{margin-top:20px;border-inline-start:3px solid var(--hot);padding-inline-start:16px}
+.rc-lead h3,.rc-insiders h3{margin:0 0 6px}
+.rc-lead p,.rc-insiders p{margin:5px 0;font-size:15px}
+.relative-note strong{color:var(--text)}
+.relative-note .meta,.rc-lead .f4-date{font-size:14px}
+.relative-note .rc-counts{display:table;min-width:0;width:100%;margin:12px 0 0}
+.relative-note .rc-counts :is(th,td){min-width:0;padding:8px 4px;font-size:14px;background:none;border:0;text-align:right}
+.relative-note .rc-counts th:first-child{text-align:left}
+.relative-note .rc-counts td{font:600 16px var(--mono)}
+.rc-counts tr:last-child td:first-of-type{color:var(--purchase)}
+.rc-counts tr:last-child td:last-child{color:var(--danger)}
+.relative-note .rc-counts tbody tr:last-child>*{border-top:1px solid var(--line);font-weight:700}
+.rc-insiders{padding:16px 0;border-top:1px solid var(--line)}
+.rc-insiders h3{display:flex;flex-wrap:wrap;gap:4px 14px}
+.rc-insiders h3 span{color:var(--purchase)}
+@media(max-width:850px){
+  .relative-note .f4-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:620px){
+  .relative-note .rc-counts thead{display:table-header-group;position:static;width:auto;height:auto;clip-path:none}
+  .relative-note .rc-counts tbody{display:table-row-group}
+  .relative-note .rc-counts tr{display:table-row;border:0}
+  .relative-note .rc-counts :is(td,th){display:table-cell;font-size:13px;padding:7px 3px}
+}

@@ -60,7 +60,8 @@ def _role(owner):
     return "director" if flag("isDirector") else ""
 
 
-def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=None, audit=None, after_day=None):
+def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=None, audit=None, after_day=None,
+                       relative=None):
     """Keep distinct direct lots. Omit ambiguous amendments and related holdings."""
     seen = {}
     quarantined = set()
@@ -89,6 +90,11 @@ def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=No
             save(accession, xml)
         if actual != cik and cik in accounts:
             continue  # The requested company is a reporting owner of another issuer.
+        if relative is not None:
+            if _txt(issuer, "issuerTradingSymbol").upper() == symbol:
+                relative.add(meta, root, owners, accounts, security_class)
+            if calendar_day(filed) <= relative.first:
+                continue  # Only the companion includes the day exactly 90 days ago.
         if form == "4/A":
             # Quarantine this owner's in-window originals. A partial amendment
             # cannot be distinguished safely from a full replacement by its date alone.

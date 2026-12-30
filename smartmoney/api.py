@@ -61,6 +61,9 @@ from .form4_insights import (
     read_evidence as read_form4_evidence, stock_note as form4_stock_note,
 )
 from .form4_stock_notes import CASES as FORM4_STOCK_CASES
+from .relative_conviction import automatic_note as relative_automatic_note, stock_note as relative_stock_note
+from .relative_profiles import read_profiles
+from .relative_stock_notes import CASES as RELATIVE_STOCK_CASES
 from .cockpit import ranking_response
 from .registry import ARCHIVES, Fund, active_ciks
 from .db import Store
@@ -7945,17 +7948,25 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         automatic_note = None if demo_mode else load_annual_financials(_cache_dir, symbol)
         if automatic_note and (not annual_note or automatic_note["filings"][-1].filed > annual_note["filings"][-1].filed):
             annual_note = automatic_note
-        evidence = None if demo_mode else read_form4_evidence(_cache_dir, symbol, datetime.now(timezone.utc).date())
+        today = datetime.now(timezone.utc).date()
+        evidence = None if demo_mode else read_form4_evidence(_cache_dir, symbol, today)
         has_form4_case = not demo_mode and evidence is None and symbol in FORM4_STOCK_CASES
         has_form4_data = evidence is not None and evidence["status"] == "available"
-        if lang == "fr" and not (annual_note or has_form4_case or has_form4_data):
+        relative_case = None if demo_mode else RELATIVE_STOCK_CASES.get(symbol)
+        relative = evidence.get("relative") if evidence else None
+        has_relative = isinstance(relative, dict) and relative.get("status") == "available"
+        if lang == "fr" and not (annual_note or has_form4_case or has_form4_data or relative_case or has_relative):
             abort(404)
-        payload = _stock_payloads([symbol], form4_basis=True)[0] if has_form4_data else _stock_payload(ticker)
+        profiles = read_profiles(_cache_dir, db_path, today) if has_relative else None
+        payload = (_stock_payloads([symbol], form4_basis=True)[0] if has_form4_data or profiles
+                   else _stock_payload(ticker))
+        relative_note = (relative_automatic_note(payload, evidence, profiles, today)
+                         or relative_stock_note(payload, relative_case, today))
         if has_form4_data:
             insider_note = automatic_form4_note(payload, evidence)
         else:
             insider_note = form4_stock_note(payload) if has_form4_case else None
-        if lang == "fr" and not (annual_note or insider_note):
+        if lang == "fr" and not (annual_note or insider_note or relative_note):
             abort(404)
 
         def pct(value, language):
@@ -7974,11 +7985,12 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         ))
         body = render_template(
             "stock.html", stock=payload, ticker=payload["ticker"], lang=lang,
-            annual_note=annual_note, insider_note=insider_note,
+            annual_note=annual_note, insider_note=insider_note, relative_note=relative_note,
             exposure=_exposure(payload["ticker"]), holder_rows=holder_rows,
             usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
-        paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if annual_note or insider_note else None
+        bilingual = annual_note or insider_note or relative_note
+        paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if bilingual else None
         return _html_response(payload["ticker"], body, lang=lang, canonical_path=paths[lang] if paths else None,
                               alternate_paths=paths)
 

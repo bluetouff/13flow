@@ -25,6 +25,8 @@ from .form4_identity import (
 from .form4_insights import CACHE_DIR, MAX_SNAPSHOT_BYTES, MAX_TRADES, _sec, read_json
 from .form4_stock_notes import CASES
 from .form4_transactions import reviewed_purchases
+from .relative_forms import Filings
+from .relative_profiles import prepare as prepare_relative
 from .forms4 import Form4Client, _MAX_XML_BYTES
 from .quality import quality_gate_report
 from .registry import active_ciks
@@ -70,8 +72,9 @@ def _entries(block, first, today):
             yield accession, filed, form, doc
 
 
-def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None, own=None, audit=None):
-    first = today - timedelta(days=89)
+def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None, own=None, audit=None,
+            relative=False):
+    first = today - timedelta(days=90 if relative else 89)
     base = SEC_DATA + "/submissions/"
     data = sec(f"{base}CIK{cik}.json", limit=8_000_000)
     if str(data["cik"]).zfill(10) != cik or not isinstance(data["tickers"], list):
@@ -159,7 +162,7 @@ def _prune_xml(directory, now):
     return removed
 
 
-def refresh(directory, universe, *, now, sec, shared, own, limit, support=None):
+def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, relative=False):
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     state_path = directory / "_queue.json"
     state = read_json(state_path, 2_000_000)
@@ -218,10 +221,11 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None):
                 share_class, meta = "identity_review", ()
             else:
                 share_class, meta = _issuer(sec, symbol, cik, cusip, names, label, today,
-                                            support=share, own=own, audit=audit)
+                                            support=share, own=own, audit=audit, relative=relative)
                 if audit.get("successor_from"):
                     cusip = SYSCO_CUSIP
             status, reports = share_class, ()
+            window = Filings(today, audit.get("successor_from")) if relative else None
             if not share_class.endswith("_review"):
                 pending = {}
                 def documents():
@@ -235,7 +239,7 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None):
                         own._write_filing_cache(path, xml)
                 reports = reviewed_purchases(documents(), cik=cik, symbol=symbol,
                                              security_class=share_class, as_of=today, save=save,
-                                             audit=audit, after_day=audit.get("successor_from"))
+                                             audit=audit, after_day=audit.get("successor_from"), relative=window)
                 status = "available" if reports else "no_eligible_purchase"
                 if audit.get("multiple_listings") and not audit.get("class_witness"):
                     status, reports = "identity_review", ()
@@ -245,6 +249,10 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None):
                             status=status, reports=_receipt(reports))
             if audit:
                 snapshot["review"] = audit
+            if window is not None and not status.endswith("_review"):
+                snapshot["relative"] = window.result()
+                if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
+                    snapshot["relative"] = {"status": "review"}
             if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
                 raise ValueError("Ownership snapshot exceeds size limit")
             atomic_json(directory / f"{symbol}.json", snapshot)
@@ -292,10 +300,17 @@ def main(argv=None):
             print('{"ingest_busy": 1}')
             return 0
         with Store(str(args.db), read_only=True) as store:
+            store.conn.execute("BEGIN")
             universe = _universe(store.conn)
             now = datetime.now(timezone.utc)
             comparable = quality_gate_report(store, active_ciks=active_ciks())["comparable_ciks"]
             support = share_support(store.conn, now.astimezone(ZoneInfo("America/New_York")).date(), set(comparable))
+            try:
+                profiles = prepare_relative(cache, args.db, store.conn, set(comparable),
+                                            now.astimezone(ZoneInfo("America/New_York")).date())
+            except (OSError, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+                # Missing or damaged companion data must not prevent issuer refresh.
+                profiles = None
         if not universe:
             parser.exit(1, "No tracked share symbols in the selected database.\n")
         # Read original Confluence cache entries without modifying them.
@@ -310,7 +325,11 @@ def main(argv=None):
                 data = _raw(session, limiter, url, limit=limit)
                 return data.decode("utf-8") if raw else json.loads(data)
             stats = refresh(directory, universe, now=now, sec=sec, support=support,
-                            shared=shared, own=own, limit=args.limit)
+                            shared=shared, own=own, limit=args.limit, relative=True)
+            if profiles is None:
+                stats["relative_profiles_unavailable"] = 1
+            else:
+                stats["relative_managers"] = len(profiles["managers"])
     print(json.dumps(stats, sort_keys=True))
     return 0
 

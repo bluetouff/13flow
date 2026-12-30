@@ -8,13 +8,15 @@
 {% set move_labels = {'NEW': 'Nouvelle', 'EXIT': 'Sortie', 'ADD': 'Renfort', 'TRIM': 'Réduction', 'HOLD': 'Stable'} %}
 <a class="trail" href="/stocks">{{ '← Tous les titres' if fr else '← All stocks' }}</a>
 <header class="directory-heading">
-  <h1>{{ ticker }}{% if insider_note and insider_note.issuer %} <span class="f4-company">{{ insider_note.issuer }}</span>{% endif %}</h1>
+  {% set company = (insider_note and insider_note.issuer) or (relative_note and relative_note.issuer) %}
+  <h1>{{ ticker }}{% if company %} <span class="f4-company">{{ company }}</span>{% endif %}</h1>
   <a class="pill" href="/app#consensus">{{ 'Explorer les flux →' if fr else 'Explore flows →' }}</a>
 </header>
 <p class="lede">
   {{ 'Portefeuilles 13F suivis' if fr else 'Tracked 13F portfolios' }} · {{ stock.latest_13f_quarter or '-' }}.
   <a href="{{ stock.sec_company_search }}" rel="noopener" target="_blank">{{ 'Rechercher l’émetteur sur EDGAR' if fr else 'SEC company search' }}</a>
 </p>
+{% if relative_note %}{% include 'relative-conviction.html' %}{% endif %}
 {% if insider_note %}
   {% if insider_note.blocks %}{% include 'form4-automatic.html' %}{% else %}{% include 'form4-insights.html' %}{% endif %}
 {% endif %}

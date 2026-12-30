@@ -1,0 +1,150 @@
+{% set rc = relative_note %}
+{% set lead = rc.lead %}
+{% set months = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'] if fr else ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
+{% set roles = {'director':'conseil d’administration', 'ceo':'direction générale', 'cfo':'direction financière', 'coo':'direction des opérations', 'vp':'vice-présidence', 'officer':'direction', 'holder':'actionnaire de plus de 10 %'} if fr else {'director':'director', 'ceo':'CEO', 'cfo':'CFO', 'coo':'COO', 'vp':'VP', 'officer':'officer', 'holder':'10% owner'} %}
+{% macro owner(doc) -%}
+  <strong>{{ doc.name }}</strong> · {{ roles[doc.role] }}
+  {% if doc.indirect %}
+    {% if rc.automatic %}({{ 'détention indirecte' if fr else 'indirect ownership' }})
+    {% else %}({{ 'détention indirecte via trois trusts' if fr else 'indirect holdings through three trusts' }}){% endif %}
+  {% else %}({{ 'détention directe' if fr else 'direct ownership' }}){% endif %}
+  {% if doc.planned %} · {{ 'plan déclaré' if fr else 'reported plan' }}{% endif %}
+{%- endmacro %}
+{% macro day(d) -%}
+  {% set m = months[d[5:7]|int - 1] %}
+  {% set dd = '1er' if fr and d[8:] == '01' else d[8:]|int|string %}
+  <time datetime="{{ d }}">{{ (dd ~ ' ' ~ m ~ ' ' ~ d[:4]) if fr else (m ~ ' ' ~ dd ~ ', ' ~ d[:4]) }}</time>
+{%- endmacro %}
+{% macro number(n, places=0) -%}
+  {% set v = '{:,.{}f}'.format(n, places) -%}
+  {{ v|replace(',', ' ')|replace('.', ',') if fr else v }}
+{%- endmacro %}
+{% macro money(n) -%}
+  {{ number(n, 2) ~ ' USD' if fr else '$' ~ number(n, 2) }}
+{%- endmacro %}
+{% macro fraction(n) -%}
+  {{ number(n * 100, 5 if n|abs < 0.0001 else 3) ~ (' %' if fr else '%') }}
+{%- endmacro %}
+{% macro filing(m, h) -%}
+  <a href="{{ sec_url(m.cik, h.accession) }}{{ h.accession }}-index.html" target="_blank" rel="noopener noreferrer">13F · {{ day(h.filed) }}</a>
+{%- endmacro %}
+{% macro form(doc, url) -%}
+  <a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ 'Form 4 déposé le' if fr else 'Form 4 filed' }} {{ day(doc.filed) }}</a>
+{%- endmacro %}
+<section class="doc-section f4 relative-note" id="relative-conviction" aria-labelledby="rc-title">
+  <div class="f4-head">
+    <span class="eyebrow">{{ ticker }} · {{ 'Conviction relative · 90 jours' if fr else 'Relative conviction · 90 days' }}</span>
+    <span class="meta">{% if rc.automatic %}{{ 'Dépôts examinés au' if fr else 'Filings through' }}{% else %}{{ 'Signal historique du' if fr else 'Historical signal ·' }}{% endif %} {{ day(rc.as_of) }}</span>
+  </div>
+  <div class="f4-grid">
+    <div>
+      <h2 id="rc-title">{% if fr %}{{ rc.up }} renforcements inhabituels pour {{ rc.down }} allègement{{ 's' if rc.down > 1 }}{% else %}{{ rc.up }} unusually large increases vs. {{ rc.down }} cut{{ 's' if rc.down != 1 }}{% endif %}</h2>
+      <p class="f4-story">
+        {% if fr and rc.v1[1] > rc.v1[0] and rc.up > rc.down %}
+          Les allègements dominaient dans les 13F. Parmi les mouvements de grande ampleur pour chaque gestionnaire, les renforcements étaient majoritaires.
+        {% elif not fr and rc.v1[1] > rc.v1[0] and rc.up > rc.down %}
+          More managers cut their stakes than added to them. Among unusually large moves for each manager, increases outnumbered cuts.
+        {% elif fr %}
+          Sur {{ rc.v1|sum }} mouvements déclarés, {{ rc.comparable|sum }} disposent d’un historique comparable. Pour {{ rc.up + rc.down }} d’entre eux, la variation atteint le quart supérieur des mouvements habituels du même sens.
+        {% else %}
+          Of {{ rc.v1|sum }} reported moves, {{ rc.comparable|sum }} have comparable histories. Of these, {{ rc.up + rc.down }} reached the top quarter of each manager’s past moves in the same direction.
+        {% endif %}
+      </p>
+      <div class="rc-lead">
+        <h3>{{ lead.manager }}</h3>
+        <p>{% if fr %}
+          {% if lead.before.shares %}
+            Le gestionnaire est passé de {{ number(lead.before.shares) }} à {{ number(lead.after.shares) }} actions (+{{ pct(100 * lead.change / lead.before.shares, lang) }}).
+            Les <strong>{{ number(lead.change) }} actions supplémentaires</strong> représentaient
+          {% else %}
+            Le gestionnaire a déclaré une nouvelle position de <strong>{{ number(lead.change) }} actions</strong>. Elle représentait
+          {% endif %}<strong>{{ fraction(lead.fraction) }}</strong>
+          de son portefeuille d’actions 13F, soit {{ number(lead.fraction / lead.threshold, 2) }} fois le seuil de {{ fraction(lead.threshold) }} calculé sur ses {{ lead.increases }} renforcements précédents.
+        {% else %}
+          {% if lead.before.shares %}
+            Its stake rose from {{ number(lead.before.shares) }} to {{ number(lead.after.shares) }} shares (+{{ pct(100 * lead.change / lead.before.shares, lang) }}).
+            The <strong>{{ number(lead.change) }} additional shares</strong> represented
+          {% else %}
+            The manager reported a new position of <strong>{{ number(lead.change) }} shares</strong>. It accounted for
+          {% endif %}<strong>{{ fraction(lead.fraction) }}</strong>
+          of its 13F equity portfolio, {{ number(lead.fraction / lead.threshold, 2) }} times the {{ fraction(lead.threshold) }} threshold based on its {{ lead.increases }} previous increases.
+        {% endif %}</p>
+        <p class="f4-date">{{ 'Dépôts SEC' if fr else 'SEC filings' }} {{ filing(lead, lead.before) }} {{ filing(lead, lead.after) }}</p>
+      </div>
+    </div>
+    <div class="f4-contrast">
+      <h3>{{ 'Gestionnaires 13F' if fr else '13F managers' }}</h3>
+      <span class="meta">{{ day(rc.quarters[0]) }} → {{ day(rc.quarters[1]) }}</span>
+      <table class="rc-counts">
+        <thead><tr><th scope="col">{{ 'Périmètre' if fr else 'Group' }}</th><th scope="col">{{ 'Hausse' if fr else 'Up' }}</th><th scope="col">{{ 'Baisse' if fr else 'Down' }}</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">{% if rc.automatic %}{{ 'Ensemble des 13F' if fr else 'All 13F moves' }}{% else %}Confluence V1{% endif %}</th><td>{{ rc.v1[0] }}</td><td>{{ rc.v1[1] }}</td></tr>
+          <tr><th scope="row">{{ 'Historique comparable' if fr else 'Comparable history' }}</th><td>{{ rc.comparable[0] }}</td><td>{{ rc.comparable[1] }}</td></tr>
+          <tr><th scope="row">{{ 'Mouvements inhabituels' if fr else 'Unusually large moves' }}</th><td>{{ rc.up }}</td><td>{{ rc.down }}</td></tr>
+        </tbody>
+      </table>
+      <p class="meta">{{ 'Chaque gestionnaire compte une fois. Cette lecture complémentaire ne change pas le score Confluence.' if fr else 'Each manager counts once. This additional view leaves the Confluence score unchanged.' }}</p>
+    </div>
+  </div>
+  <div class="rc-insiders">
+    <h3>{{ 'Achats déclarés sur Form 4 en 90 jours' if fr else 'Form 4 purchases over 90 days' }} <span>≈ {{ money(rc.bought) }}</span></h3>
+    {% for doc, link in rc.buys[:3] %}
+      <p>{{ owner(doc) }} ·
+        {% for d, trades in doc.trades|groupby('day') %}{{ number(trades|sum(attribute='shares')) }} {{ 'actions le' if fr else 'shares on' }} {{ day(d) }}{{ ' · ' if not loop.last else '. ' }}{% endfor %}
+        {{ form(doc, link) }}</p>
+    {% endfor %}
+    {% if rc.buys|length > 3 %}<p class="meta">{{ 'Tous les achats figurent dans le détail des Form 4.' if fr else 'See the Form 4 details for all purchases.' }}</p>{% endif %}
+    <p class="meta">{{ 'Ventes déclarées sur la même période' if fr else 'Sales reported over the same period' }} · {{ money(rc.sold) }}</p>
+  </div>
+  <details>
+    <summary>{{ 'Voir les' if fr else 'View all' }} {{ rc.moves|length }} {{ 'mouvements et les dépôts 13F' if fr else 'moves and 13F filings' }}</summary>
+    <p>{% if fr %}
+      Le seuil correspond au 75ᵉ centile des mouvements du même sens sur les quatre trimestres précédents.
+      Pour {{ lead.manager }}, il repose sur {{ number(lead.increases) }} renforcements en {{ lead.quarters }} trimestres.
+      Il faut au moins trois trimestres documentés et vingt mouvements dans chaque sens.
+      Les variations de titres sont valorisées en fin de trimestre pour les hausses et au trimestre précédent pour les baisses, puis rapportées au portefeuille d’actions à la même date, hors options. Les 13F donnent deux positions, sans dater les transactions.
+    {% else %}
+      Each manager’s threshold is the 75th percentile of same-direction moves over the previous four quarters.
+      For {{ lead.manager }}, it reflects {{ number(lead.increases) }} increases over {{ lead.quarters }} quarters.
+      At least three documented quarters and twenty moves in each direction are required.
+      Share changes are valued at quarter-end for increases and at the prior quarter-end for cuts, then divided by the equity book on the same date, excluding options. The two 13F snapshots do not give trade dates.
+    {% endif %}</p>
+    <table>
+      <thead><tr>
+        <th scope="col">{{ 'Gestionnaire' if fr else 'Manager' }}</th><th scope="col">{{ 'Variation en actions' if fr else 'Share change' }}</th>
+        <th scope="col">{{ 'Part du portefeuille' if fr else 'Share of portfolio' }}</th><th scope="col">{{ 'Seuil' if fr else 'Threshold' }}</th>
+        <th scope="col">{{ 'Premier dépôt' if fr else 'First filing' }}</th><th scope="col">{{ 'Second dépôt' if fr else 'Second filing' }}</th>
+      </tr></thead>
+      <tbody>{% for m in rc.moves %}
+        <tr><th scope="row">{{ m.manager }}</th>
+          <td data-label="{{ 'Actions' if fr else 'Shares' }}">{{ '+' if m.change > 0 else '' }}{{ number(m.change) }}</td>
+          <td data-label="{{ 'Poids' if fr else 'Weight' }}">{{ fraction(m.fraction|abs) }}</td>
+          <td data-label="{{ 'Seuil' if fr else 'Threshold' }}">{{ fraction(m.threshold) }}</td>
+          <td data-label="{{ 'Dépôt 1' if fr else 'Filing 1' }}">{{ filing(m, m.before) }}</td>
+          <td data-label="{{ 'Dépôt 2' if fr else 'Filing 2' }}">{{ filing(m, m.after) }}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </details>
+  <details>
+    <summary>{{ 'Prix, montants et dépôts Form 4' if fr else 'Prices, amounts and Form 4 filings' }}</summary>
+    <p>{{ 'Montants estimés à partir des prix déclarés. Les lignes au même prix le même jour dans un dépôt sont regroupées.' if fr else 'Amounts use reported prices. Same-day lots at the same price are grouped within each filing.' }}</p>
+    {% for doc, link in rc.buys + rc.sells %}
+      <p>{{ owner(doc) }} · <strong>{{ 'Achat' if fr and doc.code == 'P' else 'Vente' if fr else 'Purchase' if doc.code == 'P' else 'Sale' }} · {{ money(doc.amount) }}</strong><br>
+        {% for t in doc.trades %}{{ day(t.day) }} · {{ number(t.shares) }} × {{ t.price|replace('.', ',') if fr else t.price }} USD<br>{% endfor %}
+        {{ form(doc, link) }}</p>
+    {% endfor %}
+  </details>
+  {% if rc.outcomes %}
+    <details>
+      <summary>{{ 'Que s’est-il passé 90 jours plus tard ?' if fr else 'What happened 90 days later?' }}</summary>
+      {% for r in rc.outcomes %}
+        <p>{{ 'Signal du' if fr else 'Signal on' }} {{ day(r.signal) }} · <strong>{{ ticker }} {{ '+' if r.stock_pct > 0 else '' }}{{ pct(r.stock_pct, lang) }}</strong>
+          · S&amp;P 500 {{ '+' if r.index_pct > 0 else '' }}{{ pct(r.index_pct, lang) }}<br>
+          {{ day(r.start) }} → {{ day(r.end) }}</p>
+      {% endfor %}
+      <p>{% if fr %}De la première clôture après le signal à la première clôture au moins 90 jours plus tard, hors dividendes et frais. Ces résultats historiques ne constituent pas une prévision.{% else %}From the first close after the signal to the first close at least 90 days later, excluding dividends and fees. Historical outcomes do not predict future returns.{% endif %}
+        <a href="https://finance.yahoo.com/quote/{{ ticker }}/history/" rel="noopener noreferrer">Yahoo Finance</a> · <a href="https://fred.stlouisfed.org/series/SP500" rel="noopener noreferrer">S&amp;P 500 (FRED)</a></p>
+    </details>
+  {% endif %}
+</section>
