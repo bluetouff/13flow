@@ -4,7 +4,7 @@
   {% for href, en, label in [
     ('/', 'Overview', 'Accueil'), ('/app', 'Cockpit', 'Cockpit'),
     ('/funds', 'Funds', 'Fonds'), ('/stocks', 'Stocks', 'Titres'),
-    ('/signals', 'Signals', 'Signaux'), ('/developers', 'API', 'API'),
+    ('/signals', 'Signals', 'Signaux'), ('/unusual-activity', 'Activity', 'Ruptures'), ('/developers', 'API', 'API'),
     ('/trump', 'Trump Tracker', 'Trump Tracker')] %}
     <a href="{{ local_path(href) }}"{% if href == '/trump' %} class="tracker-nav"{% endif %}{% if page == href or page.startswith(href + '/') %} aria-current="page"{% endif %}>
       {%- if href == '/trump' %}{{ icon('radar') }}{% endif %}{{ label if fr else en -}}

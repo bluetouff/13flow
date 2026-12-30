@@ -1391,6 +1391,20 @@ else
   bad "/stocks directory" "fetch failed or missing stock links"
 fi
 
+# Include both activity pages and their error responses in the public output gate.
+for activity in /unusual-activity /fr/ruptures; do
+  out="$tmpdir/${activity##*/}"
+  if fetch "$activity" "$out.html" && grep -q 'class="ua ua-funds"' "$out.html" \
+      && grep -q 'href="/assets/ui/unusual-activity.css"' "$out.html" \
+      && [[ $(curl -sS --max-time 10 -o "$out.error" -w '%{http_code}' "$SITE$activity?view=invalid") == 400 ]]; then
+    ok "$activity"
+  else
+    bad "$activity" "activity page or validation error unavailable"
+  fi
+done
+fetch /assets/ui/unusual-activity.css "$tmpdir/activity.css" && grep -q '.ua-story' "$tmpdir/activity.css" \
+  && ok "Activity styles" || bad "Activity styles" "missing stylesheet"
+
 # Time the real request within the MCP client's default timeout. A fast empty
 # history must not pass just because the HTTP status is 200.
 history_file="$tmpdir/confluence-history.json"

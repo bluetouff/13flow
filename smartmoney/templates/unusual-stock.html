@@ -1,0 +1,27 @@
+{% import 'unusual-common.html' as ex %}
+{% set a=activity %}
+<section class="ua ua-stock" id="unusual-activity" aria-labelledby="ua-stock-heading">
+<div class="ua-heading"><h2 id="ua-stock-heading">{{'Ruptures d’habitude' if fr else 'Unusual activity'}}</h2>
+<a href="{{ua.root}}?symbol={{a.symbol}}">{{'Voir le dossier' if fr else 'Open report'}} {{a.symbol}} →</a></div>
+{% if a.moves or a.groups %}
+<div class="ua-cards">
+{% if a.moves %}{% set m=a.moves[0] %}
+<div><small>13F · {{ua.label(m.kind)}}</small><strong>{{m.manager}}</strong>
+{% if m.kind=='return' %}
+<p>{% if m.points[3].shares == m.points[5].shares %}{{'Après un trimestre d’absence, la position revient à son niveau antérieur de' if fr else 'After a one-quarter gap, the position returns to its former size of'}}{% else %}{{'Après une absence au trimestre précédent, la ligne réapparaît avec' if fr else 'Absent last quarter, the holding returns with'}}{% endif %} {{ua.num(m.points[-1].shares)}} {{'actions.' if fr else 'shares.'}}</p>
+{% else %}<p>{{ua.qtr(m.points[-2].day)}} · {{ex.qty(ua,m.points[-2].shares)}} → {{ua.qtr(m.points[-1].day)}} · {{ex.qty(ua,m.points[-1].shares)}} {{'actions' if fr else 'shares'}}</p>{% endif %}
+{{ex.sec(ua,m.points[-1],'13F')}} · <a href="{{ua.root}}?symbol={{a.symbol}}&amp;owner={{m.cik}}#funds">{{'6 trimestres' if fr else '6 quarters'}} →</a></div>{% endif %}
+{% if a.people %}{% set g=a.people[0] %}{% set e=g.personal %}{% set f=e.filing %}
+<div class="ua-insiders"><small>{{ua.label(e.kind)}}</small><strong>{{g.name}} · {{ua.pct(e.pct)}}</strong>
+<p>{{ua.day(f.days[0])}} · {{ua.num(f.qty)}} {{'actions achetées en direct' if fr else 'shares bought directly'}} · {{ua.num(f.balance[0])}} → {{ua.num(f.balance[1])}}</p>{{ex.sec(ua,f,'Form 4')}}</div>{% endif %}
+{% if a.groups %}{% set g=a.groups[0] %}
+<div class="ua-filers"><small>{{'Déclarants' if fr else 'Filers'}} · {{'achats' if fr else 'purchases'}}</small>
+<strong>{{a.forms}} Form 4 · {{a.groups|length}} {{'CIK distincts' if fr and a.groups|length>1 else 'distinct CIKs' if a.groups|length>1 else 'CIK'}}</strong>
+<p>{{g.name}}{% if g.vehicle %} · {{g.vehicle}}{% elif g.match %} · {{ua.label('match')}}{% elif g.filings[-1].indirect %} · {{ua.label('indirect')}}{% endif %}{% if g.filings[-1].plan %} · {{ua.label('plan')}}{% endif %}</p>
+{{ex.sec(ua,g.filings[-1],'Form 4')}} · <a href="{{ua.root}}?symbol={{a.symbol}}&amp;view=filers#filers">{{'Détail' if fr else 'Details'}} →</a></div>
+{% endif %}</div>
+{% else %}<p>{{ua.label('identity') if not a.code or a.status=='identity' else ('Aucun mouvement 13F retenu' if fr else 'No qualifying 13F change')}} · Form 4 · {{ua.label(a.status)}}</p>{% endif %}
+<div class="ua-fine"><a href="{{ua.root}}">{{'Tous les titres suivis' if fr else 'All tracked securities'}} →</a>
+{% if not a.groups and a.moves %} · Form 4 · {{ua.label(a.status)}}{% endif %}
+ · {{'Lecture indépendante du score Confluence V1.' if fr else 'Separate from the Confluence V1 score.'}}</div>
+</section>

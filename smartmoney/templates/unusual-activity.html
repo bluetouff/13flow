@@ -1,0 +1,137 @@
+{% import 'unusual-common.html' as ex %}
+{% set fr=ua.fr %}
+{% macro t(a,b) -%}{{a if fr else b}}{%- endmacro %}
+{% macro pager(pages, detail=false) %}
+{% if pages>1 %}
+<nav class="ua-pager" aria-label="Pages">
+{% for n in [page-1,page,page+1] if 1<=n<=pages %}
+{% if n==page %}<b>{{n}} / {{pages}}</b>
+{% elif detail %}<a href="{{link(symbol=symbol,view=view,owner=selected,page=n)}}#funds">{{'←' if n<page else '→'}} {{n}}</a>
+{% else %}<a href="{{link(view=view,filter=kind,q=search,page=n)}}#explore">{{'←' if n<page else '→'}} {{n}}</a>{% endif %}
+{% endfor %}</nav>
+{% endif %}
+{% endmacro %}
+<div class="ua ua-{{view}}">
+{% if symbol %}
+<a class="trail" href="{{link(view=view)}}#explore">← {{title}}</a>
+<header class="ua-heading"><h1>{{symbol}}<span>.</span> <small>{{data.name}}</small></h1>
+<a href="{{ua.stocks}}{{symbol}}#unusual-activity">{{t('Fiche action','Stock page')}} →</a></header>
+<nav class="ua-filters">{% for v in ['funds','insiders','filers'] %}<a href="#{{v}}">{{ua.label(v)}}</a>{% endfor %}</nav>
+<section id="funds" class="ua-box">
+<div class="ua-heading"><h2>{{t('Trajectoires des fonds','Fund activity')}}</h2><small>13F · {{ua.day(data.quarter)}}</small></div>
+{% if data.moves %}
+<div class="ua-badges">{% for k,n in data.counts.items() %}<span>{{n}} · {{ua.label(k)}}</span>{% endfor %}</div>
+<p>{{t('Chaque ligne retrace les actions déclarées en fin de trimestre. Les liens indiquent les dates de dépôt. Une ligne absente ne prouve pas une vente intégrale.','Shares reported at each quarter end. Links show filing dates. A missing line does not establish a full sale.')}}</p>
+{% for m in data.moves %}
+<details class="ua-history" {% if loop.first %}open{% endif %}>
+<summary><strong>{{m.manager}}</strong> · {{ua.label(m.kind)}} <b>{{ex.qty(ua,m.points[-2].shares)}} → {{ex.qty(ua,m.points[-1].shares)}}</b></summary>
+<div class="ua-six">{% for p in m.points %}<div>{{ua.qtr(p.day)}}<b>{{ex.qty(ua,p.shares)}}</b>
+{% if p.url %}{{ex.sec(ua,p)}}{% else %}{{t('Indisponible','Unavailable')}}{% endif %}</div>{% endfor %}</div>
+</details>{% endfor %}
+{{pager(data.pages,true)}}
+{% else %}<p>{{ua.label('none' if data.code else 'identity')}}</p>{% endif %}
+</section>
+<section class="ua-box ua-insiders" id="insiders">
+<div class="ua-heading"><h2>{{t('Achats directs','Direct purchases')}}</h2>{% if data.checked %}<small>Form 4 · {{ua.day(data.checked)}}</small>{% endif %}</div>
+{% for g in data.people %}{% set e=g.personal %}{% set f=e.filing %}
+<article><span class="ua-tag">{{ua.label(e.kind)}}</span>
+<h3>{{g.name}} · {{ua.label(f.role)}}</h3>
+<div class="ua-steps">{% for k,v in [(t('Avant','Before'),ua.num(f.balance[0])),(t('Achat','Bought'),'+'~ua.num(f.qty)),(t('Après','After'),ua.num(f.balance[1])),(t('Variation','Change'),ua.pct(e.pct))] %}<div>{{k}}<b>{{v}}</b></div>{% endfor %}</div>
+<p>{{ex.note(ua,g)}}</p>
+{{t('Opération','Trade')}} {{ua.day(f.days[0])}} · {{ex.sec(ua,f,t('Dépôt','Filed'))}}
+{% if e.prior.links %}<details><summary>{{t('Historique comparable','Comparable history')}}</summary><div class="ua-links">{% for l in e.prior.links %}{{ex.sec(ua,l,l.code)}}{% endfor %}</div></details>{% endif %}
+</article>
+{% else %}<p>{{t('Pas de solde direct comparable pour ces achats.','No comparable direct balance for these purchases.') if data.groups else ua.label(data.status)}}</p>{% endfor %}
+</section>
+<section class="ua-box ua-filers" id="filers">
+<div class="ua-heading"><h2>{{t('Qui déclare les achats ?','Who reported the purchases?')}}</h2>
+{% if data.groups %}<small>{{data.forms}} Form 4 · {{data.groups|length}} CIK</small>{% endif %}</div>
+{% if data.groups %}<p>{{t('Un même identifiant SEC peut représenter plusieurs comptes. Les achats déclarés et les positions 13F restent séparés.','One SEC filer ID can represent several accounts. Form 4 purchases and 13F holdings are kept separate.')}}</p>{% endif %}
+{% for g in data.groups %}<article><h3>{{g.name}} · CIK {{g.owner|int}}</h3>
+{% if g.match %}<p>{{ua.label('match')}} · <a href="{{link(symbol=symbol,owner=g.owner)}}#funds">{{t('Voir sa position','View holding')}} →</a></p>{% endif %}
+{% if g.vehicle %}<p>{{t('Détention indirecte déclarée via','Indirect holdings reported through')}} {{g.vehicle}}</p>{% endif %}
+<div class="ua-lot ua-headrow"><span>{{t('Actions','Shares')}}</span><span>{{t('Opération','Trade')}}</span><span>{{t('Détention','Ownership')}}</span><span>{{t('Dépôt SEC','SEC filing')}}</span></div>
+{{ex.disclosure(ua,g)}}</article>
+{% else %}<p>{{ua.label(data.status)}}</p>{% endfor %}
+</section>
+{% else %}
+<header class="ua-heading"><div><h1>{{title}}<span>.</span></h1>
+<p>{{t('Repérez les retours des fonds, mesurez les achats des dirigeants et identifiez les déclarants communs.','Spot returning funds, size up insider purchases and trace filings to the same manager.')}}</p></div>
+{% if data %}<small>{{ua.day(data.day)}} · {{ua.num(data.totals.scope)}} {{t('titres suivis','securities tracked')}}</small>{% endif %}</header>
+{% if data %}
+<nav class="ua-choices" aria-label="{{title}}">
+{% for key,sub,count in [('funds',t('Est-ce vraiment une entrée ?','Is this really a new position?'),'funds'),('insiders',t('Que pèse cet achat ?','How big was the purchase?'),'people'),('filers',t('Qui se trouve derrière les achats ?','Who is behind the purchases?'),'owners')] %}
+<a class="ua-{{key}}" href="{{link(view=key)}}" {% if view==key %}aria-current="page"{% endif %}>
+<span class="ua-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+{% if key=='funds' %}<path d="M3 19V9m6 10V4m6 15v-6m6 6V7"/>
+{% elif key=='insiders' %}<circle cx="10" cy="7" r="4"/><path d="M2 21v-2a7 6 0 0 1 11-5M18 13v8m-4-4h8"/>
+{% else %}<circle cx="5" cy="5" r="3"/><circle cx="19" cy="12" r="3"/><circle cx="5" cy="19" r="3"/><path d="m8 6 8 5m-8 7 8-5"/>{% endif %}</svg></span>
+<span><strong>{{ua.label(key)}}</strong><small>{{sub}}</small></span><b>{{ua.num(data.totals.get(count,0))}}</b></a>{% endfor %}
+</nav>
+{% set a=data.lead %}
+{% if a %}{% if view=='funds' %}{% set m=a.moves[0] %}{% set owner=m.cik %}
+{% elif view=='insiders' %}{% set g=a.people[0] %}{% set owner=g.owner %}{% set e=g.personal %}{% set f=e.filing %}
+{% else %}{% set g=a.groups[0] %}{% set owner=g.owner %}{% endif %}
+<section class="ua-story">
+<div class="ua-copy"><div><b class="ua-tag">{{a.symbol}}</b> {{a.name}}</div>
+{% if view=='funds' %}
+<h2>{{t('Retour au même nombre d’actions','Back to exactly the same share count')}}</h2>
+<p>{{m.manager}} {{t('déclare','reported')}} {{ua.num(m.points[3].shares)}} {{t('actions au','shares at')}} {{ua.qtr(m.points[3].day)}}. {{t('La ligne disparaît au trimestre suivant et revient au titre près. Comparer les deux derniers trimestres aurait fait passer ce retour pour une première entrée.','The holding disappeared the next quarter, then returned at the exact same size. Two quarters alone would suggest a new position.')}}</p>
+{% elif view=='insiders' %}
+<h2>{{t('Un achat de','A purchase of')}} {{ua.num(f.qty)}} {{t('actions sur une base de','shares on a base of')}} {{ua.num(f.balance[0])}}</h2>
+<p>{{g.name}} · {{ua.label(f.role)}} · {{ua.day(f.days[0])}}. {{t('Le pourcentage mesure la hausse de sa propre position directe. Une faible base de départ amplifie la variation.','The percentage measures the increase in this filer’s own direct holding. A low starting balance magnifies the change.')}}</p>
+{% else %}
+<h2>{{g.filings|length}} Form 4, {{t('un seul déclarant','one filer')}}</h2>
+<p>{{g.name}} {{t('apparaît aussi parmi les gestionnaires du 13F.' if g.match else 'a déposé plusieurs déclarations d’achat.','also appears among the 13F managers.' if g.match else 'filed multiple purchase reports.')}} {{t('Compter chaque dépôt comme un acheteur indépendant exagérerait le soutien au titre.','Counting each filing as an independent buyer would overstate support for the security.')}}</p>
+{% endif %}
+<a class="ua-cta" href="{{link(view=view,symbol=a.symbol,owner=owner)}}#{{view}}">{{t('Voir le dossier','Explore')}} {{a.symbol}} →</a></div>
+<figure>
+{% if view=='funds' %}
+<figcaption>{{t('Actions déclarées','Reported shares')}} <span>13F</span></figcaption>
+{{ex.series(ua,m)}}<small>{{t('Actions en fin de trimestre','Quarter-end shares')}} · {{m.manager}}</small>
+{% elif view=='insiders' %}
+<figcaption>{{t('Détention directe','Direct holdings')}} <span>Form 4</span></figcaption>
+<strong class="ua-gain">{{ua.pct(e.pct)}}</strong>
+{% set cut=(f.balance[0]|float)*600/(f.balance[1]|float) %}
+<svg class="ua-track" viewBox="0 0 600 38" preserveAspectRatio="none" aria-hidden="true"><rect width="{{cut}}" height="38" fill="#8099c3"/><rect x="{{cut}}" width="{{600-cut}}" height="38" fill="#47d5ad"/></svg>
+<div class="ua-legend">{% for k,v in [(t('Avant','Before'),ua.num(f.balance[0])),(t('Achat','Bought'),'+'~ua.num(f.qty)),(t('Après','After'),ua.num(f.balance[1]))] %}<div>{{k}}<b>{{v}}</b></div>{% endfor %}</div>
+<small>{{g.name}} · {{t('Nombre d’actions','Shares')}}</small>
+{% else %}
+<figcaption>{{t('Un même déclarant SEC','One SEC filer')}}<span>CIK {{g.owner|int}}</span></figcaption>
+<div class="ua-diagram"><div><b>{{'1 × 13F' if g.match else t('Achats','Purchases')}}</b><b>{{g.filings|length}} × Form 4</b></div>
+<svg viewBox="0 0 400 48" preserveAspectRatio="none" aria-hidden="true"><path d="M99 0v9q0 12 12 12h178q12 0 12-12V0M200 21v23" stroke="#90b0ff" stroke-width="2" fill="none"/><circle cx="200" cy="42" r="5" fill="#90b0ff"/></svg>
+<strong>{{g.name}}</strong></div><small>{{t('Les comptes gérés peuvent différer entre les dépôts.','The accounts covered can vary across filings.')}}</small>
+{% endif %}
+</figure>
+<div class="ua-links"><b>{{t('Dépôts SEC','SEC filings')}}</b>
+{% if view=='funds' %}{% for p in m.points[-3:] %}{{ex.sec(ua,p,'13F')}}{% endfor %}
+{% elif view=='insiders' %}{{ex.sec(ua,f,'Form 4')}}
+{% else %}{% if g.match %}{{ex.sec(ua,a.moves[0].points[-1],'13F')}}{% endif %}{{ex.sec(ua,g.filings[0],'Form 4')}}{% if g.filings|length>1 %}{{ex.sec(ua,g.filings[-1],'Form 4')}}{% endif %}{% endif %}
+</div></section>
+{% endif %}
+{% set summary={'return':t('Retours','Returns'),'faster':t('Renforcements en accélération','Accelerating adds'),'exit_long':t('Sorties après au moins quatre trimestres','Exits after at least four quarters'),'quiet':t('Achats sans précédent observé depuis 2024','No prior buy found since 2024'),'reversal':t('Vendeurs devenus acheteurs','Sellers turned buyers'),'record':t('Maximum quotidien dépassé','New daily high'),'match':t('Déclarant commun avec un 13F','Filer also on a 13F'),'many':t('Déclarants avec plusieurs dépôts','Filers with multiple reports'),'indirect':t('Déclarants en détention indirecte','Indirect holders')} %}
+<div class="ua-stats">{% for key in options[:3] %}<a href="{{link(view=view,filter=key)}}#explore"><b>{{ua.num(data.totals.get(key,0))}}</b> {{summary.get(key,ua.label(key))}} <span>→</span></a>{% endfor %}</div>
+<section id="explore">
+<div class="ua-heading"><h2>{{t('Explorer les dossiers','Explore issuers')}}</h2>
+<div class="ua-search" data-js role="search">
+
+<input name="q" maxlength="80" type="search" value="{{search}}" placeholder="{{t('Titre ou nom…','Ticker or name…')}}" aria-label="{{t('Titre ou nom','Ticker or name')}}"><button type="button">{{t('Chercher','Search')}}</button></div></div>
+<p>{{t('Une ligne par titre. Filtrez pour retrouver le gestionnaire ou le déclarant concerné.','One row per security. Filter to see a matching manager or filer.')}}</p>
+<nav class="ua-filters">{% for k in ('',) + options + ('all',) %}<a href="{{link(view=view,filter=k,q=search)}}#explore" {% if kind==k %}aria-current="true"{% endif %}>{{ua.label(k) if k else t('Sélection','Highlights')}}</a>{% endfor %}</nav>
+<div class="ua-list">
+{% for r in data.rows %}
+<a href="{{link(view=view,symbol=r.symbol,owner=r.owner)}}#{{view}}">
+<span><b>{{r.symbol}}</b><small>{{r.name}}</small></span>
+<strong>{% if r.kind %}{% if view=='insiders' %}{{ua.pct(r.rank) if r.rank else t('Base nulle','Zero base')}}{% elif view=='filers' %}{{r.rank|int}} Form 4{% else %}{{r.count}} {{t('ligne','line')}}{{'s' if r.count>1}}{% endif %}{% endif %}</strong>
+<span>{{r.label or ''}}</span><span class="ua-tag">{{ua.label(r.kind) if r.kind else t('Voir la couverture','View coverage')}}</span><b>→</b></a>
+{% else %}<p>{{t('Aucun résultat pour cette sélection.','No results for this selection.')}}</p>{% endfor %}</div>
+<div class="ua-heading"><small>{{ua.num(data.total)}} {{t('titres','securities')}}</small>{{pager(data.pages)}}</div></section>
+{% else %}<section class="ua-box"><p>{{t('Les données comparables sont temporairement indisponibles.','Comparable data is currently unavailable.')}}</p></section>{% endif %}
+{% endif %}
+<section class="ua-box ua-method"><h2>{{t('Comment lire ces chiffres','How to read the figures')}}</h2>
+{% if data and not symbol %}<p>{{t('Les onglets comptent des titres. Les trois indicateurs comptent les mouvements ou les déclarants par titre.','Tabs count securities. The three metrics count movements or filers per security.')}} {{ua.num(data.profiles)}} {{t('gestionnaires disposent d’un historique suffisant. Les Form 4 ont pu être vérifiés pour','managers have sufficient history. Form 4 checks covered')}} {{ua.num(data.totals.checked)}} {{t('titres sur','securities out of')}} {{ua.num(data.totals.scope)}}. {{t('Un dossier incomplet ne signifie pas une absence d’achat.','An incomplete record does not imply no buying.')}}</p>{% endif %}
+<details><summary>13F · {{t('Six fins de trimestre','Six quarter ends')}}</summary><p>{{t('Chaque mouvement doit atteindre le quart supérieur des hausses ou des baisses habituelles du gestionnaire, rapportées à son portefeuille d’actions déclaré. Un retour exige une présence antérieure et une absence au trimestre précédent. Une première apparition suppose cinq trimestres précédents sans ligne. Une accélération correspond à deux hausses successives dont la seconde est plus forte en actions. Le 13F ne date pas la transaction.','Each change must reach the top quartile of the manager’s previous increases or decreases relative to reported share holdings. Returns require a prior holding and a gap last quarter. First appearances follow five quarters without a line. Acceleration means the second consecutive increase is larger in shares. The 13F does not date a trade.')}}</p></details>
+<details><summary>Form 4 · {{t('Achats, historique et identité','Purchases, history and identity')}}</summary>
+<p>{{t('Sur les 90 derniers jours à la date du contrôle, le premier dépôt direct admissible est comparé au solde précédent. Seuls les achats sur une journée dont les soldes concordent sont mesurés. Les plans signalés et les détentions indirectes restent séparés. Le code P peut inclure des achats privés. Un nouveau maximum exige au moins trois jours d’achat comparables depuis janvier 2024. P signifie achat et S vente. Un identifiant SEC peut représenter plusieurs comptes.','For the 90 days through each check date, the first eligible direct purchase filing is measured against the prior balance. Only single-day purchases with consistent balances qualify. Flagged plans and indirect holdings are kept separate. Code P can include private purchases. A new high requires at least three comparable prior buying days since January 2024. P means purchase and S means sale. A filer ID can represent multiple accounts.')}}</p></details>
+<small>{{t('Ces observations ne modifient pas le score Confluence V1.','These observations do not affect Confluence V1 scores.')}}</small></section>
+</div>

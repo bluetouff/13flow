@@ -57,7 +57,7 @@
             Le gestionnaire est passé de {{ number(lead.before.shares) }} à {{ number(lead.after.shares) }} actions (+{{ pct(100 * lead.change / lead.before.shares, lang) }}).
             Les <strong>{{ number(lead.change) }} actions supplémentaires</strong> représentaient
           {% else %}
-            Le gestionnaire a déclaré une nouvelle position de <strong>{{ number(lead.change) }} actions</strong>. Elle représentait
+            Absente au trimestre précédent, la ligne de <strong>{{ number(lead.change) }} actions</strong> représentait
           {% endif %}<strong>{{ fraction(lead.fraction) }}</strong>
           de son portefeuille d’actions 13F, soit {{ number(lead.fraction / lead.threshold, 2) }} fois le seuil de {{ fraction(lead.threshold) }} calculé sur ses {{ lead.increases }} renforcements précédents.
         {% else %}
@@ -65,7 +65,7 @@
             Its stake rose from {{ number(lead.before.shares) }} to {{ number(lead.after.shares) }} shares (+{{ pct(100 * lead.change / lead.before.shares, lang) }}).
             The <strong>{{ number(lead.change) }} additional shares</strong> represented
           {% else %}
-            The manager reported a new position of <strong>{{ number(lead.change) }} shares</strong>. It accounted for
+            The position of <strong>{{ number(lead.change) }} shares</strong>, absent last quarter, accounted for
           {% endif %}<strong>{{ fraction(lead.fraction) }}</strong>
           of its 13F equity portfolio, {{ number(lead.fraction / lead.threshold, 2) }} times the {{ fraction(lead.threshold) }} threshold based on its {{ lead.increases }} previous increases.
         {% endif %}</p>

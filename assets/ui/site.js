@@ -407,6 +407,23 @@
     }
     const finder = document.getElementById("finder");
     if (finder && typeof finder.showModal === "function") setupFinder(finder);
+    const activitySearch = document.querySelector(".ua-search");
+    if (activitySearch) {
+      const field = activitySearch.querySelector('input[type="search"]');
+      const search = () => {
+        const url = new URL(location.href);
+        url.searchParams.delete("page");
+        const query = field.value.trim();
+        if (query) url.searchParams.set("q", query);
+        else url.searchParams.delete("q");
+        url.hash = "explore";
+        location.assign(url.href);
+      };
+      activitySearch.querySelector("button").addEventListener("click", search);
+      field.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !isComposing(event)) search();
+      });
+    }
     document.querySelectorAll(".directory").forEach(setupDirectory);
     document.querySelectorAll(".trump-watch").forEach(setupComparison);
   });

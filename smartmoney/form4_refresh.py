@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sqlite3
 from zoneinfo import ZoneInfo
 
 import requests
@@ -253,6 +254,10 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                 snapshot["relative"] = window.result()
                 if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
                     snapshot["relative"] = {"status": "review"}
+                elif snapshot["relative"]["status"] != "review":
+                    snapshot["activity"] = {"class": share_class, "forms": window.activity}
+                    if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
+                        del snapshot["activity"]
             if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
                 raise ValueError("Ownership snapshot exceeds size limit")
             atomic_json(directory / f"{symbol}.json", snapshot)
@@ -330,6 +335,16 @@ def main(argv=None):
                 stats["relative_profiles_unavailable"] = 1
             else:
                 stats["relative_managers"] = len(profiles["managers"])
+                # Keep the supplemental publication independent of both scoring and ingestion.
+                from .unusual_refresh import publish
+                try:
+                    with Store(str(args.db), read_only=True) as store:
+                        store.conn.execute("BEGIN")
+                        stats.update(publish(cache, args.db, store.conn, universe, profiles,
+                                             now.astimezone(ZoneInfo("America/New_York")).date(),
+                                             archives=(own, shared)))
+                except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+                    stats["activity_unavailable"] = 1
     print(json.dumps(stats, sort_keys=True))
     return 0
 

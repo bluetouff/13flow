@@ -62,6 +62,7 @@ from .form4_insights import (
 )
 from .form4_stock_notes import CASES as FORM4_STOCK_CASES
 from .relative_conviction import automatic_note as relative_automatic_note, stock_note as relative_stock_note
+from . import unusual_pages
 from .relative_profiles import read_profiles
 from .relative_stock_notes import CASES as RELATIVE_STOCK_CASES
 from .cockpit import ranking_response
@@ -7342,6 +7343,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
     }
     I18N_ROUTE_PAIRS = [
         {"id": "home", "en": "/", "fr": "/fr", "en_label": "Home", "fr_label": "Accueil"},
+        {"id": "unusual", **unusual_pages.PATHS, "en_label": "Unusual activity", "fr_label": "Ruptures d’habitude"},
         {"id": "trump", "en": "/trump", "fr": "/fr/trump", "en_label": TRUMP_TITLE["en"], "fr_label": TRUMP_TITLE["fr"]},
         {"id": "sandbox", "en": "/sandbox", "fr": "/fr/sandbox", "en_label": "Sandbox", "fr_label": "Sandbox"},
         {"id": "developers", "en": "/developers", "fr": "/fr/developers", "en_label": "Developers", "fr_label": "Développeurs"},
@@ -7406,7 +7408,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
 
     def _navigation(path: str, lang: str, paths=None) -> str:
         paths = paths or _i18n_paths(path)
-        return render_template("navigation.html", page=paths["en"], paths=paths, lang=lang,
+        return render_template("navigation.html", page=paths["en"].partition("?")[0], paths=paths, lang=lang,
                                local_path=lambda href: I18N_EN_TO_FR.get(href, href) if lang == "fr" else href)
 
     def _alternate_link_tags(paths) -> str:
@@ -7526,13 +7528,15 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         )
         script_tag = f'<script nonce="{nonce}">{script}</script>' if script else ""
         head = render_template("site-head.html", nonce=nonce)
+        extra_css = ('<link href="/assets/ui/unusual-activity.css" rel="stylesheet">'
+                     if request.endpoint in {"unusual_directory", "static_stock_detail"} else "")
         html = f"""<!doctype html>
 <html lang="{html_escape(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html_escape(title)} · 13FLOW</title>{alternates}
 {head}
 <link rel="icon" href="/assets/ui/mark.svg" type="image/svg+xml">
 <link href="/assets/fonts/13flow-fonts-v2.css" rel="stylesheet">
-<link href="/assets/ui/site.css" rel="stylesheet">
+<link href="/assets/ui/site.css" rel="stylesheet">{extra_css}
 <script defer src="/assets/ui/site.js"></script>
 </head><body>{nav}<main id="main" class="wrap page" tabindex="-1">{body}</main>
 <div class="wrap">{footer}</div>{script_tag}</body></html>"""
@@ -7939,6 +7943,14 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             body = _stock_directory_body(None)
         return _html_response("Stocks", body)
 
+    @app.get(unusual_pages.PATHS["en"])
+    @app.get(unusual_pages.PATHS["fr"])
+    def unusual_directory():
+        lang = "fr" if request.path.startswith("/fr/") else "en"
+        title, body, paths = unusual_pages.directory(
+            _cache_dir, db_path, demo_mode, datetime.now(timezone.utc).date(), lang, request.args)
+        return _html_response(title, body, lang=lang, canonical_path=paths[lang], alternate_paths=paths)
+
     @app.get("/stocks/<ticker>")
     @app.get("/fr/stocks/<ticker>")
     def static_stock_detail(ticker):
@@ -7955,7 +7967,9 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         relative_case = None if demo_mode else RELATIVE_STOCK_CASES.get(symbol)
         relative = evidence.get("relative") if evidence else None
         has_relative = isinstance(relative, dict) and relative.get("status") == "available"
-        if lang == "fr" and not (annual_note or has_form4_case or has_form4_data or relative_case or has_relative):
+        activity = None if demo_mode else unusual_pages.read(_cache_dir, db_path, today, symbol=symbol)
+        if lang == "fr" and not (annual_note or has_form4_case or has_form4_data or relative_case
+                                 or has_relative or activity):
             abort(404)
         profiles = read_profiles(_cache_dir, db_path, today) if has_relative else None
         payload = (_stock_payloads([symbol], form4_basis=True)[0] if has_form4_data or profiles
@@ -7966,7 +7980,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             insider_note = automatic_form4_note(payload, evidence)
         else:
             insider_note = form4_stock_note(payload) if has_form4_case else None
-        if lang == "fr" and not (annual_note or insider_note or relative_note):
+        if activity and (activity["quarter"] != payload["latest_13f_quarter"]
+                         or any(h["cusip"] != activity["code"] for h in payload["holders"])):
+            activity = dict(activity, status="identity", moves=[], people=[], groups=[], total=0,
+                            counts={}, forms=0, name=symbol)
+        if lang == "fr" and not (annual_note or insider_note or relative_note or activity):
             abort(404)
 
         def pct(value, language):
@@ -7986,10 +8004,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         body = render_template(
             "stock.html", stock=payload, ticker=payload["ticker"], lang=lang,
             annual_note=annual_note, insider_note=insider_note, relative_note=relative_note,
+            activity=activity, ua=unusual_pages.presentation(lang),
             exposure=_exposure(payload["ticker"]), holder_rows=holder_rows,
             usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
-        bilingual = annual_note or insider_note or relative_note
+        bilingual = annual_note or insider_note or relative_note or activity
         paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if bilingual else None
         return _html_response(payload["ticker"], body, lang=lang, canonical_path=paths[lang] if paths else None,
                               alternate_paths=paths)
@@ -10316,7 +10335,7 @@ button{{border:0;border-radius:8px;background:#ff692d;color:#171a22;padding:11px
 
     @app.get("/assets/ui/<filename>")
     def ui_asset(filename):
-        if filename not in {"site.css", "site.js", "cockpit.css", "confluence.js", "mark.svg", "flow.svg",
+        if filename not in {"site.css", "site.js", "unusual-activity.css", "cockpit.css", "confluence.js", "mark.svg", "flow.svg",
                             "trump-tracker.webp"}:
             abort(404)
         # Minimal systems may lack a WebP entry in their MIME database.

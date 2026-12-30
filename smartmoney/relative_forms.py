@@ -17,6 +17,7 @@ class Filings:
         self.first = today - timedelta(days=90)
         self.after = after
         self.forms = []
+        self.activity = []
         self.rows = 0
         self.balances = set()
         self.lots = {}
@@ -44,6 +45,7 @@ class Filings:
         grouped = defaultdict(int)
         planned = _txt(root, "aff10b5One").lower() in {"1", "true"}
         sides = set()
+        rows = []
         for row in root.findall("./{*}nonDerivativeTable/{*}nonDerivativeTransaction"):
             code = _coding_code(row)
             if code not in {"P", "S"}:
@@ -78,6 +80,8 @@ class Filings:
             self.balances.add(key)
             self.lots[lot] = direct
             grouped[day, price] += int(shares)
+            rows.append([day, str(int(shares)), format(balance, "f"),
+                         _value_of(row, "natureOfOwnership")[:180]])
         if grouped:
             self.traders.update(accounts)
             code, direct = sides.pop()
@@ -88,6 +92,10 @@ class Filings:
             trades = tuple(Trade(d, n, format(p, "f")) for (d, p), n in sorted(grouped.items()))
             self.forms.append(Disclosure(code, _name(_txt(owner, "rptOwnerName")), role, filed, accession,
                                          document, trades, direct == "I", planned))
+
+            # Reuse exactly the lots accepted above, independently of the net-buy rule.
+            from .unusual_activity import activity_receipt
+            self.activity.append(activity_receipt(self.forms[-1], accounts[0], rows, notes))
 
     def result(self):
         if self.review or self.amended & self.traders:

@@ -1,0 +1,34 @@
+{% macro sec(u, item, kind='') -%}
+<a class="ua-sec" href="{{item.url}}" target="_blank" rel="noopener noreferrer">{{kind}} {{u.day(item.filed)}} ↗</a>
+{%- endmacro %}
+{% macro qty(u, n) -%}
+{{u.num(n) if n else (('Absente' if u.fr else 'Absent') if n == 0 else ('N/D' if u.fr else 'N/A'))}}
+{%- endmacro %}
+{% macro series(u, m) %}
+{% set peak=m.points|map(attribute='shares')|reject('none')|max %}
+<div class="ua-series">
+{% for p in m.points %}
+<div class="ua-point">
+{% if p.shares %}
+<svg viewBox="0 0 100 104" preserveAspectRatio="none" aria-hidden="true"><rect width="100" y="{{104-100*p.shares/peak}}" height="{{100*p.shares/peak}}" rx="4" fill="currentColor"/></svg>
+<svg class="ua-horiz" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><rect width="{{100*p.shares/peak}}" height="14" rx="2" fill="currentColor"/></svg>
+{% else %}<i></i>{% endif %}
+<b>{{qty(u,p.shares)}}</b><span>{{u.qtr(p.day)}}</span>
+</div>
+{% endfor %}
+</div>
+{% endmacro %}
+{% macro note(u, g) %}
+{% set e=g.personal %}{% set f=e.filing %}
+{% if e.kind=='quiet' %}{{'Aucun achat direct comparable repéré depuis janvier 2024 avant cette période.' if u.fr else 'No earlier comparable direct purchase found since January 2024 before this window.'}}
+{% elif e.kind=='reversal' %}{{'L’historique depuis 2024 montre une vente directe antérieure et aucun achat comparable avant cette période.' if u.fr else 'Records since 2024 show earlier direct selling and no comparable purchase before this window.'}}
+{% elif e.kind=='history_review' %}{{'Historique insuffisant pour qualifier les habitudes du déclarant.' if u.fr else 'Insufficient history to characterize this filer’s usual activity.'}}
+{% elif e.kind=='record' %}{{'Cet achat dépasse le précédent maximum quotidien de' if u.fr else 'This purchase exceeds the previous daily high of'}} {{u.num(e.prior.peak)}} {{'actions.' if u.fr else 'shares.'}}
+{% elif e.kind=='repeat' %}{{'Jours d’achat comparables avant la période' if u.fr else 'Comparable purchase days before this window'}} · {{e.prior.previous}}
+{% endif %}
+{% endmacro %}
+{% macro disclosure(u,g) %}
+{% for f in g.filings %}
+<div class="ua-lot"><b>+{{u.num(f.qty)}}</b><span>{% for d in f.days %}{{u.day(d)}}{{' · ' if not loop.last}}{% endfor %}</span><span>{{u.label('indirect' if f.indirect else 'direct')}}{% if f.plan %} · {{u.label('plan')}}{% endif %}{% if f.vehicle %} · {{f.vehicle}}{% endif %}</span>{{sec(u,f,'Form 4')}}</div>
+{% endfor %}
+{% endmacro %}

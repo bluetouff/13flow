@@ -332,13 +332,13 @@ select{cursor:pointer}
   .sheet-h,.filing{padding-inline:19px}
   .leaders tr>:first-child{padding-left:19px}
 }
-@media(max-width:1200px){
+@media(max-width:1350px){
   .search-trigger{width:40px;min-height:40px;padding:0;justify-content:center;background:none;border:0;color:var(--text)}
   .search-trigger .icon{width:20px}
   .search-trigger span{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
   .search-trigger kbd{display:none}
 }
-@media(max-width:1010px){
+@media(max-width:1110px){
   .lead{background-position:calc(100% + 70px) center}
   .metrics a{padding:0 14px}
   .metric-icon{width:36px;height:36px}
