@@ -125,9 +125,9 @@ def test_daily_poll_keeps_published_consensus_until_a_real_change(tmp_path, monk
 
 def test_registry_and_existing_confluence_fingerprint(monkeypatch):
     additions = {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
-    assert len(additions) == len(ADDITIONAL_MANAGERS) == 500
+    assert len(additions) == len(ADDITIONAL_MANAGERS) == 300
     assert additions <= VERIFIED_CIKS and additions.isdisjoint(TRUMP_CIKS)
-    assert len(active_ciks() - additions) == 1443
+    assert len(active_ciks() - additions) == 1943
     assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
     assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
     assert not (active_ciks() & (set(ARCHIVES) | {"0000017018", "0001372349", "0001688906", "0002069999"}))
@@ -316,7 +316,7 @@ def test_addition_ignores_absent_incumbents_and_never_redownloads_a_known_cik(mo
 def test_addition_budget_covers_the_release_roster(monkeypatch):
     class StopAtFirstLookup:
         def list_13f_filings(self, cik, **kwargs):
-            assert self.remaining == 3 * len(ADDITIONAL_MANAGERS) + 100 == 1600
+            assert self.remaining == 3 * len(ADDITIONAL_MANAGERS) + 100 == 1000
             return []
 
     monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS)
