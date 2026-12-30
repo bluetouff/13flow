@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import sleep
 
-from requests import HTTPError, Timeout
+from requests import HTTPError, RequestException, Timeout
 
 from . import filing_events
 from .confluence_checkpoint import atomic_json
@@ -120,12 +120,14 @@ class _ManagerImport:
     rejected: list[str] = field(default_factory=list)
 
 
-def import_issue(error: HTTPError | Timeout | ValueError) -> tuple[str, bool]:
+def import_issue(error: RequestException | ValueError) -> tuple[str, bool]:
     """Distinguish source-file failures from a stop signal for the entire job."""
     if isinstance(error, Timeout):
         return "SEC timeout", True
     if isinstance(error, ValueError):
         return str(error), False
+    if not isinstance(error, HTTPError):
+        raise error
     response = error.response
     if response is not None and "Retry-After" not in response.headers:
         status = response.status_code
@@ -140,6 +142,18 @@ def import_issue(error: HTTPError | Timeout | ValueError) -> tuple[str, bool]:
 def _import_additions(store, tracker, funds):
     queue = [_ManagerImport(fund) for fund in funds]
     failures = {}
+    batch = []
+    positions = 0
+
+    def commit():
+        nonlocal positions
+        if batch:
+            store.save_batch(batch)
+            for pairs, _ in batch:
+                print(f"{pairs[0][0].fund_label}: {len(pairs)} new filings", flush=True)
+            batch.clear()
+            positions = 0
+
     for attempt in range(1, ADDITION_ATTEMPTS + 1):
         if attempt > 1:
             print(f"13F: retrying deferred requests for {len(queue)} managers "
@@ -153,7 +167,8 @@ def _import_additions(store, tracker, funds):
                 try:
                     job.pending = tracker.pending_filings(store, fund, max_quarters=2,
                                                            force=False, report_date=None)
-                except (HTTPError, Timeout, ValueError) as error:
+                except (RequestException, ValueError) as error:
+                    commit()
                     reason, retry = import_issue(error)
                     if retry and attempt < ADDITION_ATTEMPTS:
                         print(f"{fund.label}: submissions index deferred ({reason})", flush=True)
@@ -169,7 +184,8 @@ def _import_additions(store, tracker, funds):
             for filing in job.pending:
                 try:
                     portfolio = tracker.portfolio_for_filing(fund, filing)
-                except (HTTPError, Timeout, ValueError) as error:
+                except (RequestException, ValueError) as error:
+                    commit()
                     reason, retry = import_issue(error)
                     issue = f"{filing.accession}: {reason}"
                     if retry and attempt < ADDITION_ATTEMPTS:
@@ -186,9 +202,14 @@ def _import_additions(store, tracker, funds):
                 job.pending = pending
                 deferred.append(job)
             else:
-                # Persist the manager's full filing chain in one transaction.
-                store.save_filings(job.verified, manager=fund.manager)
-                print(f"{fund.label}: {len(job.verified)} new filings", flush=True)
+                # As in the daily sync, check peers once per bounded batch.
+                # Never split a manager or keep a write lock during SEC reads.
+                batch.append((job.verified, fund.manager))
+                positions += sum(len(pf.positions) for pf, _ in job.verified)
+                job.verified = []
+                if len(batch) >= 32 or positions >= 50_000:
+                    commit()
+        commit()
         if not deferred:
             break
         queue = deferred
@@ -214,8 +235,9 @@ def expand_registry(store, client, *, add_funds=False):
         if not targets:
             raise ValueError("No new verified managers in this release")
         # Allow one submissions index and two filings per new manager for
-        # up to 300 additions, plus headroom for amendments and index shards.
-        client.remaining = min(1000, 3 * len(targets) + 100)
+        # up to 500 additions, plus headroom for amendments and index shards.
+        # This is a per-run cap. RepairClient still spaces requests by two seconds.
+        client.remaining = min(1600, 3 * len(targets) + 100)
         print(f"13F: {len(targets)} new managers, {len(VERIFIED_CIKS & present)} already stored.", flush=True)
     previous = quality_gate_report(store, active_ciks=active_ciks() - targets)
     if not previous["trusted_ciks"]:

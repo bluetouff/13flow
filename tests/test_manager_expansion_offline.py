@@ -3,17 +3,21 @@ from dataclasses import replace
 from datetime import date
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 import requests
 
-from smartmoney import api, quality_release, tracker, watch_store
+from smartmoney import api, edgar, quality_release, tracker, watch_store
 from smartmoney.amendments import rebuild_quarter
 from smartmoney.confluence_cache import input_sha256
 from smartmoney.db import Store
 from smartmoney.edgar import Filing
 from smartmoney.quality import quality_gate_report
-from smartmoney.registry import ADDITIONAL_MANAGERS, ARCHIVES, SUPERINVESTORS, VERIFIED_CIKS, active_ciks, by_label
+from smartmoney.registry import (
+    ADDITIONAL_MANAGERS, ARCHIVES, FIRST_TERM_MANAGERS, SUPERINVESTORS,
+    TRUMP_CIKS, VERIFIED_CIKS, active_ciks, by_label,
+)
 from smartmoney.tracker import Tracker
 from smartmoney.watch_store import refresh
 from tests.test_db_offline import AAPL, KO, MSFT, _save
@@ -120,8 +124,10 @@ def test_daily_poll_keeps_published_consensus_until_a_real_change(tmp_path, monk
 
 
 def test_registry_and_existing_confluence_fingerprint(monkeypatch):
-    assert len(ADDITIONAL_MANAGERS) == 8
-    assert {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS} <= VERIFIED_CIKS
+    additions = {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
+    assert len(additions) == len(ADDITIONAL_MANAGERS) == 500
+    assert additions <= VERIFIED_CIKS and additions.isdisjoint(TRUMP_CIKS)
+    assert len(active_ciks() - additions) == 1443
     assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
     assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
     assert not (active_ciks() & (set(ARCHIVES) | {"0000017018", "0001372349", "0001688906", "0002069999"}))
@@ -148,10 +154,11 @@ def test_first_term_batch_only_imports_new_filings_and_gates_both_rankings(tmp_p
               "0001763409": "first_fed", "0001527166": "first_employer",
               "0000315066": "first_roster", "0001388788": "first_roster",
               "0001569532": "first_roster", "0001607841": "first_roster"}
-    ciks = {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
+    ciks = {f.cik.zfill(10) for f in FIRST_TERM_MANAGERS}
     assert {cik: PROFILES[cik].group for cik in ciks} == groups
+    assert ciks <= VERIFIED_CIKS & TRUMP_CIKS
     assert "0001913045" not in active_ciks()  # Sequoia notice, not the reporting portfolio
-    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS)
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", FIRST_TERM_MANAGERS)
     sec, path = Archive(), tmp_path / "market.db"
     fmr = "0000315066"
     for cik in sorted(ciks):
@@ -173,7 +180,7 @@ def test_first_term_batch_only_imports_new_filings_and_gates_both_rankings(tmp_p
     journal = http.get("/api/events/filings").get_json()
     assert manifest["head"] == journal["head"] and manifest["stream"] == journal["stream_id"]
     assert manifest["funds"] == 8
-    qualified = {f.label for f in ADDITIONAL_MANAGERS if f.cik.zfill(10) != fmr}
+    qualified = {f.label for f in FIRST_TERM_MANAGERS if f.cik.zfill(10) != fmr}
     buys = http.get("/api/consensus/buys?min_funds=2").get_json()["rows"]
     assert len(buys) == 1 and buys[0]["n_funds"] == 8
     assert set(buys[0]["funds"]) == qualified | {"Berkshire Hathaway"}
@@ -309,7 +316,7 @@ def test_addition_ignores_absent_incumbents_and_never_redownloads_a_known_cik(mo
 def test_addition_budget_covers_the_release_roster(monkeypatch):
     class StopAtFirstLookup:
         def list_13f_filings(self, cik, **kwargs):
-            assert self.remaining >= 3 * len(ADDITIONAL_MANAGERS)
+            assert self.remaining == 3 * len(ADDITIONAL_MANAGERS) + 100 == 1600
             return []
 
     monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS)
@@ -317,6 +324,85 @@ def test_addition_budget_covers_the_release_roster(monkeypatch):
         seed(store)
         with pytest.raises(ValueError, match="No 13F filings"):
             quality_release.expand_registry(store, StopAtFirstLookup(), add_funds=True)
+
+
+def test_addition_spaces_index_and_filing_requests(monkeypatch):
+    clock = 100.0
+    reads = []
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def read(url, **kwargs):
+        reads.append(clock)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"{}"
+        response._content_consumed = True
+        return response
+
+    client = quality_release.RepairClient("13flow fixture@example.com")
+    monkeypatch.setattr(edgar, "time", SimpleNamespace(monotonic=lambda: clock, sleep=sleep))
+    monkeypatch.setattr(client._session, "get", read)
+    client.get_text(f"{edgar.DATA_HOST}/submissions/CIK{CIK}.json")
+    client.get_text(f"{edgar.WWW_HOST}/Archives/edgar/data/{int(CIK)}/{CIK}26000001/{CIK}-26-000001.txt")
+    client.get_text(f"{edgar.DATA_HOST}/submissions/CIK{OLD}.json")
+    assert len(reads) == 3 and all(b - a >= 2 for a, b in zip(reads, reads[1:]))
+
+
+def test_addition_commits_complete_managers_in_bounded_batches(monkeypatch):
+    roster = ADDITIONAL_MANAGERS[:33]
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", roster)
+    sec = Archive()
+    for fund in roster:
+        for quarter in (Q1, Q2):
+            sec.add(quarter, [(AAPL, 100, 10, "")], cik=fund.cik.zfill(10))
+    with Store(":memory:") as store:
+        seed(store)
+        sizes = []
+        save = store.save_batch
+
+        def record(groups):
+            assert all(len(pairs) == 2 for pairs, _ in groups)
+            sizes.append(len(groups))
+            save(groups)
+
+        monkeypatch.setattr(store, "save_batch", record)
+        result = quality_release.expand_registry(store, sec, add_funds=True)
+        assert result["new_comparable"] == 33 and not result["pending_ciks"]
+        assert sizes == [32, 1] and sec.reads == 66 and len(sec.listed) == 33
+
+
+@pytest.mark.parametrize("at_index", [False, True])
+def test_throttle_saves_only_completed_managers_and_stops(monkeypatch, at_index):
+    roster = ADDITIONAL_MANAGERS[:3]
+    first, second, third = [f.cik.zfill(10) for f in roster]
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", roster)
+    sec = Archive()
+    for cik in (first, second, third):
+        for quarter in (Q1, Q2):
+            sec.add(quarter, [(AAPL, 100, 10, "")], cik=cik)
+    original = sec.list_13f_filings if at_index else sec.get_text
+    attempts = []
+
+    def request(arg, **kwargs):
+        attempts.append(arg)
+        if len(attempts) == (2 if at_index else 4):
+            response = requests.Response()
+            response.status_code = 429
+            response.headers["Retry-After"] = "120"
+            raise requests.HTTPError(response=response)
+        return original(arg, **kwargs)
+
+    monkeypatch.setattr(sec, "list_13f_filings" if at_index else "get_text", request)
+    with Store(":memory:") as store:
+        seed(store)
+        with pytest.raises(requests.HTTPError):
+            quality_release.expand_registry(store, sec, add_funds=True)
+        assert len(attempts) == (2 if at_index else 4)
+        assert len(store.stored_accessions(first)) == 2
+        assert not store.stored_accessions(second) and not store.stored_accessions(third)
 
 
 def test_addition_with_no_comparable_managers_cannot_activate(monkeypatch):
@@ -482,9 +568,9 @@ def test_missing_profile_blocks_staging_before_watch_rebuild(tmp_path, monkeypat
         seed(store)
     sec = Archive()
     for quarter in (Q1, Q2):
-        sec.add(quarter, [(AAPL, 100, 10, "")], cik=ADDITIONAL_MANAGERS[0].cik.zfill(10))
+        sec.add(quarter, [(AAPL, 100, 10, "")], cik=FIRST_TERM_MANAGERS[0].cik.zfill(10))
     monkeypatch.setattr(quality_release, "PARENT", OLD)
-    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", ADDITIONAL_MANAGERS[:2])
+    monkeypatch.setattr(quality_release, "ADDITIONAL_MANAGERS", FIRST_TERM_MANAGERS[:2])
     monkeypatch.setattr(quality_release, "RepairClient", lambda ua: sec)
     monkeypatch.setattr(quality_release, "check_watch_expansion", lambda *args: pytest.fail("partial panel"))
     monkeypatch.setenv("SMARTMONEY_CACHE_DIR", str(tmp_path))
