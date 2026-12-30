@@ -99,6 +99,7 @@ def arguments(argv=None):
         parser.error("--reuse-staged requires --add-funds.")
     if args.resume_cache_stage is not None and not args.cache_only:
         parser.error("--resume-cache-stage requires --cache-only.")
+    args.continuous = args.add_funds
     return args
 
 
@@ -437,6 +438,8 @@ def _activate(args, *, quality, check_watch=None):
     reuse = getattr(args, "reuse_staged", None)
     resume = getattr(args, "resume_cache_stage", None)
     cache_only = getattr(args, "cache_only", False)
+    continuous = getattr(args, "continuous", False)
+    traffic = None
     if os.geteuid() != 0:
         raise SystemExit("Run this activation personally with sudo.")
     if TEMP_UNIT.exists() or TEMP_UNIT.is_symlink():
@@ -476,6 +479,13 @@ def _activate(args, *, quality, check_watch=None):
         zen = runpy.run_path(str(source / "deploy/13flow-deploy"))
         rolling = runpy.run_path(str(source / "deploy/rolling.py"))
         rolling["plan"](source, APP, zen["VERSION"], WORKER_ENV, PREVIOUS_SHA, SHA, staged_caches=True)
+    if continuous:
+        zen = runpy.run_path(str(source / "deploy/13flow-deploy"))
+        rolling = runpy.run_path(str(source / "deploy/rolling.py"))
+        availability = runpy.run_path(str(source / "deploy/availability.py"))
+        traffic = availability["Availability"](source, APP, zen["run"], rolling["atomic"],
+                                                PREVIOUS_SHA, rolling["projection"])
+    route_env = {"PRESERVE_13FLOW_ROUTE": "1" if continuous else "0"}
     candidate = work / "candidate"
     candidate.mkdir(mode=0o750)
     os.chown(candidate, 0 if resume else uid, gid)
@@ -536,6 +546,8 @@ def _activate(args, *, quality, check_watch=None):
     readers = ["13flow-mcp", "13flow-pro", "13flow"]
     phase = "precompute"
     try:
+        if traffic:
+            traffic.prepare()
         run(["systemctl", "stop", "13flow-refresh.timer"])
         if confluence_timer_was_active:
             run(["systemctl", "stop", "13flow-confluence.timer"])
@@ -671,6 +683,13 @@ def _activate(args, *, quality, check_watch=None):
             if public("/api/version").get("git_sha") != PREVIOUS_SHA:
                 raise RuntimeError("Served revision changed during staging")
             phase = "publication"
+            if traffic:
+                zen["check_jobs"]()
+                traffic.start(work, [path for path in inputs if path != projection])
+                if any(snapshot_stamp(path) != stamp for path, stamp in stamps.items()):
+                    raise RuntimeError("Data changed while warming the standby")
+                zen["check_jobs"]()
+                traffic.switch(True)
             readers_stopped = True
             run(["systemctl", "stop", *readers])
             if any(snapshot_stamp(path) != stamp for path, stamp in stamps.items()):
@@ -707,7 +726,7 @@ def _activate(args, *, quality, check_watch=None):
         print("Installing the release and restarting 13FLOW services.", flush=True)
         with log.open("w") as output:
             run(["bash", source / "deploy/deploy-code-safe.sh"],
-                env={**os.environ, "SHA": SHA, "SRC": str(source), "BACKUP_DIR": str(deploy_dir)},
+                env={**os.environ, **route_env, "SHA": SHA, "SRC": str(source), "BACKUP_DIR": str(deploy_dir)},
                 stdout=output, stderr=subprocess.STDOUT)
         deployed = True
         install(source / "deploy/13flow-refresh-confluence.conf", TARGETS[0])
@@ -722,6 +741,9 @@ def _activate(args, *, quality, check_watch=None):
             ["systemctl", "show", "13flow-refresh.service", "-p", "TimeoutStartUSec", "--value"], text=True
         ).strip()
         assert budget == "2h", f"Unexpected refresh budget: {budget}"
+        if traffic:
+            traffic.probe(False, SHA)
+            traffic.switch(False)
         phase = "public verification"
         with (saved / "smoke.log").open("w") as output:
             run(["bash", APP / "deploy/smoke-public.sh"],
@@ -735,6 +757,9 @@ def _activate(args, *, quality, check_watch=None):
         if (not cache_only or TEMP_UNIT.exists()) and active("13flow-refresh.service"):
             subprocess.run(["systemctl", "stop", "13flow-refresh.service"])
         if changed:
+            if traffic:
+                # Restore service on the old snapshot before touching the native workers.
+                traffic.switch(True)
             if quality:
                 run(["systemctl", "stop", *readers])
                 snapshot_stamp(DB)
@@ -756,13 +781,20 @@ def _activate(args, *, quality, check_watch=None):
                 rollback_dir.mkdir(mode=0o700)
                 with (saved / "rollback.log").open("w") as output:
                     run(["bash", previous / "deploy/deploy-code-safe.sh"],
-                        env={**os.environ, "SHA": PREVIOUS_SHA, "SRC": str(previous),
+                        env={**os.environ, **route_env, "SHA": PREVIOUS_SHA, "SRC": str(previous),
                              "BACKUP_DIR": str(rollback_dir)}, stdout=output, stderr=subprocess.STDOUT)
             elif attempted_deploy or readers_stopped:
                 run(["systemctl", "daemon-reload"])
                 run(["systemctl", "restart", "13flow", "13flow-pro", "13flow-mcp"])
+            if traffic:
+                rolling["projection"](APP, APP, DATA, zen["run"])
+                traffic.probe(False, PREVIOUS_SHA, mcp_revision=PREVIOUS_SHA if deployed else traffic.previous_mcp)
+                traffic.switch(False)
         elif readers_stopped:
             run(["systemctl", "start", *readers])
+        if traffic and traffic.routed_maybe:
+            traffic.probe(False, PREVIOUS_SHA, mcp_revision=traffic.previous_mcp)
+            traffic.switch(False)
         print(f"Activation failed during {phase}; previous caches retained/restored. Logs: {work}", file=sys.stderr)
         if phase == "precompute":
             print("Completed issuer checkpoints and validated Form 4 documents remain cached. "
@@ -771,9 +803,11 @@ def _activate(args, *, quality, check_watch=None):
     finally:
         TEMP_UNIT.unlink(missing_ok=True)
         run(["systemctl", "daemon-reload"])
-        if timer_was_active:
+        if traffic:
+            traffic.close()
+        if timer_was_active and not (traffic and traffic.routed_maybe):
             run(["systemctl", "start", "13flow-refresh.timer"])
-        if confluence_timer_was_active:
+        if confluence_timer_was_active and not (traffic and traffic.routed_maybe):
             run(["systemctl", "start", "13flow-confluence.timer"])
     if quality:
         return
@@ -831,7 +865,12 @@ def main(argv=None):
             zen["run"]("./runtime/node", "--input-type=module", "-", revision, stream, str(head),
                        user=operator, cwd=watch, input=probe, timeout=180)
 
-        locked_activation(args, check_watch=check_watch)
+        if getattr(args, "continuous", False):
+            protected = runpy.run_path(str(Path(__file__).with_name("rolling.py")))["protected"]
+            with protected():
+                locked_activation(args, check_watch=check_watch)
+        else:
+            locked_activation(args, check_watch=check_watch)
         zen["check_services"]()
         print(f"13FLOW vérifié {args.sha}, Watch conservé {watch.name}", flush=True)
 

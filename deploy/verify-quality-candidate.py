@@ -85,7 +85,7 @@ def verify_expansion(previous, gate, panel_count, directory):
     expected = set(previous["comparable_ciks"]) | accepted
     if (set(gate["comparable_ciks"]) != expected or panel_count != len(expected)
             or set(gate["trusted_ciks"]) != set(previous["trusted_ciks"]) | accepted
-            or not set(gate["excluded_ciks"]) - set(previous["excluded_ciks"]) <= deferred):
+            or set(gate["excluded_ciks"]) != set(previous["excluded_ciks"])):
         raise RuntimeError("Incomplete manager expansion")
     print(f"13F expansion verified: {len(accepted)} added, {len(deferred)} pending.")
 

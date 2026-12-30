@@ -24,6 +24,7 @@ backup_dir_is_default=0
 BACKUP_DIR=${BACKUP_DIR:-/var/backups/13flow-deploy}
 MCP_UNIT=/etc/systemd/system/13flow-mcp.service
 APACHE_VHOST=/etc/apache2/sites-available/13flow.conf
+PRESERVE_13FLOW_ROUTE=${PRESERVE_13FLOW_ROUTE:-0}
 STATS_APACHE_FRAGMENT=/etc/apache2/13flow-stats.conf
 STATS_HTPASSWD=/etc/apache2/13flow-stats.htpasswd
 STATS_GENERATOR=/usr/local/libexec/13flow-generate-stats
@@ -433,8 +434,10 @@ sed "s#/live/13flow.eu/#/live/$zen_default_cert_name/#g" \
 install -o root -g root -m 644 \
   "$config_backup/000-zen-default.rendered.conf" "$ZEN_DEFAULT_VHOST"
 a2ensite 000-zen-default.conf >/dev/null
-install -o root -g root -m 644 \
-  "$APP_DIR/deploy/apache-13flow.conf" "$APACHE_VHOST"
+if [[ "$PRESERVE_13FLOW_ROUTE" != 1 ]]; then
+  install -o root -g root -m 644 \
+    "$APP_DIR/deploy/apache-13flow.conf" "$APACHE_VHOST"
+fi
 if (( stats_runtime_enabled )); then
   install -o root -g root -m 644 \
     "$APP_DIR/deploy/apache-13flow-stats.conf" "$STATS_APACHE_FRAGMENT"

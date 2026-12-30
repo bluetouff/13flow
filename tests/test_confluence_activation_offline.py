@@ -168,7 +168,9 @@ def test_quality_release_locks_watch_and_checks_its_installed_reader(release, mo
         check_watch()
 
     zen["run"] = reader
-    monkeypatch.setattr(release, "runpy", SimpleNamespace(run_path=lambda _: zen))
+    rolling = runpy.run_path(str(SCRIPT.with_name("rolling.py")))
+    monkeypatch.setattr(release, "runpy", SimpleNamespace(
+        run_path=lambda path: rolling if Path(path).name == "rolling.py" else zen))
     monkeypatch.setattr(release, "configure_host", lambda: None)
     monkeypatch.setattr(release, "locked_activation", activate)
     monkeypatch.setattr(release.os, "geteuid", lambda: 0)
@@ -251,13 +253,15 @@ def _messages(db):
         return [r[0] for r in conn.execute("SELECT message FROM history ORDER BY rowid")]
 
 
-@pytest.mark.parametrize("quality,failure_phase", [
-    (False, "precompute"), (False, "smoke"), (False, None),
-    (True, "precompute"), (True, "smoke"), (True, "concurrent"), (True, "sidecar"),
-    (True, "publish"), (True, "version"), (True, "reader"), (True, None),
+@pytest.mark.parametrize("quality,failure_phase,continuous", [
+    (False, "precompute", False), (False, "smoke", False), (False, None, False),
+    (True, "precompute", False), (True, "smoke", False), (True, "concurrent", False),
+    (True, "sidecar", False), (True, "publish", False), (True, "version", False),
+    (True, "reader", False), (True, None, False),
+    (True, None, True), (True, "smoke", True), (True, "standby", True),
 ])
 def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpoints(
-        release, tmp_path, monkeypatch, quality, failure_phase):
+        release, tmp_path, monkeypatch, quality, failure_phase, continuous):
     data, app, dropins = (tmp_path / name for name in ("data", "app", "dropins"))
     for path in (data, app, dropins):
         path.mkdir()
@@ -298,9 +302,55 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     monkeypatch.setattr(release, "active", lambda unit: unit == "13flow-refresh.timer")
     commands = []
 
+    events = []
+
+    class Standby:
+        routed_maybe = False
+        previous_mcp = "d" * 40
+
+        def __init__(self, *args):
+            pass
+
+        def prepare(self):
+            events.append("prepare")
+
+        def start(self, work, paths):
+            assert _messages(release.DB) == ["live market"]
+            assert release.DB in paths and watch in paths
+            events.append("standby-ready")
+            if failure_phase == "standby":
+                raise RuntimeError("Standby failed to start")
+
+        def switch(self, standby):
+            self.routed_maybe = standby
+            events.append("standby-routed" if standby else "native-routed")
+
+        def probe(self, standby, revision, *, mcp_revision=None):
+            assert not standby
+            expected = ["live market"] + (["new market"] if revision == SHA else [])
+            assert _messages(release.DB) == expected
+            events.append(revision)
+
+        def close(self):
+            assert not self.routed_maybe
+            events.append("closed")
+
+    def runtime(path):
+        return {
+            "13flow-deploy": {"run": lambda *args: None, "check_jobs": lambda: None},
+            "availability.py": {"Availability": Standby},
+            "rolling.py": {"atomic": lambda *args: None, "projection": lambda *args: None},
+        }[Path(path).name]
+
+    if continuous:
+        monkeypatch.setattr(release.runpy, "run_path", runtime)
+
     def run(args, **kwargs):
         args = [str(item) for item in args]
         commands.append(args)
+        if continuous and args[:2] == ["systemctl", "stop"] and "13flow" in args[2:]:
+            assert events[-1] == "standby-routed"
+            events.append("native-stopped")
         if args[0] == "git":
             with tarfile.open(fileobj=kwargs["stdout"], mode="w") as archive:
                 for name in ("deploy/13flow-refresh-confluence.conf", "deploy/13flow-confluence.env",
@@ -312,6 +362,7 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
         elif args[0] == "install":
             Path(args[-1]).write_bytes(Path(args[-2]).read_bytes())
         elif args[0] == "bash" and args[1].endswith("deploy-code-safe.sh"):
+            assert kwargs["env"]["PRESERVE_13FLOW_ROUTE"] == ("1" if continuous else "0")
             work = Path(kwargs["env"]["BACKUP_DIR"])
             (work / "13flow-backup-before-safe-deploy-fixture").mkdir()
         elif args[0] == "bash" and args[1].endswith("smoke-public.sh") and failure_phase == "smoke":
@@ -376,20 +427,20 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
             return replace(src, dst)
 
         monkeypatch.setattr(release.os, "replace", fail_partial)
-    additions = quality and failure_phase in ("reader", None)
+    additions = quality and (continuous or failure_phase in ("reader", None))
     if additions:
         for name in ("watch-reference.json", "market-projection.json"):
             (data / name).write_text("previous content")
             previous_files.append(data / name)
     args = SimpleNamespace(sha=SHA, previous_sha=PREVIOUS, source=tmp_path / "checkout",
-                           quality_release=quality and not additions, add_funds=additions)
+                           quality_release=quality and not additions, add_funds=additions, continuous=continuous)
     def check_watch():
         assert _messages(release.DB) == ["live market", "new market"]
         raise RuntimeError("Reader rejected candidate")
 
     if failure_phase:
         error = {"concurrent": RuntimeError, "sidecar": RuntimeError, "version": RuntimeError,
-                 "reader": RuntimeError,
+                 "reader": RuntimeError, "standby": RuntimeError,
                  "publish": OSError}.get(failure_phase, subprocess.CalledProcessError)
         with pytest.raises(error):
             release.activate(args, check_watch=check_watch if failure_phase == "reader" else None)
@@ -414,6 +465,15 @@ def test_release_restores_caches_and_timer_on_failure_and_retains_source_checkpo
     assert (data / "form4-filings" / "validated-fixture.json").read_text() == "checkpoint retained"
     deploys = [cmd for cmd in commands if cmd[0] == "bash" and cmd[1].endswith("deploy-code-safe.sh")]
     assert len(deploys) == {"smoke": 2, "reader": 2, None: 1}.get(failure_phase, 0)
+    if continuous:
+        assert events[:2] == ["prepare", "standby-ready"]
+        assert events[-1] == "closed"
+        if failure_phase == "standby":
+            assert events == ["prepare", "standby-ready", "closed"]
+        else:
+            assert events[2:6] == ["standby-routed", "native-stopped", SHA, "native-routed"]
+            if failure_phase == "smoke":
+                assert events[6:] == ["standby-routed", "native-stopped", PREVIOUS, "native-routed", "closed"]
     if quality:
         assert _messages(next(data.glob("13flow-cache-*/saved/market.db"))) == ["live market"]
         added = ["other writer"] if failure_phase == "concurrent" else []
@@ -707,7 +767,8 @@ def test_candidate_requires_exact_13f_deferrals(tmp_path, monkeypatch):
             verify(previous, gate, 2, tmp_path)
     receipt.write_text(json.dumps([pending]))
     verify(previous, gate, 2, tmp_path)
-    verify(previous, {**gate, "excluded_ciks": ["excluded", pending]}, 2, tmp_path)
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        verify(previous, {**gate, "excluded_ciks": ["excluded", pending]}, 2, tmp_path)
     with pytest.raises(RuntimeError, match="Incomplete"):
         verify(previous, {**gate, "trusted_ciks": accepted + [pending]}, 2, tmp_path)
     with pytest.raises(RuntimeError, match="Incomplete"):
