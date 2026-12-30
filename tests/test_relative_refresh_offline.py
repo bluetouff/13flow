@@ -99,6 +99,41 @@ def test_rolling_profiles_are_cached_and_market_revisions_invalidate(tmp_path):
     assert read_profiles(tmp_path, path, TODAY) is None
 
 
+def test_partial_local_history_never_replaces_archive_or_resurrects_amendments(tmp_path):
+    path = tmp_path / "market.db"
+    ids = {str(n).zfill(10) for n in range(1, 9)}
+    dates = periods("2026-09-30")
+    history = tmp_path / "relative-90/history"
+    history.mkdir(parents=True)
+    with Store(str(path)) as db:
+        for i, d in enumerate(dates):
+            filed = (TODAY-timedelta(days=8-i)).isoformat()
+            positions = {str(100000000+j): [n, 10*n] for j in range(20)
+                         for n in [100+i*(1 if j < 10 else -1)]}
+            books = {}
+            for c in sorted(ids):
+                acc = f"{c}-26-{i:06d}"
+                books[c] = [acc, filed, 20000, 1000, positions]
+                if i < 4 and c != "0000000001":
+                    continue
+                rows = [("Example", code, val, qty, "") for code, (qty, val) in positions.items()]
+                _save(db, c, "Fund "+c, "Manager", acc, "13F-HR", filed, d, rows)
+            if i < 4:
+                (history / (d+".json")).write_text(json.dumps(dict(period=d, as_of=filed, books=books)))
+    archived = {p: p.read_bytes() for p in history.iterdir()}
+    with Store(str(path), read_only=True) as db:
+        initial = prepare(tmp_path, path, db.conn, ids, TODAY)
+        assert set(initial["managers"]) == ids and set(initial["sizes"].values()) == {8}
+    with Store(str(path)) as db:
+        _save(db, "0000000001", "Fund 0000000001", "Manager", "0000000001-26-000120",
+              "13F-HR/A", TODAY.isoformat(), dates[2], rows, "RESTATEMENT", 1)
+    with Store(str(path), read_only=True) as db:
+        changed = prepare(tmp_path, path, db.conn, ids, TODAY)
+        assert changed["sizes"][dates[2]] == 7
+        assert set(changed["managers"]) == ids - {"0000000001"}
+        assert all(p.read_bytes() == v for p, v in archived.items())
+
+
 def test_exact_pair_required_and_current_period_not_used_for_history():
     ev = dict(status="available", symbol=SYMBOL, cusip=CUSIP, as_of=TODAY.isoformat(), cik=CIK,
               relative=window(filing(1, 2001)))

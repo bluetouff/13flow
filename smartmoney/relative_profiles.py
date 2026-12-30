@@ -16,7 +16,7 @@ from .validation_units import ShareBook, review_quarter
 from .watch_metrics import quarters
 
 DIRECTORY = "relative-90"
-VERSION = 1
+VERSION = 2
 LIMIT = 2_000_000
 
 
@@ -95,6 +95,34 @@ def _digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def _historical(conn, path, period, comparable, today):
+    """Keep the reconciled quarter intact when the market DB covers only part of it."""
+    snapshot = read_json(path, 96_000_000)
+    if (not isinstance(snapshot, dict) or snapshot["period"] != period
+            or not period < snapshot["as_of"] <= today.isoformat()
+            or not isinstance(snapshot["books"], dict)):
+        raise ValueError("Mismatched historical book")
+    # A missing local row is normal for managers added recently. An amendment,
+    # conflict or unresolved filing, however, must veto the archived original.
+    local = {}
+    for cik, acc, filed, form, issue, composite in conn.execute("""
+        SELECT cik, accession, filing_date, form, source_issue,
+               EXISTS (SELECT 1 FROM filing_components fc WHERE fc.accession = f.accession)
+        FROM filings f WHERE report_date=?
+    """, (period,)):
+        local[cik] = ((acc, filed) if cik not in local and form == '13F-HR'
+                      and issue is None and not composite else None)
+    books = snapshot["books"]
+    result = {}
+    for c, row in books.items():
+        if (c in comparable and ACCESSION.fullmatch(row[0]) and period < row[1] <= snapshot["as_of"]
+                and (c not in local or local[c] == (row[0], row[1]))
+                and row[3] in (1, 1000, 1000000) and row[2] > 0
+                and sum(v for n, v in row[4].values()) == row[2]):
+            result[c] = row
+    return result
+
+
 def prepare(cache, db, conn, comparable, today):
     """Called under the ingestion lock. Reuse unchanged books on Form 4-only runs."""
     directory = Path(cache) / DIRECTORY
@@ -123,24 +151,15 @@ def prepare(cache, db, conn, comparable, today):
     sizes = {}
     for i, d in enumerate(dates):
         path = history / (d + ".json")
-        if d in native:
+        if i < len(dates) - 2 and path.exists():
+            right = _historical(conn, path, d, comparable, today)
+        elif d in native:
             right = _quarter(conn, d, comparable, today)
             if not right:
                 raise ValueError("No complete books in quarter")
             atomic_json(path, {"period": d, "as_of": today.isoformat(), "books": right})
         else:
-            snapshot = read_json(path, 96_000_000)
             right = {}
-            if snapshot is not None:
-                if (snapshot["period"] != d or not d < snapshot["as_of"] <= today.isoformat()
-                        or not isinstance(snapshot["books"], dict)):
-                    raise ValueError("Mismatched historical book")
-                for c, row in snapshot["books"].items():
-                    if (c in comparable and ACCESSION.fullmatch(row[0]) and d < row[1] <= snapshot["as_of"]
-                            and row[3] in (1, 1000, 1000000) and row[2] > 0
-                            and sum(v for n, v in row[4].values()) == row[2]):
-                        right[c] = row
-            del snapshot
         sizes[d] = len(right)
         if i == len(dates) - 1:
             break
