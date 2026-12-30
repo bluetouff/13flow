@@ -10,6 +10,7 @@ from .annual_financials import SYMBOL, calendar_day
 from .confluence_cache import database_stamp
 from .form4_insights import _sec
 from .relative_profiles import _digest, read_profiles
+from .unusual_activity import _balance
 from .unusual_refresh import DIRECTIONS, VERSION, _open
 
 PATHS = {"fr": "/fr/ruptures", "en": "/unusual-activity"}
@@ -53,6 +54,25 @@ def _line(row, dates):
     return dict(symbol=symbol, kind=kind, manager=manager, cik=cik, points=points)
 
 
+def _indirect_total(filings):
+    """A short run of distinct, reconciled purchases for one reporting CIK."""
+    if not 2 <= len(filings) <= 5 or len({f["accession"] for f in filings}) != len(filings):
+        return None
+    accounts, lots = set(), []
+    for f in filings:
+        if (not f["indirect"] or f["plan"] or f.get("review") or f["side"] != "P"
+                or len(f["lots"]) != 1 or Decimal(f["lots"][0][1]) != f["qty"]):
+            return None
+        account = f["lots"][0][3]
+        if not f.get("vehicle") and account != "Business":
+            return None
+        accounts.add((f["owner"], f.get("vehicle"), account))
+        lots.extend(f["lots"])
+    if len(accounts) != 1 or len({lot[0] for lot in lots}) != len(lots) or not _balance(lots):
+        return None
+    return sum(f["qty"] for f in filings)
+
+
 def _groups(raw):
     groups = json.loads(raw or "[]")
     for g in groups:
@@ -69,6 +89,8 @@ def _groups(raw):
                 ev["pct"] = Decimal(ev["pct"])
         vehicles = {f.get("vehicle") for f in g["filings"]}
         g["vehicle"] = next(iter(vehicles)) if len(vehicles) == 1 else ""
+        if len(groups) == 1 and not g.get("match"):
+            g["indirect_total"] = _indirect_total(g["filings"])
     return groups
 
 

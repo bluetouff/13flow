@@ -102,7 +102,8 @@ def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=No
             continue
         if _txt(issuer, "issuerTradingSymbol").upper() != symbol:
             continue
-        if audit is not None and audit.get("multiple_listings") and not audit.get("class_witness"):
+        if (audit is not None and (audit.get("multiple_listings") or audit.get("binding"))
+                and not audit.get("class_witness")):
             table = root.find("{*}nonDerivativeTable")
             if table is not None and any(
                 row.tag.rsplit("}", 1)[-1] in {"nonDerivativeHolding", "nonDerivativeTransaction"}

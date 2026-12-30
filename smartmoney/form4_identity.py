@@ -94,7 +94,7 @@ def _schedule_class(title):
     return common_class(title)
 
 
-def _schedule_matches(xml, form, cik, share, filed):
+def _schedule_matches(xml, form, cik, share, filed, *, reviewed_event=None):
     kind = form.removesuffix("/A")[-1]
     namespace = "http://www.sec.gov/edgar/schedule13" + ("g" if kind == "G" else "D")
     root = _safe_xml(xml)
@@ -117,21 +117,30 @@ def _schedule_matches(xml, form, cik, share, filed):
         day = datetime.strptime(event, "%m/%d/%Y").date().isoformat()
     except ValueError:
         return False
-    return (share.quarter <= day <= filed and _text(head, identifier) == cik
+    title = _text(head, ns + "securitiesClassTitle")
+    if reviewed_event is not None:
+        # Only the dated reviews can bridge earlier events, with separate 13F continuity.
+        if day != reviewed_event or day > share.quarter:
+            return False
+        title = re.sub(r"^Common Stock \(Par Value (\$[0-9]+\.[0-9]+)\)$",
+                       r"Common Stock, par value \1", title, flags=re.I)
+    elif day < share.quarter:
+        return False
+    return (day <= filed and _text(head, identifier) == cik
             and _text(head, issuer + "issuerCusips/" + ns + "issuerCusipNumber") == share.cusip
-            and _schedule_class(_text(head, ns + "securitiesClassTitle")) == share.label)
+            and _schedule_class(title) == share.label)
 
 
-def schedule_proof(recent, cik, share, today, sec, cache):
-    """One bounded lookup. Never search backwards for a favourable older filing."""
-    if not CIK.fullmatch(cik) or not int(cik):
+def schedule_proof(recent, cik, share, today, sec, cache, *, reviewed_event=None, reviewed_accessions=()):
+    """Only the latest filing day. Check both documents for a reviewed pair."""
+    if not CIK.fullmatch(cik) or not int(cik) or bool(reviewed_event) != bool(reviewed_accessions):
         return None
     cols = ("accessionNumber", "filingDate", "form", "primaryDocument")
     entries = []
     for acc, filed, form, doc in zip(*(recent[k] for k in cols), strict=True):
         if form not in {"SCHEDULE 13G", "SCHEDULE 13G/A", "SCHEDULE 13D", "SCHEDULE 13D/A"}:
             continue
-        if calendar_day(filed) > today or filed < share.quarter:
+        if calendar_day(filed) > today or filed < (reviewed_event or share.quarter):
             continue
         if not ACCESSION.fullmatch(acc):
             return None
@@ -140,7 +149,26 @@ def schedule_proof(recent, cik, share, today, sec, cache):
     if not entries:
         return None
     # Preserve EDGAR's ordering within a filing day, not the filer's CIK order.
-    filed, acc, form, doc = max(entries, key=lambda row: row[0])
+    latest = max(entries, key=lambda row: row[0])
+    if not reviewed_accessions:
+        return _schedule_document(latest, cik, share, sec, cache, None)
+    same_day = [row for row in entries if row[0] == latest[0]]
+    if (len(same_day) != len(reviewed_accessions) or len(same_day) > 2
+            or {row[1] for row in same_day} != set(reviewed_accessions)
+            or any(row[2] not in {"SCHEDULE 13G", "SCHEDULE 13G/A"} for row in same_day)):
+        return None
+    by_id = {row[1]: row for row in same_day}
+    proofs = [_schedule_document(by_id[acc], cik, share, sec, cache, reviewed_event)
+              for acc in reviewed_accessions]
+    if not all(proofs):
+        return None
+    if len(proofs) == 2:
+        proofs[0]["corroborating"] = proofs[1]
+    return proofs[0]
+
+
+def _schedule_document(entry, cik, share, sec, cache, reviewed_event):
+    filed, acc, form, doc = entry
     kind = form.removesuffix("/A")[-1]
     if not re.fullmatch(rf"(?:xslSCHEDULE_13{kind}_X0[12]/)?primary_doc\.xml", doc):
         return None
@@ -150,7 +178,7 @@ def schedule_proof(recent, cik, share, today, sec, cache):
     if downloaded:
         url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/primary_doc.xml"
         xml = sec(url, limit=1_500_000, raw=True)
-    if not _schedule_matches(xml, form, cik, share, filed):
+    if not _schedule_matches(xml, form, cik, share, filed, reviewed_event=reviewed_event):
         return None
     if downloaded:
         cache._write_filing_cache(path, xml)

@@ -105,6 +105,10 @@
 .ua-cards small{display:block;color:var(--ua);font-weight:650}
 .ua-cards strong{display:block;font:700 19px var(--display);margin-top:4px;letter-spacing:-.02em}
 .ua-cards p{font-size:15px;margin:6px 0}
+.ua-purchases{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.ua-purchases th,.ua-purchases td{text-align:right;padding:5px 0 5px 6px;border-bottom:1px solid var(--line);white-space:normal}
+.ua-purchases :is(th,td):first-child{text-align:left;padding-left:0}
+.ua-purchases th{color:var(--muted);font-weight:550}
 .ua-fine{margin-top:16px;border-top:1px solid var(--line);padding-top:13px}
 @media(min-width:641px) and (max-width:1100px){
   .ua-stats a{display:grid;grid-template-columns:1fr auto;align-content:start;gap:8px}

@@ -16,6 +16,7 @@ from defusedxml.common import DefusedXmlException
 from .annual_financials import CIK, SYMBOL, calendar_day
 from .confluence_cache import database_stamp, snapshot_stamp
 from .form4_insights import CACHE_DIR, _sec, read_evidence
+from .form4_reviewed import REVIEWED, current_binding, review_period
 from .form4_transactions import common_class, reviewed_purchases
 from .forms4 import _coding_code, _safe_xml, _value_of
 from .relative_forms import Filings
@@ -25,6 +26,8 @@ from .unusual_activity import ownership, personal_activity, prior_activity, traj
 from .validation_conviction import movement
 
 FILE = "unusual-activity.sqlite"
+# The schema is unchanged. Keep the current publication readable until the
+# first reviewed receipts replace it in the existing transaction.
 VERSION = 4
 START = "2024-01-01"
 DIRECTIONS = ("return", "faster", "exit_long", "first", "build", "short", "add", "trim", "exit")
@@ -116,6 +119,8 @@ def _funds(con, market, cache, universe, profiles, today):
           AND issuer IS NOT NULL AND issuer!=''
         GROUP BY upper(ticker),issuer ORDER BY count(DISTINCT cik) DESC,issuer""", profiles["quarters"]):
         names.setdefault(symbol, " ".join(label.split()))
+    if "BHVN" in universe:
+        names.setdefault("BHVN", REVIEWED["BHVN"].name)
     con.execute("DELETE FROM companies")
     con.execute("DELETE FROM managers")
     con.execute("DELETE FROM positions")
@@ -308,11 +313,19 @@ def publish(cache, db, market, universe, profiles, today, *, archives=()):
     key = _digest(database_stamp(Path(db)))
     if not profiles or key != profiles["market"] or not universe:
         raise ValueError("Current share books required")
+    if "BHVN" not in universe:
+        biohaven = read_evidence(cache, "BHVN", today)
+        if current_binding(biohaven, profiles, today) and not any(
+                code == biohaven["cusip"] for entries in universe.values() for code, _, _ in entries):
+            universe = {**universe, "BHVN": {(biohaven["cusip"], "", "")}}
     with closing(_open(cache, write=True)) as con, con:
         _init(con)
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT version,market,revision FROM metadata WHERE id=1").fetchone()
         rebuild = row != (VERSION, key, profiles["key"])
+        if not rebuild:
+            has_bhvn = con.execute("SELECT 1 FROM companies WHERE symbol='BHVN'").fetchone()
+            rebuild = bool(has_bhvn) != ("BHVN" in universe)
         if rebuild:
             dates = _funds(con, market, cache, universe, profiles, today)
         else:
@@ -326,6 +339,8 @@ def publish(cache, db, market, universe, profiles, today, *, archives=()):
                 continue
             try:
                 stamp = _json(snapshot_stamp(directory / (sym + ".json")))
+                if sym in REVIEWED and not review_period(today):
+                    stamp = "expired:" + stamp
             except (OSError, ValueError):
                 stamp = None
             if stamp == old and (not as_of or 0 <= (today - calendar_day(as_of)).days <= 5):
@@ -333,6 +348,9 @@ def publish(cache, db, market, universe, profiles, today, *, archives=()):
             changed += 1
             con.execute("DELETE FROM highlights WHERE symbol=? AND view!='funds'", (sym,))
             doc = read_evidence(cache, sym, today)
+            if (doc and isinstance(doc.get("review"), dict) and "binding" in doc["review"]
+                    and not current_binding(doc, profiles, today)):
+                doc = None
             groups, status, checked = [], "pending", None
             if doc and doc.get("cusip") == code:
                 checked = doc["as_of"]

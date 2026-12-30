@@ -12,7 +12,7 @@ from smartmoney.form4_insights import CACHE_DIR
 from smartmoney.form4_refresh import refresh, SEC_TICKERS
 from smartmoney.forms4 import Form4Client
 from smartmoney.relative_profiles import periods, prepare
-from smartmoney.unusual_pages import read
+from smartmoney.unusual_pages import presentation, read
 from smartmoney.unusual_refresh import publish, seed_history, FILE
 from tests.test_db_offline import _save
 from tests.test_form4_refresh_offline import CIK, SYMBOL, CUSIP, NOW, TODAY, filing, _submissions
@@ -146,6 +146,29 @@ def test_pages_and_public_contract(local, monkeypatch):
                 assert client.get(base+query).status_code == 400
             assert client.get(base+"?symbol=UNKNOWN").status_code == 404
             assert "<script>alert(1)</script>" not in client.get(base+"?q=<script>alert(1)</script>").text
+
+
+@pytest.mark.parametrize("kind,shares", [("exit", 1), ("exit_long", 772461)])
+@pytest.mark.parametrize("lang", ["fr", "en"])
+def test_stock_exit_reports_absence_without_inventing_a_sale(local, kind, shares, lang):
+    root, path, _, _ = local
+    update(local)
+    activity = read(root, path, TODAY, symbol=SYMBOL)
+    move = activity["moves"][0]
+    move["kind"] = kind
+    move["points"][-2]["shares"] = shares
+    move["points"][-1]["shares"] = 0
+    app = create_app(str(path))
+    with app.app_context():
+        template = app.jinja_env.get_template("unusual-stock.html")
+        rendered = template.render(activity=activity, ua=presentation(lang), fr=lang == "fr")
+    if lang == "fr":
+        quantity = "1 action" if shares == 1 else "772 461 actions"
+        assert f"T2 26 · {quantity} → T3 26 · Ligne absente du 13F" in rendered
+    else:
+        quantity = "1 share" if shares == 1 else "772,461 shares"
+        assert f"Q2 26 · {quantity} → Q3 26 · No longer listed in the 13F" in rendered
+    assert move["points"][-1]["url"] in rendered
 
 
 def test_scheduled_form4_run_publishes_and_reuses_activity(local, monkeypatch, capsys):

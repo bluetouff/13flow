@@ -24,6 +24,7 @@ from .form4_identity import (
     SYSCO_CIK, SYSCO_CLOSE, SYSCO_CUSIP, schedule_proof, share_support, sysco_successor,
 )
 from .form4_insights import CACHE_DIR, MAX_SNAPSHOT_BYTES, MAX_TRADES, _sec, read_json
+from .form4_reviewed import QUARTER, REVIEWED, reviewed_books, reviewed_issuer
 from .form4_stock_notes import CASES
 from .form4_transactions import reviewed_purchases
 from .relative_forms import Filings
@@ -74,7 +75,7 @@ def _entries(block, first, today):
 
 
 def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None, own=None, audit=None,
-            relative=False):
+            relative=False, reviews=None):
     first = today - timedelta(days=90 if relative else 89)
     base = SEC_DATA + "/submissions/"
     data = sec(f"{base}CIK{cik}.json", limit=8_000_000)
@@ -89,6 +90,13 @@ def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None,
         share_class = "common"
     elif symbol not in data["tickers"] or (symbol == "SYY" and cik == SYSCO_CIK and cusip != SYSCO_CUSIP):
         return "identity_review", ()
+    elif reviews is not None and symbol in REVIEWED:
+        # A name match must not override a disputed class, identifier or dated proof.
+        binding = reviewed_issuer(symbol, cik, cusip, data, today, sec, own, reviews.get(symbol))
+        if not binding or audit is None:
+            return "identity_review", ()
+        audit.update(binding=binding, multiple_listings=set(data["tickers"]) != {symbol})
+        share_class = "common"
     elif known and (known["cik"], known["cusip"]) == (cik, cusip):
         share_class = known["security_class"]
     elif issuer_key(data["name"]) in names and (share_class or set(data["tickers"]) == {symbol}):
@@ -163,7 +171,7 @@ def _prune_xml(directory, now):
     return removed
 
 
-def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, relative=False):
+def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, relative=False, reviews=None):
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     state_path = directory / "_queue.json"
     state = read_json(state_path, 2_000_000)
@@ -199,11 +207,26 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                 class_count.update((index[symbol], label) for label in classes)
                 eligible[symbol] = index[symbol], cusip, {name for _, name, _ in securities if name}, classes
     attempts = {symbol: when for symbol, when in attempts.items() if symbol in eligible and isinstance(when, str)}
-    due = sorted((s for s in eligible if attempts.get(s, "") <= now.isoformat()),
-                 key=lambda s: (attempts.get(s, ""), s not in CASES, s))
+    # A new documentary review gets one turn ahead of the normal two-day
+    # rotation. Keep the slice limit, provider pauses and subsequent retries.
+    seen = state.get("reviewed_schedules")
+    if not isinstance(seen, dict):
+        seen = {}
+    priority = set()
+    for symbol in eligible.keys() & (reviews or {}).keys() & REVIEWED.keys():
+        if seen.get(symbol) == REVIEWED[symbol].schedule:
+            continue
+        if attempts.get(symbol, "") > now.isoformat():
+            old = read_json(directory / f"{symbol}.json", MAX_SNAPSHOT_BYTES)
+            if (not isinstance(old, dict) or old.get("symbol") != symbol
+                    or old.get("status") not in {"identity_review", "available", "no_eligible_purchase"}):
+                continue
+        priority.add(symbol)
+    due = sorted((s for s in eligible if s in priority or attempts.get(s, "") <= now.isoformat()),
+                 key=lambda s: (s not in priority, attempts.get(s, ""), s not in CASES, s))
     counts = Counter(scope=len(universe), eligible=len(eligible), queued=len(due))
     def save_queue():
-        atomic_json(state_path, {**state, "attempts": attempts})
+        atomic_json(state_path, {**state, "attempts": attempts, "reviewed_schedules": seen})
 
     for symbol in due[:limit]:
         cik, cusip, names, classes = eligible[symbol]
@@ -218,11 +241,13 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
             share = support.get(symbol)
             if share and (supported_classes[cik, share.label] != 1 or (classes and classes != {share.label})):
                 share = None
-            if len(classes) > 1 and (known.get("cik"), known.get("cusip")) != (cik, cusip):
+            if reviews is not None and symbol in REVIEWED and (classes or supported_classes[cik, "common"] > 1):
+                share_class, meta = "identity_review", ()
+            elif len(classes) > 1 and (known.get("cik"), known.get("cusip")) != (cik, cusip):
                 share_class, meta = "identity_review", ()
             else:
                 share_class, meta = _issuer(sec, symbol, cik, cusip, names, label, today,
-                                            support=share, own=own, audit=audit, relative=relative)
+                                            support=share, own=own, audit=audit, relative=relative, reviews=reviews)
                 if audit.get("successor_from"):
                     cusip = SYSCO_CUSIP
             status, reports = share_class, ()
@@ -242,7 +267,7 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                                              security_class=share_class, as_of=today, save=save,
                                              audit=audit, after_day=audit.get("successor_from"), relative=window)
                 status = "available" if reports else "no_eligible_purchase"
-                if audit.get("multiple_listings") and not audit.get("class_witness"):
+                if (audit.get("multiple_listings") or audit.get("binding")) and not audit.get("class_witness"):
                     status, reports = "identity_review", ()
                 if sum(len(r.purchases) for r in reports) > MAX_TRADES:
                     status, reports = "history_review", ()
@@ -277,6 +302,8 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                 SyntaxError, DefusedXmlException, OSError):
             attempts[symbol] = (now + _RETRY).isoformat()
             counts["failed"] += 1
+        if symbol in priority:
+            seen[symbol] = REVIEWED[symbol].schedule
     if state.get("pruned_day") != today.isoformat():
         counts["pruned"] = _prune_xml(directory / "xml", now) if (directory / "xml").is_dir() else 0
         state["pruned_day"] = today.isoformat()
@@ -308,14 +335,20 @@ def main(argv=None):
             store.conn.execute("BEGIN")
             universe = _universe(store.conn)
             now = datetime.now(timezone.utc)
+            today = now.astimezone(ZoneInfo("America/New_York")).date()
             comparable = quality_gate_report(store, active_ciks=active_ciks())["comparable_ciks"]
-            support = share_support(store.conn, now.astimezone(ZoneInfo("America/New_York")).date(), set(comparable))
+            support = share_support(store.conn, today, set(comparable))
             try:
-                profiles = prepare_relative(cache, args.db, store.conn, set(comparable),
-                                            now.astimezone(ZoneInfo("America/New_York")).date())
+                profiles = prepare_relative(cache, args.db, store.conn, set(comparable), today)
             except (OSError, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
                 # Missing or damaged companion data must not prevent issuer refresh.
                 profiles = None
+            reviews = None
+            if store.conn.execute("SELECT MAX(report_date) FROM latest_filings").fetchone()[0] == QUARTER:
+                try:
+                    reviews = reviewed_books(store.conn, cache, profiles, today)
+                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError):
+                    reviews = {}
         if not universe:
             parser.exit(1, "No tracked share symbols in the selected database.\n")
         # Read original Confluence cache entries without modifying them.
@@ -329,7 +362,11 @@ def main(argv=None):
                 checkpoint.check_budget()
                 data = _raw(session, limiter, url, limit=limit)
                 return data.decode("utf-8") if raw else json.loads(data)
-            stats = refresh(directory, universe, now=now, sec=sec, support=support,
+            candidates = dict(universe)
+            if reviews and "BHVN" in reviews and "BHVN" not in universe:
+                # Only request evidence here. No admission to the public universe yet.
+                candidates["BHVN"] = {(REVIEWED["BHVN"].cusip, "", "")}
+            stats = refresh(directory, candidates, now=now, sec=sec, support=support, reviews=reviews,
                             shared=shared, own=own, limit=args.limit, relative=True)
             if profiles is None:
                 stats["relative_profiles_unavailable"] = 1
@@ -340,8 +377,7 @@ def main(argv=None):
                 try:
                     with Store(str(args.db), read_only=True) as store:
                         store.conn.execute("BEGIN")
-                        stats.update(publish(cache, args.db, store.conn, universe, profiles,
-                                             now.astimezone(ZoneInfo("America/New_York")).date(),
+                        stats.update(publish(cache, args.db, store.conn, universe, profiles, today,
                                              archives=(own, shared)))
                 except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
                     stats["activity_unavailable"] = 1

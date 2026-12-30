@@ -7962,6 +7962,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
             annual_note = automatic_note
         today = datetime.now(timezone.utc).date()
         evidence = None if demo_mode else read_form4_evidence(_cache_dir, symbol, today)
+        if evidence and isinstance(evidence.get("review"), dict) and "binding" in evidence["review"]:
+            from .form4_reviewed import current_binding
+            if not current_binding(evidence, read_profiles(_cache_dir, db_path, today), today):
+                evidence = None
         has_form4_case = not demo_mode and evidence is None and symbol in FORM4_STOCK_CASES
         has_form4_data = evidence is not None and evidence["status"] == "available"
         relative_case = None if demo_mode else RELATIVE_STOCK_CASES.get(symbol)

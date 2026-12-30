@@ -9,17 +9,32 @@
 <div><small>13F · {{ua.label(m.kind)}}</small><strong>{{m.manager}}</strong>
 {% if m.kind=='return' %}
 <p>{% if m.points[3].shares == m.points[5].shares %}{{'Après un trimestre d’absence, la position revient à son niveau antérieur de' if fr else 'After a one-quarter gap, the position returns to its former size of'}}{% else %}{{'Après une absence au trimestre précédent, la ligne réapparaît avec' if fr else 'Absent last quarter, the holding returns with'}}{% endif %} {{ua.num(m.points[-1].shares)}} {{'actions.' if fr else 'shares.'}}</p>
+{% elif m.kind in ('exit', 'exit_long') %}
+{% set previous = m.points[-2] %}
+<p>{{ua.qtr(previous.day)}} · {{ua.num(previous.shares)}} {{'action' if fr else 'share'}}{{'s' if previous.shares != 1 else ''}} → {{ua.qtr(m.points[-1].day)}} · {{'Ligne absente du 13F' if fr else 'No longer listed in the 13F'}}</p>
 {% else %}<p>{{ua.qtr(m.points[-2].day)}} · {{ex.qty(ua,m.points[-2].shares)}} → {{ua.qtr(m.points[-1].day)}} · {{ex.qty(ua,m.points[-1].shares)}} {{'actions' if fr else 'shares'}}</p>{% endif %}
 {{ex.sec(ua,m.points[-1],'13F')}} · <a href="{{ua.root}}?symbol={{a.symbol}}&amp;owner={{m.cik}}#funds">{{'6 trimestres' if fr else '6 quarters'}} →</a></div>{% endif %}
 {% if a.people %}{% set g=a.people[0] %}{% set e=g.personal %}{% set f=e.filing %}
-<div class="ua-insiders"><small>{{ua.label(e.kind)}}</small><strong>{{g.name}} · {{ua.pct(e.pct)}}</strong>
+<div class="ua-insiders"><small>Form 4 · {{ua.label(e.kind)}}</small><strong>{{g.name}} · {{ua.pct(e.pct)}}</strong>
+{% if e.kind=='quiet' %}<p>{{'Aucun achat direct comparable repéré entre janvier 2024 et le début des 90 jours étudiés.' if fr else 'No comparable direct purchase found between January 2024 and the start of this 90-day window.'}}</p>{% endif %}
 <p>{{ua.day(f.days[0])}} · {{ua.num(f.qty)}} {{'actions achetées en direct' if fr else 'shares bought directly'}} · {{ua.num(f.balance[0])}} → {{ua.num(f.balance[1])}}</p>{{ex.sec(ua,f,'Form 4')}}</div>{% endif %}
-{% if a.groups %}{% set g=a.groups[0] %}
+{% if a.groups and not (a.people and a.forms == 1) %}{% set g=a.groups[0] %}
+{% if g.indirect_total %}
+<div class="ua-filers"><small>{{a.forms}} Form 4 · {{'un seul déclarant' if fr else 'one reporting owner'}}</small>
+<strong>{{ua.num(g.indirect_total)}} {{'actions achetées indirectement' if fr else 'shares bought indirectly'}}</strong>
+<p>{{g.name}}{% if g.vehicle %} · {{g.vehicle}}{% endif %}</p>
+<table class="ua-purchases">
+<thead><tr><th scope="col">{{'Achat' if fr else 'Purchase'}}</th><th scope="col">{{'Actions' if fr else 'Shares'}}</th><th scope="col">{{'Dépôt SEC' if fr else 'SEC filing'}}</th></tr></thead>
+<tbody>{% for lot in g.filings %}<tr>
+<td>{{ua.day(lot.days[0])}}</td><td>+{{ua.num(lot.qty)}}</td>
+<td><a href="{{lot.url}}" target="_blank" rel="noopener noreferrer" aria-label="Form 4 · {{ua.day(lot.filed)}} · {{ua.num(lot.qty)}} {{'actions' if fr else 'shares'}}">{{ua.day(lot.filed)}} ↗</a></td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
 <div class="ua-filers"><small>{{'Déclarants' if fr else 'Filers'}} · {{'achats' if fr else 'purchases'}}</small>
 <strong>{{a.forms}} Form 4 · {{a.groups|length}} {{'CIK distincts' if fr and a.groups|length>1 else 'distinct CIKs' if a.groups|length>1 else 'CIK'}}</strong>
 <p>{{g.name}}{% if g.vehicle %} · {{g.vehicle}}{% elif g.match %} · {{ua.label('match')}}{% elif g.filings[-1].indirect %} · {{ua.label('indirect')}}{% endif %}{% if g.filings[-1].plan %} · {{ua.label('plan')}}{% endif %}</p>
 {{ex.sec(ua,g.filings[-1],'Form 4')}} · <a href="{{ua.root}}?symbol={{a.symbol}}&amp;view=filers#filers">{{'Détail' if fr else 'Details'}} →</a></div>
-{% endif %}</div>
+{% endif %}{% endif %}</div>
 {% else %}<p>{{ua.label('identity') if not a.code or a.status=='identity' else ('Aucun mouvement 13F retenu' if fr else 'No qualifying 13F change')}} · Form 4 · {{ua.label(a.status)}}</p>{% endif %}
 <div class="ua-fine"><a href="{{ua.root}}">{{'Tous les titres suivis' if fr else 'All tracked securities'}} →</a>
 {% if not a.groups and a.moves %} · Form 4 · {{ua.label(a.status)}}{% endif %}

@@ -41,7 +41,10 @@ class Filings:
                                    root.findall("./{*}nonDerivativeTable/{*}nonDerivativeTransaction")):
                 self.review = True
             return
-        notes = {n.get("id"): " ".join(n.itertext()) for n in root.findall(".//{*}footnote")}
+        footnotes = root.findall(".//{*}footnote")
+        notes = {n.get("id"): " ".join(n.itertext()) for n in footnotes}
+        if len(notes) != len(footnotes) or not all(notes):
+            raise ValueError("Ambiguous ownership footnotes")
         grouped = defaultdict(int)
         planned = _txt(root, "aff10b5One").lower() in {"1", "true"}
         sides = set()
@@ -95,6 +98,13 @@ class Filings:
 
             # Reuse exactly the lots accepted above, independently of the net-buy rule.
             from .unusual_activity import activity_receipt
+            # Dividend reinvestment on a phantom stock award is not a Table I purchase plan.
+            # Exclude only that phrase, only on notes referenced exclusively by Table II.
+            derivative = set(root.findall("./{*}derivativeTable//{*}footnoteId"))
+            outside = {n.get("id") for n in root.findall(".//{*}footnoteId") if n not in derivative}
+            for key in {n.get("id") for n in derivative} - outside:
+                if re.search(r"\bphantom stock\b", notes.get(key, ""), re.I):
+                    notes[key] = re.sub(r"\bdividend reinvestment\b", "", notes[key], flags=re.I)
             self.activity.append(activity_receipt(self.forms[-1], accounts[0], rows, notes))
 
     def result(self):
