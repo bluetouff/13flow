@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 
 def require(condition):
@@ -383,10 +383,19 @@ def deploy(source, previous, revision, validate, check_jobs, run, app, data, ver
     require(not os.path.lexists(app / ".reload-revision"))
     for _, address in services:
         probe(address, previous, run)
-    with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+    issuer_gate = os.environ.get("SMARTMONEY_ISSUER_DISCLOSURES", "")
+    if issuer_gate and (switch_caches is not None or not re.fullmatch(r"[a-f0-9]{64}", issuer_gate)):
+        raise ValueError("Invalid issuer disclosure activation scope")
+    issuer_work = (tempfile.TemporaryDirectory(prefix="13flow-issuer-release-", dir=data.parent)
+                   if issuer_gate else nullcontext(None))
+    with tempfile.TemporaryDirectory(dir=app.parent) as tmp, issuer_work as issuer_dir:
         stage = Path(tmp)
         stage_files(source, stage, run)
         candidate(stage, app, data, revision, run)
+        issuer = None
+        if issuer_dir:
+            publisher = runpy.run_path(str(stage / "deploy/issuer-disclosures-release.py"))["IssuerRelease"]
+            issuer = publisher(data, Path(issuer_dir), stage, app, run, issuer_gate)
         check_jobs()
         # Reuse the audited backup location, outside the served tree.
         backups = Path("/var/backups/13flow-deploy")
@@ -409,9 +418,17 @@ def deploy(source, previous, revision, validate, check_jobs, run, app, data, ver
         def publish(src, index, sha):
             nonlocal reloading, touched
             if index:
-                projection(stage, app, data, run)
+                if issuer:
+                    issuer.publish()
+                else:
+                    projection(stage, app, data, run)
                 check_jobs()
                 touched = True
+            elif issuer:
+                issuer.restore()
+                if not touched:
+                    projection(app, app, data, run)
+                    return
             elif not touched:
                 projection(app, app, data, run)
                 return
@@ -433,6 +450,11 @@ def deploy(source, previous, revision, validate, check_jobs, run, app, data, ver
             if not index:
                 projection(app, app, data, run)
 
+        def verify_release(sha):
+            validate(sha)
+            if issuer and sha == revision:
+                issuer.verify_public()
+
         with protected():
-            transaction(lambda: publish(stage, 1, revision), validate,
+            transaction(lambda: publish(stage, 1, revision), verify_release,
                         lambda: publish(tree, 0, previous), previous, revision)

@@ -22,6 +22,7 @@
   {% if insider_note.blocks %}{% include 'form4-automatic.html' %}{% else %}{% include 'form4-insights.html' %}{% endif %}
 {% endif %}
 {% if annual_note %}{% include 'annual-filing.html' %}{% endif %}
+{% if issuer %}{% include 'issuer-documents.html' %}{% endif %}
 <div class="doc-metrics">
   <div class="doc-metric"><b>{{ score.get('score', 0) }}</b><span>{{ 'Score de flux du titre' if fr else 'Ticker Flow Score' }}</span></div>
   <div class="doc-metric"><b>{{ stock.holder_count }}</b><span>{{ 'Détenteurs au dernier trimestre' if fr else 'latest holders' }}</span></div>

@@ -1,0 +1,11 @@
+{% set fr = lang == 'fr' %}
+<a class="trail" href="{{ prefix }}">{{ '← Tous les émetteurs' if fr else '← All issuers' }}</a>
+<header class="directory-heading">
+  <h1>{{ issuer.name }}</h1>
+</header>
+{% if issuer.tickers %}
+<p>{{ 'Fiches titres liées' if fr else 'Related stock profiles' }}{% for ticker in issuer.tickers %}
+  <a href="{{ '/fr' if fr else '' }}/stocks/{{ ticker|urlencode }}">{{ ticker }}</a>{% endfor %}
+</p>
+{% endif %}
+{% include 'issuer-documents.html' %}

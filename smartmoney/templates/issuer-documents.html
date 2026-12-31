@@ -1,0 +1,28 @@
+<section class="doc-section" id="issuer-documents" aria-labelledby="issuer-documents-title">
+  <h2 id="issuer-documents-title">{{ 'Dépôts SEC de l’émetteur' if fr else 'Issuer SEC filings' }}</h2>
+  <p>
+    <a href="https://www.sec.gov/edgar/browse/?CIK={{ issuer.cik }}">EDGAR · CIK {{ issuer.cik }}</a>
+    <span class="meta">{{ 'Identité rattachée aux 13F du' if fr else 'Identity linked to 13F holdings as of' }}
+      <time datetime="{{ issuer.period }}">{{ issuer.period }}</time></span>
+  </p>
+  {% if issuer.annual %}
+    <h3>{{ 'Rapport annuel' if fr else 'Annual report' }}</h3>
+    <p><a href="{{ issuer.annual.url }}">SEC · {{ issuer.annual.form }}</a>
+      {{ 'Exercice clos le' if fr else 'Fiscal year ended' }}
+      <time datetime="{{ issuer.annual.period }}">{{ issuer.annual.period }}</time>
+      <span class="meta">{{ 'Déposé le' if fr else 'Filed' }}
+        <time datetime="{{ issuer.annual.filed }}">{{ issuer.annual.filed }}</time></span>
+    </p>
+  {% endif %}
+  {% if issuer.form4 %}
+    <h3>Form 4</h3>
+    <ul>
+      {% for filing in issuer.form4 %}
+        <li><a href="{{ filing.url }}">SEC · Form {{ filing.form }}</a>
+          <time datetime="{{ filing.filed }}">{{ filing.filed }}</time></li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  <p class="meta">{{ 'Documents repérés au' if fr else 'Documents identified as of' }}
+    <time datetime="{{ issuer.as_of }}">{{ issuer.as_of }}</time>.</p>
+</section>

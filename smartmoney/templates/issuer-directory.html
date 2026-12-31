@@ -1,0 +1,24 @@
+{% set fr = lang == 'fr' %}
+<a class="trail" href="/stocks">{{ '← Tous les titres' if fr else '← All stocks' }}</a>
+<header class="directory-heading">
+  <h1>{{ 'Émetteurs identifiés' if fr else 'Identified issuers' }}</h1>
+</header>
+<p>{{ snapshot.ordered|length }} {{ 'émetteurs rattachés aux positions 13F du' if fr else 'issuers linked to 13F positions as of' }}
+  <time datetime="{{ snapshot.period }}">{{ snapshot.period }}</time>.
+</p>
+<div class="table-shell" tabindex="0">
+  <table>
+    <thead><tr>
+      <th scope="col">{{ 'Émetteur' if fr else 'Issuer' }}</th>
+      <th scope="col">CIK</th>
+      <th scope="col">{{ 'Rapport annuel' if fr else 'Annual report' }}</th>
+    </tr></thead>
+    <tbody>{% for issuer in snapshot.ordered %}
+      <tr>
+        <td><a href="{{ prefix }}/{{ issuer.cik }}">{{ issuer.name }}</a></td>
+        <td>{{ issuer.cik }}</td>
+        <td>{{ issuer.annual.form if issuer.annual else ('Indisponible' if fr else 'Unavailable') }}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+</div>

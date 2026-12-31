@@ -62,7 +62,7 @@ from .form4_insights import (
 )
 from .form4_stock_notes import CASES as FORM4_STOCK_CASES
 from .relative_conviction import automatic_note as relative_automatic_note, stock_note as relative_stock_note
-from . import unusual_pages
+from . import issuer_disclosures, unusual_pages
 from .relative_profiles import read_profiles
 from .relative_stock_notes import CASES as RELATIVE_STOCK_CASES
 from .cockpit import ranking_response
@@ -7930,6 +7930,7 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         return render_template(
             "directory.html", kind="stocks", title="Stocks", rows=rows, usd=_fmt_usd_html,
             description=f"{_quarter_label(latest)} · Top 300 holdings by reported value across eligible funds.",
+            issuer_directory=not demo_mode and issuer_disclosures.read(_cache_dir) is not None,
         )
 
     @app.get("/stocks")
@@ -7949,6 +7950,28 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         lang = "fr" if request.path.startswith("/fr/") else "en"
         title, body, paths = unusual_pages.directory(
             _cache_dir, db_path, demo_mode, datetime.now(timezone.utc).date(), lang, request.args)
+        return _html_response(title, body, lang=lang, canonical_path=paths[lang], alternate_paths=paths)
+
+    @app.get("/issuers")
+    @app.get("/fr/issuers")
+    @app.get("/issuers/<cik>")
+    @app.get("/fr/issuers/<cik>")
+    def static_issuer(cik=None):
+        snapshot = None if demo_mode else issuer_disclosures.read(_cache_dir)
+        if snapshot is None or (cik is not None and cik not in snapshot["issuers"]):
+            abort(404)
+        lang = "fr" if request.path.startswith("/fr/") else "en"
+        suffix = f"/{cik}" if cik is not None else ""
+        paths = {language: prefix + "/issuers" + suffix
+                 for language, prefix in (("en", ""), ("fr", "/fr"))}
+        prefix = ("/fr" if lang == "fr" else "") + "/issuers"
+        if cik is None:
+            title = "Émetteurs identifiés" if lang == "fr" else "Identified issuers"
+            body = render_template("issuer-directory.html", snapshot=snapshot, lang=lang, prefix=prefix)
+        else:
+            issuer = snapshot["issuers"][cik]
+            title = issuer["name"]
+            body = render_template("issuer-profile.html", issuer=issuer, lang=lang, prefix=prefix)
         return _html_response(title, body, lang=lang, canonical_path=paths[lang], alternate_paths=paths)
 
     @app.get("/stocks/<ticker>")
@@ -7972,8 +7995,10 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         relative = evidence.get("relative") if evidence else None
         has_relative = isinstance(relative, dict) and relative.get("status") == "available"
         activity = None if demo_mode else unusual_pages.read(_cache_dir, db_path, today, symbol=symbol)
+        snapshot = None if demo_mode else issuer_disclosures.read(_cache_dir)
+        issuer_link = snapshot["tickers"].get(symbol) if snapshot else None
         if lang == "fr" and not (annual_note or has_form4_case or has_form4_data or relative_case
-                                 or has_relative or activity):
+                                 or has_relative or activity or issuer_link):
             abort(404)
         profiles = read_profiles(_cache_dir, db_path, today) if has_relative else None
         payload = (_stock_payloads([symbol], form4_basis=True)[0] if has_form4_data or profiles
@@ -7988,7 +8013,12 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
                          or any(h["cusip"] != activity["code"] for h in payload["holders"])):
             activity = dict(activity, status="identity", moves=[], people=[], groups=[], total=0,
                             counts={}, forms=0, name=symbol)
-        if lang == "fr" and not (annual_note or insider_note or relative_note or activity):
+        issuer_note = issuer_disclosures.for_stock(issuer_link, payload)
+        if issuer_note and annual_note:
+            expected = f"https://www.sec.gov/Archives/edgar/data/{int(issuer_note['cik'])}/"
+            if any(not entry.url.startswith(expected) for entry in annual_note["filings"]):
+                annual_note = None
+        if lang == "fr" and not (annual_note or insider_note or relative_note or activity or issuer_note):
             abort(404)
 
         def pct(value, language):
@@ -8008,11 +8038,11 @@ def create_app(db_path: str = "smartmoney.db", provider=None,
         body = render_template(
             "stock.html", stock=payload, ticker=payload["ticker"], lang=lang,
             annual_note=annual_note, insider_note=insider_note, relative_note=relative_note,
-            activity=activity, ua=unusual_pages.presentation(lang),
+            activity=activity, ua=unusual_pages.presentation(lang), issuer=issuer_note,
             exposure=_exposure(payload["ticker"]), holder_rows=holder_rows,
             usd=_fmt_usd_html, sec_url=sec_accession_url, pct=pct,
         )
-        bilingual = annual_note or insider_note or relative_note or activity
+        bilingual = annual_note or insider_note or relative_note or activity or issuer_note
         paths = {"en": f"/stocks/{symbol}", "fr": f"/fr/stocks/{symbol}"} if bilingual else None
         return _html_response(payload["ticker"], body, lang=lang, canonical_path=paths[lang] if paths else None,
                               alternate_paths=paths)
