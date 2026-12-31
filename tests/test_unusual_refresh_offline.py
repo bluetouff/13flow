@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 
 import pytest
+import requests
 
 from smartmoney.api import create_app
 from smartmoney.db import Store
@@ -45,7 +46,7 @@ def update(state, now=TODAY):
         return publish(directory, path, db.conn, universe, profiles, now)
 
 
-def collect(state, entries):
+def collect(state, entries, *, now=NOW, shard=None, paused=None):
     directory, _, _, universe = state
     own = Form4Client(user_agent="Test contact@example.org", cache_dir=directory / "xml")
 
@@ -53,11 +54,149 @@ def collect(state, entries):
         if url == SEC_TICKERS:
             return {"0": {"ticker": SYMBOL, "cik_str": int(CIK)}}
         if not raw:
-            return _submissions(SYMBOL, CIK, entries)
-        return next(body for meta, body in entries if meta[0].replace("-", "") in url)
+            if shard is None:
+                return _submissions(SYMBOL, CIK, entries)
+            if url.endswith("-submissions-001.json"):
+                return _submissions(SYMBOL, CIK, shard)["filings"]["recent"]
+            data = _submissions(SYMBOL, CIK, entries)
+            data["filings"]["files"] = [{"name": f"CIK{CIK}-submissions-001.json", "filingTo": "2026-10-01"}]
+            return data
+        if paused and paused.replace("-", "") in url:
+            response = requests.Response()
+            response.status_code = 429
+            raise requests.HTTPError(response=response)
+        return next(body for meta, body in entries + (shard or []) if meta[0].replace("-", "") in url)
 
-    return refresh(directory / CACHE_DIR, universe, now=NOW, sec=sec, shared=own, own=own,
+    return refresh(directory / CACHE_DIR, universe, now=now, sec=sec, shared=own, own=own,
                    limit=2, relative=True)
+
+
+@pytest.fixture
+def quarter_end(local):
+    update(local)
+    with sqlite3.connect(local[0] / FILE) as db:
+        db.execute("INSERT INTO coverage VALUES('archive','2026-09-30')")
+    return local
+
+
+@pytest.mark.parametrize("offset,expected", [(2, 0), (3, 1), (6, 1)])
+def test_history_continues_across_verified_empty_dates(quarter_end, offset, expected):
+    root, path, _, _ = quarter_end
+    now = NOW + timedelta(days=offset)
+    stats = collect(quarter_end, [filing(1, 2001)], now=now)
+    assert stats["history_reconciled"] == expected
+    update(quarter_end, now.date())
+    assert read(root, path, now.date(), symbol=SYMBOL)["people"][0]["personal"]["kind"] == "quiet"
+    with sqlite3.connect(root / FILE) as db:
+        assert db.execute("SELECT through FROM coverage WHERE identity!='archive'").fetchone() == (now.date().isoformat(),)
+    stats = collect(quarter_end, [filing(1, 2001)], now=now+timedelta(days=2))
+    assert not stats["history_reconciled"]
+
+
+@pytest.mark.parametrize("amended", [True, False])
+def test_existing_gap_is_rechecked_once_without_waiting_two_days(local, amended):
+    root, path, _, _ = local
+    now = NOW + timedelta(days=3)
+    entries = [filing(1, 2001)]
+    if amended:
+        entries.append(filing(2, 2001, "2026-10-01", form="4/A"))
+    # A legacy receipt checked on Dec 31 starts on Oct 2. It predates gap handling.
+    collect(local, entries, now=now)
+    update(local, now.date())
+    with sqlite3.connect(root / FILE) as db:
+        db.execute("INSERT INTO coverage VALUES('archive','2026-09-30')")
+    assert read(root, path, now.date(), symbol=SYMBOL)["people"][0]["personal"]["kind"] == "history_review"
+    stats = collect(local, entries, now=now+timedelta(minutes=30))
+    assert stats["queued"] == 1 and stats["history_reconciled"] == int(not amended)
+    update(local, now.date())
+    kind = read(root, path, now.date(), symbol=SYMBOL)["people"][0]["personal"]["kind"]
+    assert kind == ("history_review" if amended else "quiet")
+    assert collect(local, entries, now=now+timedelta(hours=1))["queued"] == 0
+
+
+def test_older_amendment_with_continuous_coverage_keeps_normal_rotation(quarter_end):
+    root, path, _, _ = quarter_end
+    now = NOW + timedelta(days=3)
+    record = [CIK, SYMBOL, "Example", "2026-09-10", "4/A", "0", "", [["0000002001"]], [], {}]
+    with sqlite3.connect(root / FILE) as db:
+        db.execute("INSERT INTO history VALUES(?,?,?,?,?)",
+                   (CIK, "0000002001", CIK+"-26-000003", record[3], json.dumps(record)))
+    entries = [filing(1, 2001)]
+    collect(quarter_end, entries, now=now)
+    update(quarter_end, now.date())
+    assert read(root, path, now.date(), symbol=SYMBOL)["people"][0]["personal"]["kind"] == "history_review"
+    queue = root / CACHE_DIR / "_queue.json"
+    queue.write_text(json.dumps({**json.loads(queue.read_text()), "history_attempts": {}}))
+    assert collect(quarter_end, entries, now=now+timedelta(hours=1))["queued"] == 0
+
+
+def test_late_filed_sale_in_missing_shard_is_prior_only_and_idempotent(quarter_end):
+    root, path, _, _ = quarter_end
+    now = NOW + timedelta(days=3)
+    meta, xml = filing(2, 2001, "2026-10-01")
+    sale = (meta, xml.replace("2026-10-01", "2026-09-30").replace(">P<", ">S<").replace(">A<", ">D<"))
+    stats = collect(quarter_end, [filing(1, 2001)], now=now, shard=[sale, sale])
+    assert stats["history_reconciled"] == 1
+    doc = json.loads((root / CACHE_DIR / (SYMBOL+".json")).read_text())
+    assert len(doc["relative"]["forms"]) == len(doc["activity"]["forms"]) == len(doc["reports"]) == 1
+    for _ in range(2):
+        update(quarter_end, now.date())
+        data = read(root, path, now.date(), symbol=SYMBOL)
+        assert data["forms"] == 1
+        ev = data["people"][0]["personal"]
+        assert ev["kind"] == "reversal" and ev["prior"]["sales"] == 1
+        assert ev["prior"]["links"][0]["filed"] == "2026-10-01"
+        assert ev["prior"]["links"][0]["url"].endswith(meta[0]+"-index.html")
+        with sqlite3.connect(root / FILE) as db:
+            db.execute("UPDATE companies SET stamp=NULL")
+            assert db.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("terms,kind", [({}, "repeat"), ({"plan": "1"}, "quiet"), ({"direct": "I"}, "quiet")])
+def test_missing_purchase_cannot_become_a_second_recent_buy(quarter_end, terms, kind):
+    root, path, _, _ = quarter_end
+    now = NOW + timedelta(days=3)
+    earlier = filing(2, 2001, "2026-10-01", **terms)
+    collect(quarter_end, [earlier, filing(1, 2001), earlier], now=now)
+    update(quarter_end, now.date())
+    data = read(root, path, now.date(), symbol=SYMBOL)
+    assert data["forms"] == 1
+    event = data["people"][0]["personal"]
+    assert event["kind"] == kind and event["prior"]["previous"] == int(kind == "repeat")
+    assert event["filing"]["qty"] == 25000 and event["pct"] == 100
+
+
+@pytest.mark.parametrize("problem", ["amendment", "class", "symbol", "conflict", "pause", "mismatched_receipt",
+                                     "ambiguous", "invalid_metadata"])
+def test_uncertain_bridge_keeps_current_signal_and_history_unverified(quarter_end, problem):
+    root, path, _, _ = quarter_end
+    now = NOW + timedelta(days=3)
+    meta, xml = filing(2, 2001, "2026-10-01", form="4/A" if problem == "amendment" else "4",
+                       security="Class A Common Stock" if problem == "class" else "Common Stock")
+    if problem == "symbol":
+        xml = xml.replace(">TEST<", ">OTHER<")
+    if problem == "conflict":
+        meta = (filing(1, 2001)[0][0], *meta[1:])
+    if problem == "ambiguous":
+        meta, xml = filing(2, 2001, "2026-10-01", notes="Joint account")
+    if problem == "invalid_metadata":
+        meta = (*meta[:2], "4 ", meta[3])
+    stats = collect(quarter_end, [filing(1, 2001), (meta, xml)], now=now,
+                    paused=meta[0] if problem == "pause" else None)
+    assert stats["available"] == 1 and not stats["failed"]
+    assert stats["provider_paused"] == int(problem == "pause")
+    if problem == "mismatched_receipt":
+        receipt = root / CACHE_DIR / (SYMBOL+".json")
+        doc = json.loads(receipt.read_text())
+        doc["activity"]["history"]["identity"] += "X"
+        receipt.write_text(json.dumps(doc))
+    else:
+        assert stats["history_incomplete"] == 1
+    update(quarter_end, now.date())
+    data = read(root, path, now.date(), symbol=SYMBOL)
+    assert data["forms"] == 1 and data["people"][0]["personal"]["kind"] == "history_review"
+    with sqlite3.connect(root / FILE) as db:
+        assert db.execute("SELECT * FROM coverage").fetchall() == [("archive", "2026-09-30")]
 
 
 def test_separate_daily_publication_and_failure_isolation(local):

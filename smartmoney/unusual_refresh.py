@@ -196,8 +196,23 @@ def _funds(con, market, cache, universe, profiles, today):
     return dates
 
 
+def history_coverage(cache):
+    """Read the coverage and visible incomplete histories from the same publication."""
+    try:
+        with closing(_open(cache)) as con:
+            con.execute("BEGIN")
+            coverage = dict(con.execute("SELECT identity,through FROM coverage"))
+            reviews = dict(con.execute("""
+                SELECT symbol,checked FROM highlights JOIN companies USING(symbol)
+                WHERE view='people' AND kind='history_review' AND status='checked'
+            """))
+            return coverage, reviews
+    except (OSError, sqlite3.Error, ValueError):
+        return {}, {}
+
+
 def _archive(con, doc, activity, first):
-    """Extend direct P/S history only across fully observed, overlapping windows."""
+    """Require contiguous filing dates for this issuer, symbol, CUSIP and share class."""
     cik, symbol, end = doc["cik"], doc["symbol"], doc["as_of"]
     cls = activity["class"]
     if not re.fullmatch("common|[a-z0-9]+", cls):
@@ -205,11 +220,30 @@ def _archive(con, doc, activity, first):
     identity = "|".join((cik, symbol, doc["cusip"], cls))
     through = dict(con.execute("SELECT * FROM coverage WHERE identity IN ('archive',?)", (identity,)))
     last = max(through.values(), default="")
-    continuous = bool(last and (calendar_day(last) + timedelta(days=1)).isoformat() >= first)
-    for f in activity["forms"]:
-        if not first <= f["filed"] <= end or any(not first <= row[0] <= f["filed"] for row in f["lots"]):
+    missing = (calendar_day(last) + timedelta(days=1)).isoformat() if last else None
+    continuous = bool(missing and missing >= first)
+    history = activity.get("history")
+    if (missing and not continuous and history and history["identity"] == identity
+            and history["start"] == missing and history["stop"] == first):
+        _store_forms(con, cik, symbol, cls, history["forms"], missing,
+                     (calendar_day(first) - timedelta(days=1)).isoformat(), START)
+        continuous = True
+    _store_forms(con, cik, symbol, cls, activity["forms"], first, end, first, through.get("archive", ""))
+    if continuous and end > last:
+        con.execute("INSERT OR REPLACE INTO coverage VALUES(?,?)", (identity, end))
+    return continuous
+
+
+def _store_forms(con, cik, symbol, cls, forms, start, end, trade_start, archived=""):
+    if not isinstance(forms, list):
+        raise ValueError("Invalid ownership history")
+    for f in forms:
+        if (not CIK.fullmatch(f["owner"]) or not int(f["owner"]) or f["side"] not in {"P", "S"}
+                or not f["lots"]):
+            raise ValueError("Unverified historical transaction")
+        if not start <= f["filed"] <= end or any(not trade_start <= row[0] <= f["filed"] for row in f["lots"]):
             raise ValueError("Out-of-window receipt")
-        if f["indirect"] or f["plan"] or f["filed"] <= through.get("archive", ""):
+        if f["indirect"] or f["plan"] or f["filed"] <= archived:
             continue
         _sec(cik, f["accession"])
         title = ("Class " + cls + " " if cls != "common" else "") + "Common Stock"
@@ -218,9 +252,6 @@ def _archive(con, doc, activity, first):
         body = [cik, symbol, "", f["filed"], "4", "0", "", [[f["owner"]]], rows, {}]
         con.execute("INSERT OR REPLACE INTO history VALUES(?,?,?,?,?)",
                     (cik, f["owner"], f["accession"], f["filed"], _json(body)))
-    if continuous and end > last:
-        con.execute("INSERT OR REPLACE INTO coverage VALUES(?,?)", (identity, end))
-    return continuous
 
 
 def _cached_activity(doc, archives):

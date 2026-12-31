@@ -75,7 +75,7 @@ def _entries(block, first, today):
 
 
 def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None, own=None, audit=None,
-            relative=False, reviews=None):
+            relative=False, reviews=None, listing=None):
     first = today - timedelta(days=90 if relative else 89)
     base = SEC_DATA + "/submissions/"
     data = sec(f"{base}CIK{cik}.json", limit=8_000_000)
@@ -114,15 +114,18 @@ def _issuer(sec, symbol, cik, cusip, names, share_class, today, *, support=None,
     older = [part["name"] for part in filings["files"] if calendar_day(part["filingTo"]) >= first]
     if len(older) > _SHARDS:
         return "history_review", ()
-    rows = list(_entries(filings["recent"], first, today))
+    blocks = [filings["recent"]]
     for name in older:
         if not SUBMISSION_FILE.fullmatch(name) or not name.startswith(f"CIK{cik}-"):
             raise ValueError("Invalid ownership submissions shard")
-        rows.extend(_entries(sec(base + name, limit=8_000_000), first, today))
+        blocks.append(sec(base + name, limit=8_000_000))
+    if listing is not None:
+        listing.update(blocks=blocks, files=filings["files"])
     entries = {}
-    for row in rows:
-        if entries.setdefault(row[0], row) != row:
-            raise ValueError("Conflicting ownership filing metadata")
+    for block in blocks:
+        for row in _entries(block, first, today):
+            if entries.setdefault(row[0], row) != row:
+                raise ValueError("Conflicting ownership filing metadata")
     if len(entries) > _FILINGS:
         return "history_review", ()
     return share_class, tuple(sorted(entries.values(), key=lambda row: (row[1], row[0]), reverse=True))
@@ -137,6 +140,68 @@ def _xml(cik, entry, sec, shared, own):
         return xml, None
     xml = sec(_sec(cik, accession, Form4Client._ownership_filename(doc)), limit=_MAX_XML_BYTES, raw=True)
     return xml, own_path
+
+
+def _gap(coverage, snapshot, first):
+    identity = "|".join((snapshot["cik"], snapshot["symbol"], snapshot["cusip"], snapshot["activity"]["class"]))
+    last = max(coverage.get("archive", ""), coverage.get(identity, ""))
+    if not last or (start := calendar_day(last) + timedelta(days=1)) >= first:
+        return None
+    return identity, start
+
+
+def _history_priority(directory, coverage, incomplete, eligible, attempted):
+    """Revisit a published gap once, without accelerating other review cases."""
+    priority = {}
+    for symbol in incomplete.keys() & eligible.keys():
+        old = read_json(directory / f"{symbol}.json", MAX_SNAPSHOT_BYTES)
+        try:
+            if (not old or old["symbol"] != symbol or old["as_of"] != incomplete[symbol]
+                    or (old["cik"], old["cusip"]) != eligible[symbol][:2]):
+                continue
+            gap = _gap(coverage, old, calendar_day(old["as_of"]) - timedelta(days=90))
+            if gap and attempted.get(symbol) != gap[1].isoformat():
+                priority[symbol] = gap[1].isoformat()
+        except (ValueError, KeyError, TypeError, OverflowError):
+            continue
+    return priority
+
+
+def _history(gap, listing, snapshot, first, meta, sec, documents, save):
+    """Reconcile the missing filing interval without extending any live signal window."""
+    from .unusual_refresh import START
+
+    identity, start = gap
+    cik, symbol = snapshot["cik"], snapshot["symbol"]
+    cls = snapshot["activity"]["class"]
+    files = listing["files"]
+    blocks = list(listing["blocks"])
+    if not isinstance(files, list):
+        raise ValueError("Incomplete ownership history index")
+    for part in files:
+        if start <= calendar_day(part["filingTo"]) < first:
+            name = part["name"]
+            if len(blocks) > _SHARDS or not SUBMISSION_FILE.fullmatch(name) or not name.startswith(f"CIK{cik}-"):
+                raise ValueError("Unresolved ownership history shard")
+            blocks.append(sec(SEC_DATA + "/submissions/" + name, limit=8_000_000))
+    recent = {row[0] for row in meta}
+    entries = {}
+    end = first - timedelta(days=1)
+    for block in blocks:
+        if not block["form"] or not all(isinstance(s, str) and s and s == s.strip() for s in block["form"]):
+            raise ValueError("Incomplete ownership form index")
+        for row in _entries(block, start, end):
+            if (row[2] != "4" or row[0] in recent or entries.setdefault(row[0], row) != row
+                    or len(entries) + len(recent) > _FILINGS):
+                raise ValueError("Unresolved ownership history")
+    # A trade can precede its filing (including the last day of the SEC archive).
+    prior = Filings(end, snapshot.get("review", {}).get("successor_from"))
+    prior.first = calendar_day(START)
+    reviewed_purchases(documents(entries.values()), cik=cik, symbol=symbol, security_class=cls,
+                       as_of=end, save=save, relative=prior, historical=True)
+    if prior.result()["status"] == "review" or any(f["review"] for f in prior.activity):
+        raise ValueError("Ambiguous ownership history")
+    return dict(identity=identity, start=start.isoformat(), stop=first.isoformat(), forms=prior.activity)
 
 
 def _receipt(reports):
@@ -222,11 +287,23 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                     or old.get("status") not in {"identity_review", "available", "no_eligible_purchase"}):
                 continue
         priority.add(symbol)
-    due = sorted((s for s in eligible if s in priority or attempts.get(s, "") <= now.isoformat()),
-                 key=lambda s: (s not in priority, attempts.get(s, ""), s not in CASES, s))
+    attempted = state.get("history_attempts")
+    if not isinstance(attempted, dict):
+        attempted = {}
+    coverage, gaps = {}, {}
+    if relative:
+        from .unusual_refresh import history_coverage
+        coverage, incomplete = history_coverage(directory.parent)
+        if coverage:
+            gaps = _history_priority(directory, coverage, incomplete, eligible, attempted)
+    urgent = priority | gaps.keys()
+    due = sorted((s for s in eligible if s in urgent or attempts.get(s, "") <= now.isoformat()),
+                 key=lambda s: (s not in urgent, attempts.get(s, ""), s not in CASES, s))
     counts = Counter(scope=len(universe), eligible=len(eligible), queued=len(due))
+
     def save_queue():
-        atomic_json(state_path, {**state, "attempts": attempts, "reviewed_schedules": seen})
+        atomic_json(state_path, {**state, "attempts": attempts, "reviewed_schedules": seen,
+                                 "history_attempts": attempted})
 
     for symbol in due[:limit]:
         cik, cusip, names, classes = eligible[symbol]
@@ -238,6 +315,7 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                 label = ""
             known = CASES.get(symbol, {})
             audit = {}
+            listing = {}
             share = support.get(symbol)
             if share and (supported_classes[cik, share.label] != 1 or (classes and classes != {share.label})):
                 share = None
@@ -247,15 +325,16 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                 share_class, meta = "identity_review", ()
             else:
                 share_class, meta = _issuer(sec, symbol, cik, cusip, names, label, today,
-                                            support=share, own=own, audit=audit, relative=relative, reviews=reviews)
+                                            support=share, own=own, audit=audit, relative=relative, reviews=reviews,
+                                            listing=listing if coverage else None)
                 if audit.get("successor_from"):
                     cusip = SYSCO_CUSIP
             status, reports = share_class, ()
             window = Filings(today, audit.get("successor_from")) if relative else None
             if not share_class.endswith("_review"):
                 pending = {}
-                def documents():
-                    for entry in meta:
+                def documents(entries):
+                    for entry in entries:
                         xml, path = _xml(cik, entry, sec, shared, own)
                         if path is not None:
                             pending[entry[0]] = path
@@ -263,7 +342,7 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                 def save(accession, xml):
                     if path := pending.pop(accession, None):
                         own._write_filing_cache(path, xml)
-                reports = reviewed_purchases(documents(), cik=cik, symbol=symbol,
+                reports = reviewed_purchases(documents(meta), cik=cik, symbol=symbol,
                                              security_class=share_class, as_of=today, save=save,
                                              audit=audit, after_day=audit.get("successor_from"), relative=window)
                 status = "available" if reports else "no_eligible_purchase"
@@ -285,9 +364,35 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
                         del snapshot["activity"]
             if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
                 raise ValueError("Ownership snapshot exceeds size limit")
+            # An optional backfill must never discard a validated current window.
+            if coverage and "activity" in snapshot:
+                try:
+                    if gap := _gap(coverage, snapshot, window.first):
+                        attempted[symbol] = gap[1].isoformat()
+                        history = _history(gap, listing, snapshot, window.first, meta, sec, documents, save)
+                        snapshot["activity"]["history"] = history
+                        if len(json.dumps(snapshot, ensure_ascii=True).encode()) > MAX_SNAPSHOT_BYTES:
+                            del snapshot["activity"]["history"]
+                            counts["history_incomplete"] += 1
+                        else:
+                            counts["history_reconciled"] += 1
+                except ConfluencePending:
+                    attempted.pop(symbol, None)
+                    atomic_json(directory / f"{symbol}.json", snapshot)
+                    raise
+                except requests.HTTPError as error:
+                    counts["history_incomplete"] += 1
+                    if pause_until := _pause(error, now):
+                        state["pause_until"] = pause_until
+                        counts["provider_paused"] += 1
+                except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError,
+                        ArithmeticError, SyntaxError, DefusedXmlException, OSError):
+                    counts["history_incomplete"] += 1
             atomic_json(directory / f"{symbol}.json", snapshot)
             attempts[symbol] = (now + _RECHECK).isoformat()
             counts[status] += 1
+            if counts["provider_paused"]:
+                break
         except ConfluencePending:
             counts["slice_complete"] += 1
             break
@@ -304,6 +409,8 @@ def refresh(directory, universe, *, now, sec, shared, own, limit, support=None, 
             counts["failed"] += 1
         if symbol in priority:
             seen[symbol] = REVIEWED[symbol].schedule
+        if symbol in gaps:
+            attempted[symbol] = gaps[symbol]
     if state.get("pruned_day") != today.isoformat():
         counts["pruned"] = _prune_xml(directory / "xml", now) if (directory / "xml").is_dir() else 0
         state["pruned_day"] = today.isoformat()

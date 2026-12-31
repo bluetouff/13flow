@@ -61,7 +61,7 @@ def _role(owner):
 
 
 def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=None, audit=None, after_day=None,
-                       relative=None):
+                       relative=None, historical=False):
     """Keep distinct direct lots. Omit ambiguous amendments and related holdings."""
     seen = {}
     quarantined = set()
@@ -91,8 +91,13 @@ def reviewed_purchases(documents, *, cik, symbol, security_class, as_of, save=No
         if actual != cik and cik in accounts:
             continue  # The requested company is a reporting owner of another issuer.
         if relative is not None:
+            if historical and any(re.search(r"\bjoint(?:ly| account| tenant)", " ".join(n.itertext()), re.I)
+                                  for n in root.findall(".//{*}footnote")):
+                raise ValueError("Unresolved historical joint ownership")
             if _txt(issuer, "issuerTradingSymbol").upper() == symbol:
                 relative.add(meta, root, owners, accounts, security_class)
+            elif historical:
+                raise ValueError("Unresolved historical ownership symbol")
             if calendar_day(filed) <= relative.first:
                 continue  # Only the companion includes the day exactly 90 days ago.
         if form == "4/A":
