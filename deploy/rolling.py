@@ -171,7 +171,8 @@ def refresh_workers(app, revision, services, run):
                 after, current = workers(name, run)
                 require(after == master and len(current) == len(prior) and not current.intersection(prior))
                 probe(address, revision, run)
-            await_ready(ready, lambda: True)
+            # HUP warms the public market before forking, including on rollback.
+            await_ready(ready, lambda: True, timeout=150)
     finally:
         marker.unlink(missing_ok=True)
 

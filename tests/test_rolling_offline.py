@@ -201,6 +201,46 @@ def test_busy_job_detected_without_disclosing_job_details():
     assert "private-canary" not in str(err.value)
 
 
+@pytest.mark.parametrize("revision,ready_at,served,success", [
+    (NEW, 71, NEW, True),
+    (OLD, 63, OLD, True),
+    (NEW, 149, NEW, True),
+    (NEW, 151, NEW, False),
+    (NEW, 71, OLD, False),
+])
+def test_reload_waits_for_workers_and_matching_revision(
+        tmp_path, monkeypatch, revision, ready_at, served, success):
+    elapsed = 0
+    marker = tmp_path / ".reload-revision"
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def workers(name, run):
+        return 1, {2, 3} if elapsed < ready_at else {4, 5}
+
+    def run(*args, **kwargs):
+        assert marker.read_text() == revision
+        if args[0] == "systemctl":
+            assert "--signal=HUP" in args
+            return
+        assert elapsed >= ready_at and args[-1].endswith("/api/version")
+        return json.dumps(dict(git_sha=served, public_state="LIVE")).encode() + b"200"
+
+    monkeypatch.setattr(rolling, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+    monkeypatch.setattr(rolling, "workers", workers)
+    services = [("sample", "http://localhost")]
+    if success:
+        rolling.refresh_workers(tmp_path, revision, services, run)
+        assert elapsed == ready_at
+    else:
+        with pytest.raises(RuntimeError, match="Service non prêt"):
+            rolling.refresh_workers(tmp_path, revision, services, run)
+        assert elapsed == 150
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("preload", [True, False])
 def test_live_reload_and_reversion(tmp_path, preload, monkeypatch):
     config = (ROOT / "gunicorn.conf.py").read_text()
