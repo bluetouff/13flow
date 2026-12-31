@@ -127,7 +127,7 @@ def test_registry_and_existing_confluence_fingerprint(monkeypatch):
     additions = {f.cik.zfill(10) for f in ADDITIONAL_MANAGERS}
     assert len(additions) == len(ADDITIONAL_MANAGERS) == 500
     assert additions <= VERIFIED_CIKS and additions.isdisjoint(TRUMP_CIKS)
-    assert len(active_ciks() - additions) == 2543
+    assert len(active_ciks() - additions) == 3043
     assert FUND == by_label("Cantor Fitzgerald") and FUND.cik.zfill(10) == CIK
     assert len({f.label.casefold() for f in SUPERINVESTORS}) == len(active_ciks()) == len(SUPERINVESTORS)
     assert not (active_ciks() & (set(ARCHIVES) | {"0000017018", "0001372349", "0001688906", "0002069999"}))
