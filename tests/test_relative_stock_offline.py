@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import date
 from decimal import Decimal
 import json
-import re
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -12,6 +12,7 @@ from smartmoney.relative_conviction import stock_note
 from smartmoney.relative_stock_notes import CASES
 from tests.confluence_fixtures import dated_cache
 from tests.test_db_offline import _save
+from tests.test_open_mode_offline import _hrefs
 from tests.test_watch_panel_offline import client
 
 TODAY = date(2026, 1, 1)
@@ -61,6 +62,27 @@ def test_wrong_class_or_date_missing_history_duplicate_and_unsafe_source_fail_cl
         assert stock_note(record, bad_case, TODAY) is None
 
 
+def _edgar_links(markup):
+    return {
+        href for href in _hrefs(markup)
+        if (url := urlsplit(href)).scheme == "https"
+        and url.netloc == "www.sec.gov"
+        and url.path.startswith("/Archives/edgar/data/")
+    }
+
+
+def test_edgar_links_require_the_exact_https_origin():
+    valid = "https://www.sec.gov/Archives/edgar/data/123/filing.xml"
+    others = (
+        "https://www.sec-gov/Archives/edgar/data/123/filing.xml",
+        "https://www.sec.gov@example.org/Archives/edgar/data/123/filing.xml",
+        "http://www.sec.gov/Archives/edgar/data/123/filing.xml",
+        "https://www.sec.gov/Archives/edgar/search/",
+    )
+    markup = "".join(f'<a href="{href}">Filing</a>' for href in (valid, *others))
+    assert _edgar_links(markup) == {valid}
+
+
 @pytest.mark.parametrize("ticker,n_links", [("IONS", 33), ("LUMN", 22)])
 def test_bilingual_pages_leave_stock_api_and_confluence_unchanged(tmp_path, monkeypatch, ticker, n_links):
     case = CASES[ticker]
@@ -94,8 +116,8 @@ def test_bilingual_pages_leave_stock_api_and_confluence_unchanged(tmp_path, monk
         assert lead.before.filed in block and lead.after.filed in block
         assert all(doc.filed in block for doc in case["forms"])
         assert all(str(t.day) in block for doc in case["forms"] for t in doc.trades)
-        links.append(re.findall(r'href="(https://www.sec.gov/Archives/edgar/data/[^"]+)"', block))
-        assert len(set(links[-1])) == n_links
+        links.append(_edgar_links(block))
+        assert len(links[-1]) == n_links
         if ticker == "LUMN":
             assert "31,47" in block or "31.47" in block
     assert links[0] == links[1]
